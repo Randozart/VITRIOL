@@ -4,9 +4,12 @@
 
 Private branch codex/pebble-cpu-kernels-20261119. MSVC DLL build exposed three
 TQ3 reference declarations missing GGML_API in CPU quants.h; matched base exports
-without changing function bodies/ABI/defaults. CPU AVX2 build and three native
-reference roundtrips pass. No VITRIOL binary installed or live PTL touched.
-Optional Pebble adapter remains experimental; see
+without changing function bodies/ABI/defaults. CPU AVX2 build passes. A separate numerical probe hit an arbitrary0.6
+max-error assertion on existing tq3_1s (observed0.713); this is retained as a
+failed precision probe, not a linkage failure or a passing quantization gate. No VITRIOL binary installed or live PTL touched.
+Optional ONNX last-logits adapter passes token parity but has no clear gain.
+Private GGML hybrid is slower and changes tokens; neither is promoted. Current
+NUC Pebble and other VITRIOL applications remain unchanged. See
 .opencode/plans/2026-11-19-120000-pebble-cpu-kernels.md.
 
 

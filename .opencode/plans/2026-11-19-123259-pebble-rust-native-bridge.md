@@ -52,3 +52,15 @@ and DLL hashes must match frozen inputs. Re-run successful checks only for this
 new source/error-path change and final freeze. Full repository inherited Praetor
 stack overflow/other-app issues are retained, not represented as fixed. No live
 PTL or NUC app restarts, no default/client/profile changes, no push/install.
+
+Correction/ownership finding: final API identity pin caught different core function
+identities between separately loaded onnxruntime.dll and Python binding. Earlier
+pre-import/global-env corpus/voice numbers are EXCLUDED from qualification, even
+though arrays matched. Do not weaken the guard. Removed PrepareEnvironment and
+all separate-DLL loading in test callers; use ONLY actual host RegisterCustomOps
+API for environment/session/tensors. Correct route uses normal retained CPU2
+per-session no-spin pools (extra idle helper threads are a cost, not hidden).
+All8 new matrix cases are bit-identical, malformed attrs/constants/scales/batch
+rejected and concurrent runs exact. Re-freeze source after correction, rerun all
+native and local selected gates. Production has never loaded the bridge. Failed
+ownership initialization and initial arithmetic route remain separate evidence.

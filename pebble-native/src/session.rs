@@ -15,16 +15,6 @@ impl Drop for Environment {
         unsafe { (self.api.ReleaseEnv)(self.raw) };
     }
 }
-struct Threading {
-    api: &'static sys::OrtApi,
-    raw: *mut sys::OrtThreadingOptions,
-}
-impl Drop for Threading {
-    fn drop(&mut self) {
-        // SAFETY: the threading options are owned until environment creation finishes.
-        unsafe { (self.api.ReleaseThreadingOptions)(self.raw) };
-    }
-}
 struct Options {
     api: &'static sys::OrtApi,
     raw: *mut sys::OrtSessionOptions,
@@ -43,31 +33,25 @@ fn environment(api: &'static sys::OrtApi) -> Result<*mut sys::OrtEnv> {
         return Ok(env.raw);
     }
     let mut raw = ptr::null_mut();
-    // SAFETY: all handles are initialized by the host API; option values are bounded constants.
-    unsafe { checked(api, (api.CreateThreadingOptions)(&mut raw))? };
-    let threading = Threading { api, raw };
-    let mut env = ptr::null_mut();
-    // SAFETY: options live through the call; the retained environment outlives all inner sessions.
+    // SAFETY: use only the API supplied by the actual host registration. This
+    // retains that host's environment, never an environment from a separate DLL.
     unsafe {
-        checked(api, (api.SetGlobalIntraOpNumThreads)(threading.raw, 2))?;
-        checked(api, (api.SetGlobalInterOpNumThreads)(threading.raw, 1))?;
-        checked(api, (api.SetGlobalSpinControl)(threading.raw, 0))?;
         checked(
             api,
-            (api.CreateEnvWithGlobalThreadPools)(
+            (api.CreateEnv)(
                 sys::OrtLoggingLevel::ORT_LOGGING_LEVEL_WARNING,
                 c"vitriol-pebble-native".as_ptr(),
-                threading.raw,
-                &mut env,
+                &mut raw,
             ),
-        )?;
-    }
-    let created = Environment { api, raw: env };
-    // SAFETY: telemetry is disabled only for this explicitly selected private runtime environment.
+        )?
+    };
+    let created = Environment { api, raw };
+    // SAFETY: disable telemetry only in the explicitly selected private host process.
     unsafe { checked(api, (api.DisableTelemetryEvents)(created.raw))? };
     *current = Some(created);
-    Ok(env)
+    Ok(raw)
 }
+
 fn options(api: &'static sys::OrtApi) -> Result<Options> {
     let mut raw = ptr::null_mut();
     // SAFETY: API creates a new owned session-options handle.
@@ -75,7 +59,8 @@ fn options(api: &'static sys::OrtApi) -> Result<Options> {
     let options = Options { api, raw };
     // SAFETY: these options are mutated only during construction, before session use.
     unsafe {
-        checked(api, (api.DisablePerSessionThreads)(raw))?;
+        checked(api, (api.SetIntraOpNumThreads)(raw, 2))?;
+        checked(api, (api.SetInterOpNumThreads)(raw, 1))?;
         checked(
             api,
             (api.SetSessionGraphOptimizationLevel)(

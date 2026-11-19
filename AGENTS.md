@@ -2,15 +2,14 @@
 
 ## Rust Pebble native bridge prototype - 2026-11-19
 
-Private optional pebble-native Rust cdylib now retains prepacked native ORT
-sessions with unchanged uint4 bytes/fp32 scales/accuracy4 and shared CPU2 pools.
+Private optional pebble-native Rust cdylib retains native prepacked sessions,
+unchanged uint4/fp32 scales/accuracy4, using ONLY the actual host registration API.
+Runtime-identity guard caught the earlier separate-DLL/global-pool route; its
+corpus/voice timings are excluded, not qualified. Correct per-session CPU2/no-spin
+route passes8 bit-exact matrix controls plus malformed/concurrent checks; final
+actual-host speech/latency gates pending externally. No production/default change.
 Raw CreateOp/InvokeOp missed prepacking and failed arithmetic, retained as rejected
-control. Native session route matches8 matrix cases and tested NL/EN speech tokens;
-forwarding adds overhead, grouped path has no clear speed win so far. No production
-promotion or other-application change. Remote file runner resumed after explicit
-administrator clearance; no Bypass/EncodedCommand. Worker ABBA NL2.651/2.681s and3.487/3.556s baseline/Rust firstPCM; EN
-2.800/2.830s and2.547/2.553s. No gain/default promotion. Source-bound final
-negative/concurrent/streaming/gates evidence remains external.
+control. User cleared PowerShell file execution; no Bypass or encoded commands.
 See .opencode/plans/2026-11-19-123259-pebble-rust-native-bridge.md.
 
 

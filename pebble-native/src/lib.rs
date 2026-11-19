@@ -16,35 +16,6 @@ static API: OnceLock<&'static sys::OrtApi> = OnceLock::new();
 static DOMAIN: Mutex<Option<Domain>> = Mutex::new(None);
 static OP: OnceLock<sys::OrtCustomOp> = OnceLock::new();
 
-/// Prepare the isolated host's native thread pool before importing its Python binding.
-/// Returns zero on success; no runtime is loaded or chosen by this library.
-///
-/// # Safety
-/// The caller supplies a live API base from the same runtime later used for registration,
-/// and retains that runtime for all sessions. Call before that runtime creates an environment.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn PrepareEnvironment(base: *const sys::OrtApiBase) -> i32 {
-    if base.is_null() {
-        return 1;
-    }
-    // SAFETY: the caller owns the live API base and its runtime lifetime.
-    let raw = unsafe { ((*base).GetApi)(sys::ORT_API_VERSION) };
-    if raw.is_null() {
-        return 2;
-    }
-    // SAFETY: this table belongs to the retained host runtime.
-    let api = unsafe { &*raw };
-    let selected = API.get_or_init(|| api);
-    if !ptr::eq(*selected, api) {
-        return 5;
-    }
-    match catch_unwind(AssertUnwindSafe(|| session::initialize(api))) {
-        Ok(Ok(())) => 0,
-        Ok(Err(_)) => 3,
-        Err(_) => 4,
-    }
-}
-
 // The registered domain/vtable are immutable. ORT requires their lifetime to
 // cover every session. Retain one domain per loaded library (not per session).
 struct Domain(*mut sys::OrtCustomOpDomain);

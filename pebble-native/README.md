@@ -12,16 +12,17 @@ prepacking once. Rust retains the native session, forwards activations and write
 directly into the caller's preallocated output. Bits4/block32/accuracy4 are fixed.
 No fp16 scale rounding, weight requantization or Python inference callback.
 
-Initialization must happen before importing the Python binding, since the host
-retains its first environment. Explicitly load the exact intended host DLL, keep
-it alive, call exported PrepareEnvironment with that DLL's OrtGetApiBase, then
-import the Python binding and register this bridge library in SessionOptions.
-The bridge never chooses or loads a runtime itself. ABI18 is requested through
-pinned ort-sys declarations. An existing environment without global pools is
-rejected during inner-session creation; do not silently fall back to other math.
+Use only the C API passed to RegisterCustomOps by the actual host. Do not load a
+separate runtime DLL to initialize a global environment: the Python wheel can
+contain a separate core, despite matching versions. The identity guard rejects
+mixed tables. The early global-pool experiment was excluded from qualification
+when this guard exposed that issue. The bridge never chooses or loads a runtime.
+ABI18 is requested through pinned ort-sys declarations.
 
-One environment/two intra-op threads/one inter-op thread/no spinning serves the
-private inner sessions. Telemetry is disabled only for that selected process.
+The retained inner sessions use the actual host environment, two intra-op threads
+and one inter-op thread per session, with spinning disabled. This creates extra
+idle helper threads per matrix session and is a cost to measure, not an optimal
+shared-pool claim. Telemetry is disabled only for that selected private process.
 The immutable registration domain/environment live for the loaded library's
 lifetime; per-kernel session handles release after outstanding calls finish.
 The host runtime must remain loaded throughout. No mutable cross-turn model cache
@@ -38,13 +39,11 @@ cargo clippy --locked --offline --all-targets --manifest-path pebble-native/Carg
 cargo build --release --locked --offline --manifest-path pebble-native/Cargo.toml
 ```
 
-Native NUC investigation found bit-identical results on eight matrix controls and
-all tested Dutch/English token/conditioning cases for forwarding and grouped gate/
-up graphs, including cancellation/language switching. Forwarding adds a small
-per-matrix dispatch cost. These are bounded experiments, not universal equivalence
-or a performance win. Final paired worker results and remaining limits are in the
-external source-bound evidence; no runtime is promoted without a repeatable win.
-A graph-only grouped control distinguishes fusion benefit from bridge overhead.
+The actual-host matrix route passed eight bit-identical controls plus malformed
+attribute/constant/shape and concurrent-run tests. Earlier corpus/audio numbers
+from the global-environment route are excluded, even where outputs matched.
+Final actual-host corpus/cancellation/audio/latency results are external. No
+existing application or default is switched without a repeatable safe speed win.
 
 Remote scripting resumed only after the NUC administrator approved its file-based
 PowerShell runner. Live PTL, the running NUC app, and other VITRIOL applications
@@ -56,10 +55,3 @@ The writer uses public ONNX ModelProto/GraphProto/TensorProto field definitions;
 native host load/execution validates its output. ort-sys is pinned in Cargo.lock,
 MIT OR Apache-2.0. No upstream kernel implementation is copied into this crate.
 
-Measured worker ABBA comparison on Core3 100U CPU2/P-mask5: first PCM means
-baseline/Rust grouped2.651/2.681s and3.487/3.556s Dutch;2.800/2.830s and
-2.547/2.553s English. These are small warm samples including acoustic decoder
-and Perth, excluding STT/LLM/device playout. No repeatable gain; no default switch.
-Graph-only grouping is a separate control with noisier token-stage results, not
-an adopted optimization. Final negative/concurrent/streaming and repository gate
-outcomes live in the external evidence rather than a universal quality claim.

@@ -34,6 +34,10 @@ pub unsafe extern "system" fn PrepareEnvironment(base: *const sys::OrtApiBase) -
     }
     // SAFETY: this table belongs to the retained host runtime.
     let api = unsafe { &*raw };
+    let selected = API.get_or_init(|| api);
+    if !ptr::eq(*selected, api) {
+        return 5;
+    }
     match catch_unwind(AssertUnwindSafe(|| session::initialize(api))) {
         Ok(Ok(())) => 0,
         Ok(Err(_)) => 3,

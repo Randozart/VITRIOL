@@ -8,7 +8,9 @@ Raw CreateOp/InvokeOp missed prepacking and failed arithmetic, retained as rejec
 control. Native session route matches8 matrix cases and tested NL/EN speech tokens;
 forwarding adds overhead, grouped path has no clear speed win so far. No production
 promotion or other-application change. Remote file runner resumed after explicit
-administrator clearance; no Bypass/EncodedCommand. Final worker/gates pending.
+administrator clearance; no Bypass/EncodedCommand. Worker ABBA NL2.651/2.681s and3.487/3.556s baseline/Rust firstPCM; EN
+2.800/2.830s and2.547/2.553s. No gain/default promotion. Source-bound final
+negative/concurrent/streaming/gates evidence remains external.
 See .opencode/plans/2026-11-19-123259-pebble-rust-native-bridge.md.
 
 

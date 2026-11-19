@@ -55,3 +55,11 @@ PROVENANCE: Original Rust adapter and minimal ONNX protobuf writer,2026-11-19.
 The writer uses public ONNX ModelProto/GraphProto/TensorProto field definitions;
 native host load/execution validates its output. ort-sys is pinned in Cargo.lock,
 MIT OR Apache-2.0. No upstream kernel implementation is copied into this crate.
+
+Measured worker ABBA comparison on Core3 100U CPU2/P-mask5: first PCM means
+baseline/Rust grouped2.651/2.681s and3.487/3.556s Dutch;2.800/2.830s and
+2.547/2.553s English. These are small warm samples including acoustic decoder
+and Perth, excluding STT/LLM/device playout. No repeatable gain; no default switch.
+Graph-only grouping is a separate control with noisier token-stage results, not
+an adopted optimization. Final negative/concurrent/streaming and repository gate
+outcomes live in the external evidence rather than a universal quality claim.

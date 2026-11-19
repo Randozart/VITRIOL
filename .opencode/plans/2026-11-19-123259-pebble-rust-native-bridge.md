@@ -36,3 +36,19 @@ Current static3-unit/strict Clippy/Praetor pass; completion stage includes paire
 whole-worker PCM timings and negative/concurrent native matrix checks. No runtime
 promotion while the latency difference is noise or unfavorable. Artifacts keep
 rejected routes and remote-policy error/clearance records.
+
+Outcome amendment: paired whole-worker ABBA (two observations/text/mode) gives
+baseline/Rust-grouped firstPCM2.651/2.681s and3.487/3.556s Dutch,2.800/2.830s and
+2.547/2.553s English. No speed winner; preserve current production runtime. Graph-
+only grouped control also preserved ten token cases but showed substantial timing
+variance; do not claim an optimal fusion speedup. Retain native bridge as optional
+reference/future-kernel seam. Local API ownership review added early API identity
+pinning so PrepareEnvironment cannot initialize one runtime and register another.
+Final source freeze after this amendment/commit; required gates: fmt,Cargo tests,
+strict Clippy,release,Praetor new crate,selected repository secret/link/review and
+Rust gates; native eight matrices plus malformed/concurrent controls,final forward/
+grouped corpus/cancel/switch and real private worker PCM/phrase timeline. Source
+and DLL hashes must match frozen inputs. Re-run successful checks only for this
+new source/error-path change and final freeze. Full repository inherited Praetor
+stack overflow/other-app issues are retained, not represented as fixed. No live
+PTL or NUC app restarts, no default/client/profile changes, no push/install.

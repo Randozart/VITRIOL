@@ -2,13 +2,13 @@
 
 ## Rust Pebble native bridge prototype - 2026-11-19
 
-Private optional pebble-native crate uses the host ORT C API and original
-MatMulNBits uint4/fp32-scale attributes; no fp16 conversion or linked runtime.
-Local guard tests/strict Clippy/Praetor pass, but native arithmetic/prepacking/
-speech parity and latency remain UNVERIFIED. NUC SSH -File preparation hit
-PowerShell scripts-disabled SecurityError/UnauthorizedAccess before its body
-ran; remote work stopped pending administrator-approved runner. DLL stays local.
-No policy bypass/route switch, service restart or other-application change.
+Private optional pebble-native Rust cdylib now retains prepacked native ORT
+sessions with unchanged uint4 bytes/fp32 scales/accuracy4 and shared CPU2 pools.
+Raw CreateOp/InvokeOp missed prepacking and failed arithmetic, retained as rejected
+control. Native session route matches8 matrix cases and tested NL/EN speech tokens;
+forwarding adds overhead, grouped path has no clear speed win so far. No production
+promotion or other-application change. Remote file runner resumed after explicit
+administrator clearance; no Bypass/EncodedCommand. Final worker/gates pending.
 See .opencode/plans/2026-11-19-123259-pebble-rust-native-bridge.md.
 
 

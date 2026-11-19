@@ -17,3 +17,22 @@ Evidence: outputs/wosss-pebble-rust-bridge; scratch work/pebble-rust-bridge and 
 Amendment 2026-11-19T11:42:27.434497+00:00: Rust prototype compiles (118784-byte release DLL),2 guard tests and strict Clippy pass. Remote reviewable preparation script was uploaded, then SSH -File execution failed SecurityError/UnauthorizedAccess because scripts are disabled. Script body did not run; DLL remains local. Remote writes/runs stopped under routine-remote-configuration. No encoded command, ExecutionPolicy bypass, shell/identity/route switch or manual rollback. Administrator clearance requested. Retain local static/prototype work; NUC arithmetic/prepacking/parity/latency remains unverified. Audit outputs/wosss-pebble-rust-bridge/remote-block.json.
 
 Local prototype stage: attribute extraction, constant-layout validation and native operator ownership separated into focused helpers; 2 Rust guards, strict Clippy and Praetor (0 blocking findings,1 source file) pass. No FFI/model execution claim. Final local freeze/commit precedes format/test/clippy/release/Praetor rerun; source-bound artifacts outside checkout. Remote security block remains pending; no further remote calls initiated.
+
+Resumption 2026-11-19T12:10:54.817307+00:00: User confirmed Done after instructions to approve CurrentUser RemoteSigned and resume the trial. Administrator clearance received for the same file-based SSH runner. Recheck existing preparation script; no Bypass/EncodedCommand or identity/route change. Resume isolated source/DLL/graph benchmarks, retain prior block evidence. Production services and other applications remain outside mutation scope.
+
+Native implementation amendment: first CreateOp/InvokeOp matrix controls differed
+by RMS~0.005 and took6-16ms/token-matrix instead of0.05-0.16ms. Normal prepacking was
+not established by that API; reject. Implemented retained native one-node sessions
+constructed by an original minimal Rust ONNX writer, preserving input packed/scales
+bytes and attributes. Python's first runtime environment lacked global pools;
+CreateEnvWithGlobalThreadPools must precede Python binding import. Explicit caller
+PrepareEnvironment enables bounded shared CPU2 pools; no automatic other-runtime
+loading or per-session180-thread fallback.8 matrix controls now bit-identical;
+forwarding and grouped token/conditioning10-case controls plus cancel/switch pass.
+Grouped inline control is separate; no broad win inferred from a single sweep.
+Output/status/session/shape/environment handles have explicit ownership; finite
+constant dimension bounds and existing caller cancellation/EOS are retained.
+Current static3-unit/strict Clippy/Praetor pass; completion stage includes paired
+whole-worker PCM timings and negative/concurrent native matrix checks. No runtime
+promotion while the latency difference is noise or unfavorable. Artifacts keep
+rejected routes and remote-policy error/clearance records.

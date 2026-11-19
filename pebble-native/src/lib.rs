@@ -3,6 +3,8 @@
 //! PROVENANCE: Original VITRIOL Rust adapter (2026-11-19); ort-sys supplies the
 //! MIT/Apache-2.0 C ABI declarations. Quantized arithmetic remains in the host ORT.
 
+mod model;
+mod session;
 use ort_sys as sys;
 use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,6 +15,31 @@ type Result<T> = std::result::Result<T, Failure>;
 static API: OnceLock<&'static sys::OrtApi> = OnceLock::new();
 static DOMAIN: Mutex<Option<Domain>> = Mutex::new(None);
 static OP: OnceLock<sys::OrtCustomOp> = OnceLock::new();
+
+/// Prepare the isolated host's native thread pool before importing its Python binding.
+/// Returns zero on success; no runtime is loaded or chosen by this library.
+///
+/// # Safety
+/// The caller supplies a live API base from the same runtime later used for registration,
+/// and retains that runtime for all sessions. Call before that runtime creates an environment.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn PrepareEnvironment(base: *const sys::OrtApiBase) -> i32 {
+    if base.is_null() {
+        return 1;
+    }
+    // SAFETY: the caller owns the live API base and its runtime lifetime.
+    let raw = unsafe { ((*base).GetApi)(sys::ORT_API_VERSION) };
+    if raw.is_null() {
+        return 2;
+    }
+    // SAFETY: this table belongs to the retained host runtime.
+    let api = unsafe { &*raw };
+    match catch_unwind(AssertUnwindSafe(|| session::initialize(api))) {
+        Ok(Ok(())) => 0,
+        Ok(Err(_)) => 3,
+        Err(_) => 4,
+    }
+}
 
 // The registered domain/vtable are immutable. ORT requires their lifetime to
 // cover every session. Retain one domain per loaded library (not per session).
@@ -113,16 +140,6 @@ impl Layout {
     }
 }
 
-struct Attr {
-    api: &'static sys::OrtApi,
-    raw: *mut sys::OrtOpAttr,
-}
-impl Drop for Attr {
-    fn drop(&mut self) {
-        // SAFETY: the API-created attribute has one owner; CreateOp copies it.
-        unsafe { (self.api.ReleaseOpAttr)(self.raw) };
-    }
-}
 const ATTR_NAMES: [&CStr; 5] = [c"K", c"N", c"bits", c"block_size", c"accuracy_level"];
 fn read_layout(
     api: &'static sys::OrtApi,
@@ -152,7 +169,7 @@ fn validate_constants(
     api: &'static sys::OrtApi,
     info: *const sys::OrtKernelInfo,
     layout: Layout,
-) -> Result<()> {
+) -> Result<[*const sys::OrtValue; 2]> {
     let mut constants = [ptr::null(); 2];
     for (index, value) in constants.iter_mut().enumerate() {
         let mut is_constant = 0;
@@ -173,98 +190,39 @@ fn validate_constants(
     ) {
         return Err(Failure::new(api, c"Unsupported Pebble weight/scale layout"));
     }
-    Ok(())
+    Ok(constants)
 }
-fn integer_attr(api: &'static sys::OrtApi, name: &CStr, value: &i64) -> Result<Attr> {
-    let mut raw = ptr::null_mut();
-    // SAFETY: CreateOpAttr copies the live integer payload synchronously.
-    unsafe {
-        checked(
-            api,
-            (api.CreateOpAttr)(
-                name.as_ptr(),
-                (value as *const i64).cast(),
-                1,
-                sys::OrtOpAttrType::ORT_OP_ATTR_INT,
-                &mut raw,
-            ),
-        )?
-    };
-    Ok(Attr { api, raw })
-}
-fn create_inner(
-    api: &'static sys::OrtApi,
-    info: *const sys::OrtKernelInfo,
-    values: &[i64; 5],
-) -> Result<*mut sys::OrtOp> {
-    let attrs: Vec<Attr> = ATTR_NAMES
-        .iter()
-        .zip(values)
-        .map(|(name, value)| integer_attr(api, name, value))
-        .collect::<Result<_>>()?;
-    let raw_attrs: Vec<_> = attrs.iter().map(|a| a.raw.cast_const()).collect();
-    let mut types = [c"T1".as_ptr(), c"T2".as_ptr()];
-    let element_types = [
-        sys::ONNXTensorElementDataType::ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-        sys::ONNXTensorElementDataType::ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8,
-    ];
-    let mut raw = ptr::null_mut();
-    // SAFETY: all attribute/type arrays remain alive for this synchronous call.
-    unsafe {
-        checked(
-            api,
-            (api.CreateOp)(
-                info,
-                c"MatMulNBits".as_ptr(),
-                c"com.microsoft".as_ptr(),
-                1,
-                types.as_mut_ptr(),
-                element_types.as_ptr(),
-                2,
-                raw_attrs.as_ptr(),
-                5,
-                3,
-                1,
-                &mut raw,
-            ),
-        )?
-    };
-    Ok(raw)
-}
-
 struct Kernel {
     api: &'static sys::OrtApi,
-    raw: *mut sys::OrtOp,
+    raw: *mut sys::OrtSession,
     layout: Layout,
 }
 impl Drop for Kernel {
     fn drop(&mut self) {
         if !self.raw.is_null() {
             // SAFETY: ORT destroys a kernel only after its invocations finish.
-            unsafe { (self.api.ReleaseOp)(self.raw) };
+            unsafe { (self.api.ReleaseSession)(self.raw) };
         }
     }
 }
 impl Kernel {
     fn new(api: &'static sys::OrtApi, info: *const sys::OrtKernelInfo) -> Result<Self> {
-        let (layout, values) = read_layout(api, info)?;
-        validate_constants(api, info, layout)?;
-        let raw = create_inner(api, info, &values)?;
+        let (layout, _) = read_layout(api, info)?;
+        let constants = validate_constants(api, info, layout)?;
+        let raw = session::create(api, layout, constants)?;
         Ok(Self { api, raw, layout })
     }
 
     fn compute(&self, context: *mut sys::OrtKernelContext) -> Result<()> {
-        let mut inputs = [ptr::null(); 3];
-        for (index, value) in inputs.iter_mut().enumerate() {
-            // SAFETY: context and input indices are supplied by the registered schema.
-            unsafe {
-                checked(
-                    self.api,
-                    (self.api.KernelContext_GetInput)(context, index, value),
-                )?
-            };
-        }
-        let mut shape = dimensions(self.api, inputs[0])?;
+        let mut input = ptr::null();
+        // SAFETY: the schema supplies one live activation; constants were copied once at creation.
+        unsafe {
+            checked(
+                self.api,
+                (self.api.KernelContext_GetInput)(context, 0, &mut input),
+            )?
+        };
+        let mut shape = dimensions(self.api, input)?;
         if !self.layout.activation(&shape) {
             return Err(Failure::new(
                 self.api,
@@ -286,14 +244,7 @@ impl Kernel {
                 ),
             )?
         };
-        // SAFETY: the inner native kernel receives the original unmodified tensors.
-        // No quantized bytes, scales, activations or accumulation are reimplemented.
-        unsafe {
-            checked(
-                self.api,
-                (self.api.InvokeOp)(context, self.raw, inputs.as_ptr(), 3, &output, 1),
-            )
-        }
+        session::run(self.api, self.raw, input, output)
     }
 }
 
@@ -412,6 +363,7 @@ pub unsafe extern "system" fn RegisterCustomOps(
         if !ptr::eq(*selected, api) {
             return Err(Failure::new(api, c"Cannot mix ORT runtimes in one bridge"));
         }
+        session::initialize(api)?;
         let mut domain = DOMAIN
             .lock()
             .map_err(|_| Failure::new(api, c"Native bridge registration poisoned"))?;

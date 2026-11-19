@@ -1,5 +1,17 @@
 # VITRIOL AI Agent Guidelines
 
+## Rust Pebble native bridge prototype - 2026-11-19
+
+Private optional pebble-native crate uses the host ORT C API and original
+MatMulNBits uint4/fp32-scale attributes; no fp16 conversion or linked runtime.
+Local guard tests/strict Clippy/Praetor pass, but native arithmetic/prepacking/
+speech parity and latency remain UNVERIFIED. NUC SSH -File preparation hit
+PowerShell scripts-disabled SecurityError/UnauthorizedAccess before its body
+ran; remote work stopped pending administrator-approved runner. DLL stays local.
+No policy bypass/route switch, service restart or other-application change.
+See .opencode/plans/2026-11-19-123259-pebble-rust-native-bridge.md.
+
+
 ## Isolated Pebble CPU experiment - 2026-11-19
 
 Private branch codex/pebble-cpu-kernels-20261119. MSVC DLL build exposed three

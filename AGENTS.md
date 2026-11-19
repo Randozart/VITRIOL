@@ -1,5 +1,15 @@
 # VITRIOL AI Agent Guidelines
 
+## Isolated Pebble CPU experiment - 2026-11-19
+
+Private branch codex/pebble-cpu-kernels-20261119. MSVC DLL build exposed three
+TQ3 reference declarations missing GGML_API in CPU quants.h; matched base exports
+without changing function bodies/ABI/defaults. CPU AVX2 build and three native
+reference roundtrips pass. No VITRIOL binary installed or live PTL touched.
+Optional Pebble adapter remains experimental; see
+.opencode/plans/2026-11-19-120000-pebble-cpu-kernels.md.
+
+
 ## CPU buffer research update — 2026-11-19 09:26
 
 Private no-host/none selects CPU+CPU_REPACK weights,12.43GBanonymous/Swap0 survives

@@ -81,4 +81,29 @@ This bounds any future failure of the TS layer within one day.
 
 ## Execution log
 
-(filled during grind)
+Executed 2026-11-29 (grind):
+- **Stage A** (a1e8b0e-class commit, TS): `resolveSlotSaveDir` precedence
+  chain + loud `retention-disabled` warn-once + `slot-dir.test.ts`. All 61
+  checkpoint tests + tsc green.
+- **Stage B** (fb2e1d5): explicit `slot_save_path` lines in repo-canonical
+  profiles `inkling2-mini-200k-upstream` + `kintsugi-reference-gpu1` and
+  their live twins incl. `~/.vitriol/config`; live resolver check returns
+  `config-slot-save-path -> checkpoints-inkling`; serve `--dry-run`
+  fingerprint diff byte-identical (I8 PASS). Note: `inkling2-mini-200k`
+  already carried `slot_save_path = /scratch/kvtier-inkling` — it is a
+  config-file-backed profile; duplicate line removed.
+- **Stage C** (8d1510b): Rust janitor turn-budget backstop (287 insertions):
+  `Roots.checkpoints` discovery, pure `turn_budget_plan` (draft twins,
+  newest-3 protection, 60-min freshness guard, oldest-first), wired into
+  daily `auto_run()`; 7 tests incl. idempotence; sparse-file fixtures
+  after real 3 GiB tmpfs writes hit ENOSPC (cleaned up). 419 Rust tests
+  green, fmt OK, clippy warnings all pre-existing (ansi.rs). Release built,
+  installed via unlink+cp (running TUI holds old inode), md5 4183b0e2658….
+- **Stage D**: `briev-lang/target/{debug,release}` (70 G) removed at a
+  verified quiescent window between grind waves (the waves kept writing
+  `target/briev_daily_use_smoke` + executing `target/release/brievc`, so
+  the window mattered). Disk: 18 G → **223 G free** overall today.
+
+Residual: turn files will re-accumulate up to 8 G per checkpoints-* dir
+and get pruned by the janitor daily (or by the TS layer once saves happen
+in a session); `slot0.bin` warm-resume files preserved everywhere.

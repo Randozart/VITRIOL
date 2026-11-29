@@ -4,3 +4,7 @@
 [server]
 launcher = inkling
 port = 8279
+
+# Engine slot dir, file-visible for retention/budget tooling (2026-11-29;
+# matches the launcher env derivation — scripts/vitriol serve_inkling_profile).
+slot_save_path = /home/randozart/.vitriol/checkpoints-inkling

@@ -1,3 +1,7 @@
 [server]
 launcher = kintsugi-reference
 port = 8279
+
+# Engine slot dir, file-visible for retention/budget tooling (2026-11-29;
+# matches VITRIOL_KINTSUGI_SLOT_DIR derivation — scripts/vitriol:2245).
+slot_save_path = /home/randozart/.vitriol/checkpoints-kintsugi-reference

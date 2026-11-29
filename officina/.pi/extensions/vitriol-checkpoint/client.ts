@@ -15,6 +15,61 @@
 // Layer sovereignty (Rule 2): HTTP API only — the ONLY engine surface.
 // Kill switch: TRIS_NO_VITRIOL_CKPT=1. Autosave cadence: TRIS_CKPT_EVERY_TURNS.
 
+/**
+ * Result of slot-dir resolution. `dir` is null when no source matched;
+ * `source` names the winning source (or the reason for the miss) so the
+ * caller can warn LOUDLY instead of silently skipping (2026-11-29 leak:
+ * launcher-managed profiles set no slot_save_path line and the retention
+ * prunes no-opped for days — see .opencode/plans/disk-fill-investigation-2026-11-29.md).
+ */
+export interface SlotDirResolution {
+  dir: string | null;
+  source: "env" | "config-slot-save-path" | "launcher-derived" | "unresolved";
+}
+
+/**
+ * Resolve the engine's slot_save_path (pure). Precedence:
+ *   1. env VITRIOL_KV_DISK_DIR (operator override)
+ *   2. `slot_save_path = …` line in ~/.vitriol/config (file-backed profiles)
+ *   3. `launcher = <name>` line ⇒ <home>/.vitriol/checkpoints-<name> — the
+ *      exact derivation scripts/vitriol:2245 uses for kintsugi/inkling
+ *      profiles (VITRIOL_KINTSUGI_SLOT_DIR="$CONFIG_DIR/checkpoints-$LAUNCHER");
+ *      those env names never reach the TUI process, the config line does.
+ * `~` expansion covers "~/x" and "~/x " (the old regex had a stray space).
+ */
+export function resolveSlotSaveDir(
+  env: NodeJS.ProcessEnv,
+  configText: string | null,
+  home: string | null,
+): SlotDirResolution {
+  const expand = (v: string): string =>
+    v.replace(/^~\/( ?)/, `${home ?? ""}/`).replace(/\/+$/, "");
+  const envDir = env.VITRIOL_KV_DISK_DIR?.trim();
+  if (envDir) return { dir: expand(envDir), source: "env" };
+  if (configText !== null) {
+    const slotLine = configText
+      .split("\n")
+      .find((l) => /^\s*slot_save_path\s*=/.test(l));
+    if (slotLine)
+      return {
+        dir: expand(slotLine.split("=")[1].trim()),
+        source: "config-slot-save-path",
+      };
+    const launcherLine = configText
+      .split("\n")
+      .find((l) => /^\s*launcher\s*=/.test(l));
+    if (launcherLine) {
+      const name = launcherLine.split("=")[1].trim();
+      if (name)
+        return {
+          dir: `${home ?? ""}/.vitriol/checkpoints-${name}`,
+          source: "launcher-derived",
+        };
+    }
+  }
+  return { dir: null, source: "unresolved" };
+}
+
 /** Checkpoint extension config. */
 export interface CkptConfig {
   enabled: boolean;

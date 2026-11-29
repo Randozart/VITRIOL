@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { emitHarnessEvent, harnessEvent } from "../_shared/events.ts";
+import type { SlotDirResolution } from "./client.ts";
 import {
   ckptConfig,
   checkpointPeerGate,
@@ -18,6 +19,7 @@ import {
   markerMatchesSession,
   markerPath,
   parseSlotOpResponse,
+  resolveSlotSaveDir,
   overBudgetTurnFiles,
   prunableTurnFiles,
   isTurnFile,
@@ -65,6 +67,10 @@ export default function (pi: ExtensionAPI) {
   let sessionStem = "session";
   let lastSavedTurn = -1;
   let modelId = process.env.TRIS_CKPT_MODEL ?? "";
+  /** How the slot dir resolved this run — drives the loud retention warning. */
+  let slotDirSource: SlotDirResolution["source"] = "unresolved";
+  /** The retention-disabled warning fires at most once per session run. */
+  let retentionWarned = false;
 
   // Trim the accumulated backlog at session start (2026-11-21): a box whose
   // saves are rare otherwise keeps a dead-session backlog indefinitely
@@ -77,29 +83,26 @@ export default function (pi: ExtensionAPI) {
 
   /** One engine call; never throws — the checkpoint layer must not break a run. */
   /**
-   * Resolve the engine's slot_save_path: env override first, then the
-   * launcher config (same resolution the TUI's cache.rs uses — one source
-   * of truth on disk). Empty when unset: retention silently skips.
+   * Resolve the engine's slot_save_path. Thin adapter over the pure
+   * resolveSlotSaveDir(): env override first, then the launcher config
+   * (file-backed profiles expose slot_save_path; launcher-managed ones are
+   * derived from `launcher = <name>` — one source of truth on disk, same
+   * resolution the TUI's cache.rs uses).
    */
   function slotSaveDir(): string | null {
-    const envDir = process.env.VITRIOL_KV_DISK_DIR?.trim();
-    if (envDir) return envDir.replace(/^~\/ /, `${process.env.HOME ?? ""}/`);
+    let configText: string | null = null;
     try {
-      const cfgText = readFileSync(
-        `${process.env.HOME}/.vitriol/config`,
-        "utf8",
-      );
-      for (const line of cfgText.split("\n")) {
-        const m = line.match(/^\s*slot_save_path\s*=\s*(.+)$/);
-        if (m) {
-          const v = m[1].trim();
-          return v.replace(/^~\//, `${process.env.HOME ?? ""}/`);
-        }
-      }
+      configText = readFileSync(`${process.env.HOME}/.vitriol/config`, "utf8");
     } catch {
-      // no config — retention cannot run without a dir
+      // no config — resolution falls through to env/unresolved
     }
-    return null;
+    const r = resolveSlotSaveDir(
+      process.env,
+      configText,
+      process.env.HOME ?? null,
+    );
+    slotDirSource = r.source;
+    return r.dir;
   }
 
   async function slotOp(
@@ -229,6 +232,17 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    // Loud retention gate (2026-11-29): an unresolvable slot dir used to
+    // silently disable every prune (161 GiB leak over two days). Say so,
+    // exactly once per session, instead of skipping in silence.
+    if (!retentionWarned && slotSaveDir() === null) {
+      retentionWarned = true;
+      const detail = `slot dir unresolved (source=${slotDirSource}) — checkpoint retention disabled`;
+      ctx.ui.notify(`vitriol-checkpoint: ${detail}`, "warning");
+      emitHarnessEvent(
+        harnessEvent("lc-ckpt", "retention-disabled", { detail }),
+      );
+    }
     const sm = (
       ctx as { sessionManager?: { getSessionFile?: () => string | null } }
     ).sessionManager;

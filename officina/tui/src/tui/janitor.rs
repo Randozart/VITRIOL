@@ -45,21 +45,38 @@ pub struct Roots {
     pub probes: PathBuf,
     pub sessions: PathBuf,
     pub kv: PathBuf,
+    /// Engine checkpoint dirs (`~/.vitriol/checkpoints-*`) — turn-file
+    /// budget sweep roots (2026-11-29 leak backstop).
+    pub checkpoints: Vec<PathBuf>,
 }
 
 impl Roots {
     pub fn live() -> Self {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let vitriol = home.join(".vitriol");
+        // Every checkpoints-* dir the launchers create (one per launcher
+        // profile). Sorted for deterministic plans.
+        let mut checkpoints = Vec::new();
+        if let Ok(rd) = fs::read_dir(&vitriol) {
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with("checkpoints-") && ent.path().is_dir() {
+                    checkpoints.push(ent.path());
+                }
+            }
+        }
+        checkpoints.sort();
         Self {
-            officina: home.join(".vitriol").join("officina"),
+            officina: vitriol.join("officina"),
             jobs: home
                 .join(".local")
                 .join("share")
                 .join("officina")
                 .join("longjobs"),
-            probes: home.join(".vitriol").join("probes"),
+            probes: vitriol.join("probes"),
             sessions: home.join(".pi").join("agent").join("sessions"),
             kv: crate::tui::cache::cache_dir(),
+            checkpoints,
         }
     }
 }
@@ -260,6 +277,16 @@ pub fn plan(roots: &Roots, now: SystemTime) -> Plan {
         }
     }
 
+    // 7. Checkpoint turn-file budget (2026-11-29 leak backstop): every
+    //    launcher checkpoints-* dir stays within the global turn budget.
+    //    This is the Rust enforcer for the same leak class the TS
+    //    vitriol-checkpoint extension guards — it runs even when no pi
+    //    session is alive to autosave-prune.
+    for dir in &roots.checkpoints {
+        out.items
+            .extend(turn_budget_plan(dir, turn_budget_bytes(), now));
+    }
+
     out
 }
 
@@ -274,6 +301,115 @@ fn chain_base(name: &str) -> Option<String> {
         }
     }
     idx.map(|i| name[..i].to_string())
+}
+
+/// True for engine turn-checkpoint files: `<stem>-turn-<n>.bin` and their
+/// `.draft` twins. Matches the TS extension's `isTurnFile` convention
+/// (vitriol-checkpoint/client.ts) so both enforcers see the same set.
+fn is_turn_file(name: &str) -> bool {
+    name.contains("-turn-") && (name.ends_with(".bin") || name.ends_with(".bin.draft"))
+}
+
+/// Default global turn-file budget in bytes: TRIS_CKPT_MAX_GB (GiB), 8.
+/// Same env knob the TS extension's budget sweep honours — one number,
+/// two enforcers.
+fn turn_budget_bytes() -> u64 {
+    std::env::var("TRIS_CKPT_MAX_GB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&gb| gb >= 1)
+        .unwrap_or(8)
+        * 1024
+        * 1024
+        * 1024
+}
+
+/// One turn-checkpoint group: a `.bin` file plus its optional `.draft` twin.
+#[derive(Debug, Clone)]
+struct TurnGroup {
+    members: Vec<(PathBuf, u64)>,
+    bytes: u64,
+    newest: SystemTime,
+}
+
+/// Global turn-file budget plan for ONE checkpoint dir (pure — reads only).
+/// Collects `*-turn-*.bin(.draft)` groups, protects the newest
+/// `PROTECT_NEWEST` groups and anything written within `FRESH` (the engine
+/// may be mid-save), then plans oldest-first removals until the remaining
+/// total fits `budget_bytes`. Protected files count toward the total —
+/// the budget bounds what a FUTURE failure can accumulate, it does not
+/// force deletion below what freshness demands (I7).
+fn turn_budget_plan(dir: &Path, budget_bytes: u64, now: SystemTime) -> Vec<PlanItem> {
+    const PROTECT_NEWEST: usize = 3;
+    const FRESH: Duration = Duration::from_secs(60 * 60);
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut by_key: std::collections::HashMap<String, TurnGroup> = std::collections::HashMap::new();
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if !is_turn_file(&name) {
+            continue;
+        }
+        let Ok(meta) = ent.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let key = name.strip_suffix(".draft").unwrap_or(&name).to_string();
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let g = by_key.entry(key).or_insert(TurnGroup {
+            members: Vec::new(),
+            bytes: 0,
+            newest: SystemTime::UNIX_EPOCH,
+        });
+        g.bytes += meta.len();
+        g.newest = g.newest.max(modified);
+        g.members.push((ent.path(), meta.len()));
+    }
+    let mut groups: Vec<TurnGroup> = by_key.into_values().collect();
+    groups.sort_by(|a, b| a.members[0].0.cmp(&b.members[0].0));
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let total: u64 = groups.iter().map(|g| g.bytes).sum();
+    if total <= budget_bytes {
+        return Vec::new();
+    }
+    // Protect the newest groups (warm-rewind value) and anything fresh.
+    let mut by_age: Vec<&TurnGroup> = groups.iter().collect();
+    by_age.sort_by(|a, b| b.newest.cmp(&a.newest));
+    let protected: std::collections::HashSet<PathBuf> = by_age
+        .iter()
+        .take(PROTECT_NEWEST)
+        .flat_map(|g| g.members.iter().map(|(p, _)| p.clone()))
+        .chain(
+            groups
+                .iter()
+                .filter(|g| now.duration_since(g.newest).unwrap_or_default() < FRESH)
+                .flat_map(|g| g.members.iter().map(|(p, _)| p.clone())),
+        )
+        .collect();
+    let mut candidates: Vec<&TurnGroup> = groups
+        .iter()
+        .filter(|g| g.members.iter().all(|(p, _)| !protected.contains(p)))
+        .collect();
+    candidates.sort_by(|a, b| a.newest.cmp(&b.newest));
+    let mut remaining = total;
+    let mut out = Vec::new();
+    for g in candidates {
+        if remaining <= budget_bytes {
+            break;
+        }
+        for (p, bytes) in &g.members {
+            out.push(PlanItem {
+                path: p.clone(),
+                bytes: *bytes,
+                reason: "checkpoint turn budget",
+            });
+        }
+        remaining -= g.bytes;
+    }
+    out
 }
 
 /// Remove planned items; returns (count, bytes). Errors are tolerated
@@ -374,6 +510,7 @@ mod tests {
             probes: base.join("probes"),
             sessions: base.join("sessions"),
             kv: base.join("kv"),
+            checkpoints: Vec::new(),
         }
     }
 
@@ -389,6 +526,154 @@ mod tests {
 
     fn reasons(plan: &Plan) -> Vec<&str> {
         plan.items.iter().map(|i| i.reason).collect()
+    }
+
+    // ─── turn-file budget (2026-11-29 leak backstop, I7/I9) ───
+
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    /// Write a fake turn file with an explicit mtime age in minutes.
+    /// Sparse (set_len): the planner reads only metadata, and gigabyte
+    /// writes in tmpfs are forbidden on this host (AGENTS.md).
+    fn write_turn(path: &Path, megabytes: usize, age_minutes: u64) {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let f = File::create(path).unwrap();
+        f.set_len(megabytes as u64 * 1024 * 1024).unwrap();
+        let when = SystemTime::now() - Duration::from_secs(age_minutes * 60);
+        f.set_times(FileTimes::new().set_modified(when)).unwrap();
+    }
+
+    fn name_set(items: &[PlanItem]) -> std::collections::HashSet<String> {
+        items
+            .iter()
+            .map(|i| i.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn turn_budget_prunes_oldest_first_and_protects_newest() {
+        let dir = std::env::temp_dir().join(format!("janitor-tb1-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Five 3 GiB groups (15 GiB total) against a 8 GiB budget. Higher
+        // turn number = newer mtime (real autosave order). Newest three
+        // protected → oldest two planned.
+        for t in [10, 20, 30, 40, 50] {
+            write_turn(
+                &dir.join(format!("sess-turn-{t}.bin")),
+                3072,
+                600 - t as u64 * 10,
+            );
+        }
+        let now = SystemTime::now();
+        let plan = turn_budget_plan(&dir, 8 * GB, now);
+        let names = name_set(&plan);
+        assert_eq!(names.len(), 2, "oldest two groups planned: {names:?}");
+        assert!(names.contains("sess-turn-10.bin"));
+        assert!(names.contains("sess-turn-20.bin"));
+        assert!(!names.contains("sess-turn-50.bin"), "newest protected");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_budget_noop_under_budget() {
+        let dir = std::env::temp_dir().join(format!("janitor-tb2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_turn(&dir.join("sess-turn-10.bin"), 3072, 600);
+        write_turn(&dir.join("sess-turn-20.bin"), 3072, 300);
+        let plan = turn_budget_plan(&dir, 8 * GB, SystemTime::now());
+        assert!(plan.is_empty(), "under budget must plan nothing");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_budget_protects_fresh_files_even_when_over() {
+        let dir = std::env::temp_dir().join(format!("janitor-tb3-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Three groups, all fresh (< 60 min): over budget but nothing may
+        // be planned — freshness outranks the budget (engine mid-save).
+        write_turn(&dir.join("a-turn-1.bin"), 3072, 5);
+        write_turn(&dir.join("b-turn-2.bin"), 3072, 10);
+        write_turn(&dir.join("c-turn-3.bin"), 3072, 15);
+        let plan = turn_budget_plan(&dir, 8 * GB, SystemTime::now());
+        assert!(plan.is_empty(), "fresh groups must never be planned");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_budget_draft_twins_move_with_their_bin() {
+        let dir = std::env::temp_dir().join(format!("janitor-tb4-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // 4 turn groups + the turn-10 .draft twin (~12 GiB total) vs the
+        // 8 GiB budget. Protect-newest = 3 shields turn-20/30/40, so only
+        // the turn-10 group is planned — and the .draft twin must travel
+        // with its .bin.
+        write_turn(&dir.join("sess-turn-10.bin"), 3072, 600);
+        write_turn(&dir.join("sess-turn-10.bin.draft"), 30, 600);
+        write_turn(&dir.join("sess-turn-20.bin"), 3072, 400);
+        write_turn(&dir.join("sess-turn-30.bin"), 3072, 200);
+        write_turn(&dir.join("sess-turn-40.bin"), 3072, 50);
+        let plan = turn_budget_plan(&dir, 8 * GB, SystemTime::now());
+        let names = name_set(&plan);
+        assert!(names.contains("sess-turn-10.bin"));
+        assert!(names.contains("sess-turn-10.bin.draft"), "twin travels");
+        assert!(
+            !names.contains("sess-turn-20.bin"),
+            "protected groups never planned"
+        );
+        assert_eq!(names.len(), 2, "bin + draft of the oldest group only");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_budget_never_touches_non_turn_files() {
+        let dir = std::env::temp_dir().join(format!("janitor-tb5-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_turn(&dir.join("slot0.bin"), 3072, 600);
+        write_turn(&dir.join("cache-abc.bin"), 3072, 600);
+        write_turn(&dir.join("rust-port-baseline-1.bin"), 3072, 600);
+        let plan = turn_budget_plan(&dir, 8 * GB, SystemTime::now());
+        assert!(
+            plan.is_empty(),
+            "slot0/cache/baseline files are out of scope"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_budget_is_idempotent_after_apply() {
+        let dir = std::env::temp_dir().join(format!("janitor-tb6-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for t in [10, 20, 30, 40] {
+            write_turn(
+                &dir.join(format!("sess-turn-{t}.bin")),
+                3072,
+                600 - t as u64 * 10,
+            );
+        }
+        let plan = turn_budget_plan(&dir, 8 * GB, SystemTime::now());
+        assert!(!plan.is_empty());
+        apply(&plan);
+        let plan2 = turn_budget_plan(&dir, 8 * GB, SystemTime::now());
+        assert!(plan2.is_empty(), "second pass must plan nothing (I9)");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_turn_file_matches_ts_convention() {
+        assert!(is_turn_file("2026-11-27T14-41-24Z_sess-179-turn-210.bin"));
+        assert!(is_turn_file("sess-turn-210.bin.draft"));
+        assert!(!is_turn_file("slot0.bin"));
+        assert!(!is_turn_file("cache-slot0.bin"));
+        assert!(!is_turn_file("rust-port-baseline-1795780584.bin"));
+        assert!(!is_turn_file("sess-turn-210.bin.tmp"));
     }
 
     #[test]

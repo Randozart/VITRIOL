@@ -9,9 +9,9 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
+    "@earendil-works/pi-ai": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-tui": "1.6.1",
     "@sinclair/typebox": "^0.34.52"
   },
   "scripts": {
@@ -21,11 +21,11 @@
     "native:test": "cargo test --release --manifest-path native/Cargo.toml"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "fast-check": "^4.10.2",
+    "@types/node": "^26.6.11",
+    "fast-check": "^4.11.0",
     "jiti": "^2.7.0",
     "prettier": "^3.10.1",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

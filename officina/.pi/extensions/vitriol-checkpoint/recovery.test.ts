@@ -50,6 +50,13 @@ function recoveryFixture(status = 400, error = rejected) {
   const dir = directory();
   vi.stubEnv("TRIS_CKPT_DIR", dir);
   vi.stubEnv("TRIS_NO_VITRIOL_CKPT", "0");
+  // The slot dir MUST be provided, not inherited (2026-12-02): these tests ran
+  // green only on a developer box whose ~/.vitriol/config has `slot_save_path`.
+  // With it unresolved the extension emits its loud retention warning on
+  // session_start — the correct production behaviour — and that warning became
+  // notify call #0, so the assertions below indexed the wrong message. CI has no
+  // such config, so main had been red since 2026-11-29.
+  vi.stubEnv("VITRIOL_KV_DISK_DIR", join(dir, "slots"));
   const marker = markerPath(dir, "session");
   const raw = encodeMarker({
     endpoint: "http://127.0.0.1:8279",
@@ -125,6 +132,11 @@ describe("restore failure disposition", () => {
   );
 });
 
+/** Every notice this fixture emitted, joined — index-free on purpose. */
+function notices(h: { notify: { mock: { calls: unknown[][] } } }): string {
+  return h.notify.mock.calls.map((c) => String(c[0])).join("\n");
+}
+
 describe("checkpoint recovery integration", () => {
   it("tries a rejected checkpoint once across reloads and preserves every marker byte", async () => {
     const h = recoveryFixture();
@@ -133,7 +145,7 @@ describe("checkpoint recovery integration", () => {
     const backups = readdirSync(join(h.dir, "failed-restores"));
     const backup = join(h.dir, "failed-restores", backups[0], "session.json");
     expect(readFileSync(backup, "utf8")).toBe(h.raw);
-    expect(h.notify.mock.calls[0][0]).toContain(backup);
+    expect(notices(h)).toContain(backup);
     await h.start();
     expect(h.fetch).toHaveBeenCalledTimes(1);
   });
@@ -161,7 +173,7 @@ describe("checkpoint recovery integration", () => {
     await h.start();
     expect(existsSync(h.marker)).toBe(false);
     expect(existsSync(join(h.dir, "failed-restores"))).toBe(false);
-    expect(h.notify.mock.calls[0][0]).toContain("restored warm KV");
+    expect(notices(h)).toContain("restored warm KV");
   });
   it("does not touch recovery or call the engine when peers are active", async () => {
     const h = recoveryFixture();
@@ -175,7 +187,7 @@ describe("checkpoint recovery integration", () => {
     writeFileSync(join(h.dir, "failed-restores"), "occupied");
     await h.start();
     expect(readFileSync(h.marker, "utf8")).toBe(h.raw);
-    expect(h.notify.mock.calls[0][0]).toContain("marker kept");
+    expect(notices(h)).toContain("marker kept");
   });
   it("allows a later autosave to establish a fresh recovery marker", async () => {
     const h = recoveryFixture();

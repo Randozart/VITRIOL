@@ -783,7 +783,7 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
     // lit columns mixed with underscores (owner spec 2026-12-02). The old
     // `.max(1)` forced a body row there, which is the row that read as a flat
     // low band.
-    let flame_rows = fire_rows.saturating_sub(1);
+    let flame_rows = crate::fire::body_rows(fire_rows);
     let fire_map = if flame_rows > 0 && flame_rows as u16 <= ign_y {
         crate::fire::render(
             frame,
@@ -5527,8 +5527,7 @@ mod settings_chat_render_tests {
                 "ctx row must sit on the last band row (ind={ind}):\n{text}"
             );
         }
-
-        }
+    }
 
     /// I27 (third revision, 2026-11-16): THE FIRE SPAWNS ON THE RULE. The rule
     /// cell carries the flame's own base density — it is the hottest row of the

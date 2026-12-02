@@ -237,7 +237,12 @@ pub const RULE_ONLY_BELOW: f64 = 0.25;
 /// Body rows above the ignition rule. The layout renders exactly this many,
 /// and `render` trusts the height it is given — one strip height, one owner.
 pub fn body_rows_for(level: f64) -> usize {
-    rows_for(level).saturating_sub(1)
+    body_rows(rows_for(level))
+}
+
+/** Body rows for a TOTAL row count (see `rows_for`). The layout's only ask. */
+pub fn body_rows(total: usize) -> usize {
+    total.saturating_sub(1)
 }
 
 /// Half a row in level space (one row per 1/7 of level above RULE_ONLY_BELOW).

@@ -24,7 +24,10 @@ function fakePi() {
       handlers.set(event, list);
     },
     registerShortcut() {},
-    registerCommand() {},
+    commands: new Map<string, any>(),
+    registerCommand(name: string, def: any) {
+      this.commands.set(name, def);
+    },
     async fire(event: string, payload: any = {}, ctx: any = { ui: {} }) {
       const out: unknown[] = [];
       for (const fn of handlers.get(event) ?? [])
@@ -102,6 +105,21 @@ describe("agent-mode injection", () => {
 
     expect(injected(await pi.fire("before_agent_start"))).toHaveLength(1);
     expect(injected(await pi.fire("before_agent_start"))).toHaveLength(0);
+  });
+
+  // L1 (2026-12-02, found live): a switch INTO a mode with an enterDirective
+  // followed immediately by a switch out left the hint pending, so the next
+  // turn announced a mode the operator had already left.
+  it("a superseded switch does not leak its enterDirective", async () => {
+    const pi = fakePi();
+    agentModeExtension(pi as any);
+    const ctx = { ui: { notify() {} } };
+    await pi.commands.get("agent").handler("perpetual", ctx);
+    await pi.commands.get("agent").handler("plan", ctx);
+
+    const first = injected(await pi.fire("before_agent_start"));
+    expect(first.join("\n")).not.toContain("PERPETUAL armed");
+    expect(first.join("\n")).toContain("AGENT MODE: PLAN");
   });
 
   it("keeps a mode without a directive silent (build)", async () => {

@@ -145,7 +145,12 @@ export default function (pi: ExtensionAPI) {
     // Return-stack bookkeeping (2026-11-21): entering steer/inquire from a
     // work mode records the origin; picking a work mode clears it (I1/I2).
     returnTo = nextReturnTo(name, getPreviousModeName(), returnTo);
-    if (def.enterDirective) enterDirectivePending = def.enterDirective;
+    // Always REPLACE (not only when the new mode has one). A switch INTO a mode
+    // with an enterDirective, followed immediately by a switch out, used to
+    // leave the old hint pending — so the next turn announced a mode the
+    // operator had already left (found live 2026-12-02: "PERPETUAL armed"
+    // arrived while the facts file said `plan`).
+    enterDirectivePending = def.enterDirective ?? null;
     writeModeFacts();
     // No notify here (owner request 2026-09-02): the mode chip above the
     // prompt box + border tint already announce the switch; the footer

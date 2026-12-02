@@ -158,10 +158,13 @@ explicit confirmation is a violation of this mode, not an efficiency.`,
     color: "#c05a7a", // madder: between GRIND violet and rubedo red, distinct at 3:1
     hint: "work-order run · never stops by itself · /eternal off to stop",
     directive: `AGENT MODE: PERPETUAL (work-order run).
-The PERPETUAL RUN block appended below is the contract: objective, scope,
-guardrails, done criteria. Work ONE item per lap, then verify it.
-Reversible in-scope choices: decide, record them (perpetual_log), continue.
-Irreversible choices (push, config/system changes, deletions, spending): ASK.
+If a PERPETUAL RUN block is appended below, it is the contract: objective,
+scope, guardrails, done criteria, work order path. If there is NO such block,
+no run is armed — say so and stop; only the operator can arm one
+(/eternal <work order>).
+Work ONE item per lap, then verify it. Reversible in-scope choices: decide,
+record them (perpetual_log), continue. Irreversible choices (push, config or
+system changes, deletions, spending): ASK.
 End every lap with exactly one of: PERPETUAL: DONE (done criteria met),
 PERPETUAL: BLOCKED: <why>, PERPETUAL: YIELD (stuck, needs the operator).
 The operator's contradiction outranks your reasoning: accept a rollback dialog.`,

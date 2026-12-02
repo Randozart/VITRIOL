@@ -18,6 +18,11 @@ open?" — and the work order is a file, not a vibe.
 
 `.officina/work-orders/<id>.md`, front-matter machine-readable, body for you.
 
+**Work orders are tracked by git** (`.gitignore` keeps `.officina/*` ignored but
+re-includes `work-orders/`): they are the reviewable contract, so a work-order
+change shows up in a PR. Never put secrets in one — the rest of `.officina/`
+(session tasks, memory) stays local.
+
 | field | meaning | enforced? |
 |---|---|---|
 | `objective` | what the run is for | prompt + digest |

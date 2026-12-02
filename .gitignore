@@ -126,6 +126,16 @@ vitriol-gpu-rs/*.ll
 vitriol-gpu-rs/*.ltoir
 vitriol-gpu-rs/*.cubin
 /llama.cpp
-.officina/
+# .officina holds session-local state (tasks, memory, temp tables) — keep it
+# ignored, EXCEPT work orders: those are the committed contract a PERPETUAL run
+# reads, and the operator's decision was "in-repo, reviewable" (2026-12-02).
+# NOTE: a directory exclusion cannot be re-included from below, hence the /*
+# form instead of `.officina/`.
+.officina/*
+!.officina/work-orders/
+!.officina/work-orders/**
+# Nested per-project state (e.g. officina/.officina/tasks/*): still ignored — the
+# rule above is anchored, so it would otherwise expose sub-directories.
+officina/.officina/
 # pi snapshot checkpoints (session-local state)
 .pi/ckpt/

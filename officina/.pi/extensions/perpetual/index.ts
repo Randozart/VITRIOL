@@ -182,9 +182,14 @@ export function listOrders(
 // ── git helpers (ledger + rollback) ────────────────────────────────────────
 
 function git(cwd: string, argv: string[]): string {
+  // stderr silenced: in a non-repo workspace `git status`/`for-each-ref` fail by
+  // design (the loop still runs, it just cannot snapshot), and the stderr leak
+  // showed up as a "fatal: not a git repository" line on every real lap
+  // (observed 2026-12-02 in the first end-to-end run).
   return execFileSync("git", argv, {
     cwd,
     maxBuffer: 8 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
   }).toString();
 }
 
@@ -498,7 +503,7 @@ export default function (pi: ExtensionAPI) {
         entries,
         target: seq,
         now: new Date(),
-        lap: rt.state.rounds,
+        lap: rt.state.rounds + 1,
         turn: 0,
         summary: `reverted #${seq} paths: ${plan.plan.paths.join(", ")}`,
       }),
@@ -672,8 +677,8 @@ export default function (pi: ExtensionAPI) {
         v: 1,
         seq: nextSeq(readEntries()),
         ts: new Date().toISOString(),
-        lap: rt.state.rounds,
-        turn: rt.state.rounds,
+        lap: rt.state.rounds + 1,
+        turn: rt.state.rounds + 1,
         snapshot: snapshotRefFor(cwd, rt.state.rounds),
         kind: "write",
         summary: `lap ${rt.state.rounds}: ${changed.slice(0, 3).join(", ")}`,
@@ -731,14 +736,17 @@ export default function (pi: ExtensionAPI) {
     // byte-identical for the whole run, so pi's section diff appends one patch
     // when the run arms and nothing afterwards (cache-safe). The tail-message
     // form would repeat it every turn (see _shared/inject.ts and the plan §5.7).
-    const options = (event as { systemPromptOptions?: { appendSystemPrompt?: string } })
-      .systemPromptOptions;
+    const options = (
+      event as { systemPromptOptions?: { appendSystemPrompt?: string } }
+    ).systemPromptOptions;
     if (options && typeof options.appendSystemPrompt === "string") {
       options.appendSystemPrompt += block;
       return;
     }
     // Older pi without systemPromptOptions: fall back to the deduped tail.
-    return shouldInject(block) ? injectionResult("perpetual-contract", block) : undefined;
+    return shouldInject(block)
+      ? injectionResult("perpetual-contract", block)
+      : undefined;
   });
 
   // Decision recording: the ledger's primary writer.
@@ -787,7 +795,7 @@ export default function (pi: ExtensionAPI) {
         v: 1,
         seq: nextSeq(entries),
         ts: new Date().toISOString(),
-        lap: rt.state.rounds,
+        lap: rt.state.rounds + 1,
         turn: 0,
         snapshot: params.snapshot,
         kind: (params.kind ?? "choice") as EntryKind,

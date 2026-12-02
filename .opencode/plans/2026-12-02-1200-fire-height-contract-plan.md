@@ -136,3 +136,9 @@ Capture (`cargo test --bin officina capture_strip -- --ignored --nocapture`):
 The 0.10 case is exactly the owner's spec: only the rule, fire mixed with empty
 spaces, and the rows above are byte-identical to a fire-off render (pinned
 differentially in `flames_taper_with_height`).
+
+## Accepted (operator, 2026-12-02 12:10)
+
+"It works!" — after restarting Officina on the new binary (installed md5
+`0fb60cce…`, matching `tui/target/release/officina`). All four verification
+steps above are therefore closed: tests, capture, install, live eye check.

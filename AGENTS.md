@@ -1,5 +1,23 @@
 # VITRIOL AI Agent Guidelines
 
+## Fire strip: one height contract — 2026-12-02 12:10
+
+The small flame painted a solid low band on the row above the rule. The strip
+height had TWO owners (`fire::rows_for` 2..=6 and the layout's `fire_rows - 1`)
+and `render` normalised against whatever height it was handed, so at one body
+row the "reach the rule" clamp equalled the row's own fraction and lit every
+column. Now `rows_for` counts the ignition row (`floor(1+(level-0.25)*7)`,
+clamp 1..6, 0 below MIN_LEVEL), `body_rows_for()` is the only way to ask for
+body rows, and `render` draws exactly `area.height`. Thresholds are uneven on
+purpose: a body row is only added once the flame can reach its fraction (first
+one needs level ≥ 0.334). The tint mask mirrors the field (noise max × 1.3 +
+the same floor). Operator spec implemented: low fire = the rule alone, mixed
+with empty spaces; then the blaze. Geometry tests live in
+`tui/src/fire_geometry_tests.rs`; debug capture via
+`cargo test --bin officina capture_strip -- --ignored --nocapture`.
+[Plan](.opencode/plans/2026-12-02-1200-fire-height-contract-plan.md) ·
+[Research](.opencode/plans/2026-12-02-1130-small-flame-flat-band-research.md).
+
 ## PERPETUAL mode + dispatch repair — 2026-12-02 09:20
 
 New agent mode PERPETUAL (⟳): a work-order run that continues until the

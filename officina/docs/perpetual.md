@@ -8,7 +8,7 @@ open?" — and the work order is a file, not a vibe.
 
 ```
 /eternal new add the streaming KV cache          # intake → draft → confirm → run
-/eternal .officina/work-orders/wo-….md           # resume a work order
+/eternal .officina/work-orders/wo-….md           # run or resume a work order
 /eternal off                                     # stop (pauses the order)
 /eternal status                                  # lap, status, ledger size
 /wo                                              # list work orders
@@ -37,7 +37,9 @@ change shows up in a PR. Never put secrets in one — the rest of `.officina/`
 
 `status` lifecycle: `draft → confirmed → running ↔ paused → done | abandoned`.
 
-**Only you can confirm a draft** (that transition is the confirm dialog) and
+**Only you can confirm a draft** — `/eternal <draft path>` opens the same
+dialog as `/eternal new` (Start now / leave as draft / discard); a dismissed
+dialog arms nothing. And
 **only you can declare `done`/`abandoned`**. The loop may start and pause. A
 `PERPETUAL: DONE` claim ends the lap, not the run.
 

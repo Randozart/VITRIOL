@@ -879,6 +879,15 @@ export default function (pi: ExtensionAPI) {
         );
         return;
       }
+      // A DRAFT reached by path/id must go through the SAME confirm dialog as
+      // /eternal new. Without this the only way to arm an edited draft was to
+      // hand-edit `status:` in the file — found while handing the first run over
+      // (2026-12-02). Confirming is an operator act; the dialog is the act.
+      const targetRead = readOrder(target);
+      if (targetRead?.order.status === "draft") {
+        await confirmDraft(target, live);
+        return;
+      }
       arm(target, live);
     },
   });

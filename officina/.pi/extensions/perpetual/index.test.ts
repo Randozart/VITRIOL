@@ -151,16 +151,45 @@ describe("perpetual wiring", () => {
     expect(event.systemPromptOptions.appendSystemPrompt).toBe("");
   });
 
+  it("a draft reached by path gets the confirm dialog (Start now arms it)", async () => {
+    const pi = fakePi();
+    await load(pi);
+    const ws = workspace("draft");
+    const { ctx, notices } = makeCtx(ws.cwd, ["Start now"]);
+
+    await pi.command("eternal").handler(ws.path, ctx);
+
+    expect(notices.join(" ")).toMatch(/armed/);
+    const reread = parseWorkOrder(readFileSync(ws.path, "utf8"));
+    if (!reread.ok) throw new Error("must parse");
+    expect(reread.order.status).toBe("running");
+  });
+
+  it("a draft reached by path can be left alone (no silent arm)", async () => {
+    const pi = fakePi();
+    await load(pi);
+    const ws = workspace("draft");
+    const { ctx, notices, sent } = makeCtx(ws.cwd, ["Leave it as a draft (I will edit it)"]);
+
+    await pi.command("eternal").handler(ws.path, ctx);
+    await settle(pi, ctx, "ordinary turn");
+
+    expect(sent).toHaveLength(0);
+    expect(notices.join(" ")).toMatch(/draft kept/);
+    const reread = parseWorkOrder(readFileSync(ws.path, "utf8"));
+    if (!reread.ok) throw new Error("must parse");
+    expect(reread.order.status).toBe("draft");
+  });
+
   it("refuses to run a draft: the confirm gate is real", async () => {
     const pi = fakePi();
     await load(pi);
     const ws = workspace("draft");
     const { ctx, notices, sent } = makeCtx(ws.cwd);
 
-    await pi
-      .command("eternal")
-      .handler(`eternal ${ws.path}`.replace("eternal ", ""), ctx);
-    expect(notices.join(" ")).toMatch(/confirm it first/);
+    // No dialog answer (the operator dismissed it): nothing arms, nothing runs.
+    await pi.command("eternal").handler(ws.path, ctx);
+    expect(notices.join(" ")).not.toMatch(/armed/);
     await settle(pi, ctx, "worked");
     expect(sent).toHaveLength(0);
 

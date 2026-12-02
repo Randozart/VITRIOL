@@ -54,7 +54,11 @@ is therefore a read-only *local* agent wearing a web-research prompt.
 
 ## Assumptions
 
-(none recorded yet)
+- 2026-12-02: resolved by hand while the work order was still a draft — the
+  harness shipped `webfetch` (`officina/.pi/extensions/net-fetch/`, loaded into
+  children) instead of widening their bash surface. Arming this order now would
+  start from an already-satisfied objective; keep it as a record or delete it.
+  Status is untouched on purpose: only the operator can move a work order.
 
 ## Out of scope
 

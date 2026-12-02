@@ -1,5 +1,19 @@
 # VITRIOL AI Agent Guidelines
 
+## webfetch: the web tool that was only advertised — 2026-12-02 13:05
+
+`deep-research`, `skill-inject` and the RESEARCH mode all told models to use
+`webfetch`/`websearch`/browser tools; nothing registered them, and research
+children deliberately exclude `bash`, so a "research" sub-coder was local-only.
+Now `officina/.pi/extensions/net-fetch/` ships a first-party `webfetch`: GET
+only, http(s) only, max 3 redirects **each re-validated**, 20 s, 1 MB default
+cap (4 MB hard), HTML→text with scripts/styles dropped, and an SSRF policy that
+refuses loopback/RFC1918/link-local/ULA/metadata hosts plus public names that
+RESOLVE into the LAN (DNS-rebinding is stated as the remaining limit).
+Children load it via `subagent/spawn.ts`; `OFFICINA_NO_NET=1` is the kill
+switch. Proved end to end: a sub-coder fetched example.com and reported its h1
+and a real sentence with the URL. [Doc](officina/docs/webfetch.md).
+
 ## Fire strip: one height contract — 2026-12-02 12:10
 
 The small flame painted a solid low band on the row above the rule. The strip

@@ -475,6 +475,12 @@ async function runSubCoderOnce(
     officinaExtension("llama-cpp-provider"),
     "-e",
     officinaExtension("tool-gating"),
+    // Web read access for children (2026-12-02, D4b): deep-research has always
+    // advertised webfetch while nothing registered it, so a "research" child was
+    // local-only. This is the one extension a child needs beyond its tool list;
+    // OFFICINA_NO_NET=1 disables it everywhere.
+    "-e",
+    officinaExtension("net-fetch"),
     // Children run on a model they can actually resolve (parent when its
     // provider is built-in/engine, else the local engine — never a virtual id).
     "--model",

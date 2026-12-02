@@ -23,6 +23,7 @@
 //                               (default: the parent's if the child can resolve
 //                               it, else the local engine model)
 //   OFFICINA_ROUTE_MODE=off     advisory/enforced cloud routing off
+//   OFFICINA_NO_NET=1           disable the webfetch tool (no network egress)
 //   OFFICINA_NO_PERPETUAL=1     disable PERPETUAL mode entirely
 //   OFFICINA_PERPETUAL_MAX_MINUTES=0  wall-clock budget (0 = unbounded)
 //   OFFICINA_PERPETUAL_NO_PROGRESS_ROUNDS=3  identical laps before YIELD
@@ -141,6 +142,7 @@ export const KNOBS: readonly string[] = [
   "OFFICINA_NO_CLAIMS",
   "OFFICINA_STRUCTURED_OUTPUT",
   "OFFICINA_SUBCODER_MODEL",
+  "OFFICINA_NO_NET",
   "OFFICINA_NO_PERPETUAL",
   "OFFICINA_PERPETUAL_MAX_MINUTES",
   "OFFICINA_PERPETUAL_NO_PROGRESS_ROUNDS",

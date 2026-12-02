@@ -35,10 +35,17 @@ provider now re-exports `modelsUrlFor`, so `subagent` imports no other extension
 (the gate's rule: extensions → `_shared` only). `OFFICINA_SUBCODER_MODEL` is
 declared in `_shared/config.ts`.
 
-**Open item D4b**: deep-research's research children deliberately exclude
-`bash`, so in an installation with no web tools they cannot browse at all. Either
-the pipeline accepts `bash` for read-only `curl`, or it refuses to start and
-says why. Not changed here (that is a research-safety decision, not a bug).
+**D4b — CLOSED 2026-12-02** (`webfetch`): research children could not browse at
+all (no webfetch/websearch registered, `bash` deliberately excluded). Rather
+than widen the bash surface, the harness now SHIPS the tool it had been
+advertising: `officina/.pi/extensions/net-fetch/` registers a first-party
+`webfetch` (GET only, http(s) only, 3 re-validated redirects, 20 s, 1 MB cap,
+HTML→text, SSRF policy incl. a DNS-answer check). Children load it via
+`spawn.ts`; `OFFICINA_NO_NET=1` kills it everywhere.
+
+Proved end to end: a sub-coder with `allowedTools=read,grep,glob,find,ls,webfetch`
+fetched `https://example.com/` and reported its `h1` ("Example Domain") plus a
+real sentence and the exact URL. See `officina/docs/webfetch.md`.
 
 ### D1. Children inherit an unresolvable model and 401 (root cause of "empty report")
 

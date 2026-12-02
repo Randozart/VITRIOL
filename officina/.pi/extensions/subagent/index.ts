@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import {
+  childFailed,
   runSubCoder,
   runSubCodersConcurrent,
   truncateReport,
@@ -18,6 +19,13 @@ import { SubCoderTracker } from "./tracker.ts";
 
 const MAX_PARALLEL = 4;
 
+/**
+ * Wall-clock leash per child. Without one, a wedged child blocks the tool call
+ * forever (D3): dispatch passed no timeout at all until 2026-12-02. Research
+ * children that legitimately browse get the same 10 min deep-research uses.
+ */
+export const SINGLE_TIMEOUT_MS = 600_000;
+
 /** "provider/id" of the current model, so children run on the same backend. */
 export function currentModelId(ctx: any): string | undefined {
   const m = ctx?.model;
@@ -31,19 +39,30 @@ function shortLabel(task: string): string {
   return words.length > 28 ? `${words.slice(0, 27)}…` : words || "sub-coder";
 }
 
-function buildContent(results: SubCoderResult[]): string {
+/** One failure block: the reason, never a bare "(no report)". */
+export function failureText(r: SubCoderResult): string {
+  const why = r.errorMessage || r.report || "(no output)";
+  return `Sub-coder "${r.label}" failed [${r.stopReason || "no stop reason"}]: ${why}`;
+}
+
+export function buildContent(results: SubCoderResult[]): string {
   if (results.length === 1) {
     const r = results[0];
-    if (r.exitCode !== 0) return `Sub-coder "${r.label}" ${r.stopReason || "failed"}: ${r.errorMessage || "(no output)"}`;
-    return truncateReport(r.report) || "(no report)";
+    if (childFailed(r)) return failureText(r);
+    return truncateReport(r.report);
   }
-  const ok = results.filter((r) => r.exitCode === 0).length;
+  const ok = results.filter((r) => !childFailed(r)).length;
   const blocks = results.map((r) => {
-    const status = r.exitCode === 0 ? "" : ` [${r.stopReason || "failed"}]`;
-    const body = r.exitCode === 0 ? truncateReport(r.report) : r.errorMessage || "(no output)";
-    return `### ${r.label}${status}\n${body || "(no report)"}`;
+    if (childFailed(r)) return `### ${r.label} [failed]\n${failureText(r)}`;
+    const status =
+      r.stopReason && r.stopReason !== "end" ? ` [${r.stopReason}]` : "";
+    return `### ${r.label}${status}\n${truncateReport(r.report)}`;
   });
-  return `${ok}/${results.length} sub-coders succeeded.\n\n${blocks.join("\n\n")}`;
+  const summary =
+    ok === results.length
+      ? `${ok}/${results.length} sub-coders succeeded.`
+      : `${ok}/${results.length} sub-coders succeeded — ${results.length - ok} FAILED (see below).`;
+  return `${summary}\n\n${blocks.join("\n\n")}`;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -59,32 +78,55 @@ export default function (pi: ExtensionAPI) {
       "Single: { task }. Parallel: { tasks: [{ label, task }] } (max 4).",
     ].join(" "),
     parameters: Type.Object({
-      task: Type.Optional(Type.String({ description: "A single research task (single mode)" })),
+      task: Type.Optional(
+        Type.String({ description: "A single research task (single mode)" }),
+      ),
       tasks: Type.Optional(
         Type.Array(
           Type.Object({
-            label: Type.String({ description: "Short name for this sub-coder (shown in the tracker)" }),
-            task: Type.String({ description: "The research task delegated to this sub-coder" }),
+            label: Type.String({
+              description:
+                "Short name for this sub-coder (shown in the tracker)",
+            }),
+            task: Type.String({
+              description: "The research task delegated to this sub-coder",
+            }),
           }),
           { description: `Up to ${MAX_PARALLEL} tasks to run in parallel` },
         ),
       ),
-      cwd: Type.Optional(Type.String({ description: "Working directory for the sub-coders (default: current)" })),
+      cwd: Type.Optional(
+        Type.String({
+          description:
+            "Working directory for the sub-coders (default: current)",
+        }),
+      ),
     }),
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const hasSingle = typeof params.task === "string" && params.task.trim().length > 0;
+      const hasSingle =
+        typeof params.task === "string" && params.task.trim().length > 0;
       const hasTasks = Array.isArray(params.tasks) && params.tasks.length > 0;
       if (hasSingle === hasTasks) {
         return {
-          content: [{ type: "text", text: "Provide exactly one of `task` (single) or `tasks` (parallel)." }],
+          content: [
+            {
+              type: "text",
+              text: "Provide exactly one of `task` (single) or `tasks` (parallel).",
+            },
+          ],
           details: { results: [] },
           isError: true,
         };
       }
       if (hasTasks && params.tasks!.length > MAX_PARALLEL) {
         return {
-          content: [{ type: "text", text: `Too many parallel tasks (${params.tasks!.length}). Max is ${MAX_PARALLEL}.` }],
+          content: [
+            {
+              type: "text",
+              text: `Too many parallel tasks (${params.tasks!.length}). Max is ${MAX_PARALLEL}.`,
+            },
+          ],
           details: { results: [] },
           isError: true,
         };
@@ -92,10 +134,34 @@ export default function (pi: ExtensionAPI) {
 
       const cwd = params.cwd || ctx.cwd;
       const items: SubCoderItem[] = hasSingle
-        ? [{ id: "1", label: shortLabel(params.task!), task: params.task!, cwd }]
-        : params.tasks!.map((t, i) => ({ id: String(i + 1), label: t.label, task: t.task, cwd }));
+        ? [
+            {
+              id: "1",
+              label: shortLabel(params.task!),
+              task: params.task!,
+              cwd,
+            },
+          ]
+        : params.tasks!.map((t, i) => ({
+            id: String(i + 1),
+            label: t.label,
+            task: t.task,
+            cwd,
+          }));
 
       const model = currentModelId(ctx);
+      // Parent tool names: a child cannot use a tool this installation never
+      // registered, so its task must say so instead of being told to browse
+      // (D4). Optional access: getAllTools is documented but absent from the
+      // 1.5.0 type defs, so treat it as a capability, not a guarantee.
+      const toolLister = (
+        pi as unknown as {
+          getAllTools?: () => Array<{ name?: string; id?: string }>;
+        }
+      ).getAllTools;
+      const availableTools = (toolLister?.call(pi) ?? [])
+        .map((t) => String(t?.name ?? t?.id ?? ""))
+        .filter(Boolean);
       const tracker = new SubCoderTracker(ctx as any);
       tracker.begin(items.map((it) => ({ id: it.id, label: it.label })));
 
@@ -103,7 +169,12 @@ export default function (pi: ExtensionAPI) {
         if (!onUpdate) return;
         const done = results.filter((r) => r.exitCode !== -1).length;
         onUpdate({
-          content: [{ type: "text", text: `${done}/${results.length} sub-coders done…` }],
+          content: [
+            {
+              type: "text",
+              text: `${done}/${results.length} sub-coders done…`,
+            },
+          ],
           details: { results },
         });
       };
@@ -114,7 +185,10 @@ export default function (pi: ExtensionAPI) {
           const r = await runSubCoder({
             ...items[0],
             model,
+            availableTools,
             signal,
+            timeoutMs: SINGLE_TIMEOUT_MS,
+            retryOnTimeout: true,
             onUpdate: (live) => {
               tracker.update([live]);
               streamToToolCard([live]);
@@ -124,7 +198,10 @@ export default function (pi: ExtensionAPI) {
         } else {
           results = await runSubCodersConcurrent(items, {
             model,
+            availableTools,
             signal,
+            timeoutMs: SINGLE_TIMEOUT_MS,
+            retryOnTimeout: true,
             onUpdate: (all) => {
               tracker.update(all);
               streamToToolCard(all);
@@ -135,8 +212,8 @@ export default function (pi: ExtensionAPI) {
         tracker.end();
       }
 
-      const anyError = results.some((r) => r.exitCode !== 0);
-      const allError = results.every((r) => r.exitCode !== 0);
+      const anyError = results.some((r) => childFailed(r));
+      const allError = results.every((r) => childFailed(r));
       return {
         content: [{ type: "text", text: buildContent(results) }],
         details: { results },
@@ -151,14 +228,22 @@ export default function (pi: ExtensionAPI) {
       const lines: string[] = [];
       const title = theme.fg("toolTitle", theme.bold("dispatch "));
       if (Array.isArray(args.tasks) && args.tasks.length > 0) {
-        lines.push(title + theme.fg("accent", `${args.tasks.length} sub-coders`));
+        lines.push(
+          title + theme.fg("accent", `${args.tasks.length} sub-coders`),
+        );
         for (const t of args.tasks.slice(0, MAX_PARALLEL)) {
-          const preview = t.task.length > 48 ? `${t.task.slice(0, 48)}…` : t.task;
-          lines.push(`  ${theme.fg("accent", t.label)}${theme.fg("dim", ` — ${preview}`)}`);
+          const preview =
+            t.task.length > 48 ? `${t.task.slice(0, 48)}…` : t.task;
+          lines.push(
+            `  ${theme.fg("accent", t.label)}${theme.fg("dim", ` — ${preview}`)}`,
+          );
         }
       } else {
         const task = String(args.task ?? "…");
-        lines.push(title + theme.fg("dim", task.length > 64 ? `${task.slice(0, 64)}…` : task));
+        lines.push(
+          title +
+            theme.fg("dim", task.length > 64 ? `${task.slice(0, 64)}…` : task),
+        );
       }
       return makeComponent(lines);
     },
@@ -170,19 +255,25 @@ export default function (pi: ExtensionAPI) {
         const t = result?.content?.[0];
         return makeComponent([t?.type === "text" ? t.text : "(no output)"]);
       }
-      const ok = results.filter((r) => r.exitCode === 0).length;
+      const ok = results.filter((r) => !childFailed(r)).length;
       const lines: string[] = [
-        theme.fg("toolTitle", theme.bold("dispatch ")) + theme.fg("accent", `${ok}/${results.length} sub-coders`),
+        theme.fg("toolTitle", theme.bold("dispatch ")) +
+          theme.fg("accent", `${ok}/${results.length} sub-coders`),
       ];
       for (const r of results) {
-        const icon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
+        const icon = childFailed(r)
+          ? theme.fg("error", "✗")
+          : theme.fg("success", "✓");
         lines.push("");
         lines.push(`${icon} ${theme.fg("accent", r.label)}`);
-        const body = r.exitCode === 0 ? r.report : r.errorMessage || r.stderr || "(no output)";
-        const bodyLines = body.trim() ? body.trim().split("\n") : ["(no output)"];
+        const body = childFailed(r) ? failureText(r) : truncateReport(r.report);
+        const bodyLines = body.trim()
+          ? body.trim().split("\n")
+          : ["(no output)"];
         const shown = expanded ? bodyLines : bodyLines.slice(0, 4);
         for (const bl of shown) lines.push(theme.fg("toolOutput", bl));
-        if (!expanded && bodyLines.length > shown.length) lines.push(theme.fg("muted", "  …"));
+        if (!expanded && bodyLines.length > shown.length)
+          lines.push(theme.fg("muted", "  …"));
       }
       if (!expanded) lines.push(theme.fg("muted", "(Ctrl+O to expand)"));
       return makeComponent(lines);

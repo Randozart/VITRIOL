@@ -5,12 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildChildEnv,
-  defaultConcurrency,
-  getFinalText,
-  resolveLauncher,
+  capabilityNote,
+  firstEngineModel,
+  resetEngineModelCache,
+  resolveEngineModel,
   scheduleForceKill,
   summarizeActivity,
   truncateReport,
+  defaultConcurrency,
+  getFinalText,
+  resolveLauncher,
   SUBCODER_ALLOWED_TOOLS,
   type SubCoderResult,
 } from "./spawn.ts";
@@ -21,14 +25,23 @@ describe("scheduleForceKill", () => {
     const ready = join(dir, "ready");
     // A file handshake avoids coupling signal verification to stdout delivery.
     // The self-expiry bounds cleanup even on hosts that deny child signalling.
-    const child = spawn(process.execPath, ["-e",
-      "process.on('SIGTERM',()=>{});require('fs').writeFileSync(process.argv[1],'ready');setTimeout(()=>process.exit(99),4000)", ready,
-    ], { stdio: "ignore" });
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        "process.on('SIGTERM',()=>{});require('fs').writeFileSync(process.argv[1],'ready');setTimeout(()=>process.exit(99),4000)",
+        ready,
+      ],
+      { stdio: "ignore" },
+    );
     let forceKill: ReturnType<typeof setTimeout> | undefined;
     let exited = false;
     const exit = new Promise<NodeJS.Signals | null>((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (_code, signal) => { exited = true; resolve(signal); });
+      child.once("exit", (_code, signal) => {
+        exited = true;
+        resolve(signal);
+      });
     });
     // Attach a rejection observer immediately, including during startup.
     void exit.catch(() => {});
@@ -40,7 +53,13 @@ describe("scheduleForceKill", () => {
       expect(await exit).toBe("SIGKILL");
     } finally {
       if (forceKill) clearTimeout(forceKill);
-      if (!exited) { try { child.kill("SIGKILL"); } catch { /* self-expiry still bounds the child */ } }
+      if (!exited) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* self-expiry still bounds the child */
+        }
+      }
       await exit.catch(() => {});
       rmSync(dir, { recursive: true, force: true });
     }
@@ -72,13 +91,18 @@ describe("getFinalText", () => {
   it("returns the last assistant text block", () => {
     const messages = [
       { role: "assistant", content: [{ type: "text", text: "first" }] },
-      { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: {} }] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "read", arguments: {} }],
+      },
       { role: "assistant", content: [{ type: "text", text: "final answer" }] },
     ];
     expect(getFinalText(messages)).toBe("final answer");
   });
   it("returns empty string when there is no assistant text", () => {
-    expect(getFinalText([{ role: "user", content: [{ type: "text", text: "hi" }] }])).toBe("");
+    expect(
+      getFinalText([{ role: "user", content: [{ type: "text", text: "hi" }] }]),
+    ).toBe("");
     expect(getFinalText([])).toBe("");
   });
 });
@@ -96,17 +120,36 @@ describe("truncateReport", () => {
 
 describe("summarizeActivity", () => {
   it("shows the report's first line when done", () => {
-    expect(summarizeActivity({ ...base, exitCode: 0, report: "Found 3 routes\nmore" })).toBe("Found 3 routes");
+    expect(
+      summarizeActivity({
+        ...base,
+        exitCode: 0,
+        report: "Found 3 routes\nmore",
+      }),
+    ).toBe("Found 3 routes");
   });
   it("surfaces the latest tool call while running", () => {
     const r = {
       ...base,
-      messages: [{ role: "assistant", content: [{ type: "toolCall", name: "grep", arguments: { pattern: "login(" } }] }],
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              name: "grep",
+              arguments: { pattern: "login(" },
+            },
+          ],
+        },
+      ],
     };
     expect(summarizeActivity(r)).toBe("→ grep login(");
   });
   it("shows the error message on failure", () => {
-    expect(summarizeActivity({ ...base, exitCode: 1, errorMessage: "boom" })).toBe("boom");
+    expect(
+      summarizeActivity({ ...base, exitCode: 1, errorMessage: "boom" }),
+    ).toBe("boom");
   });
   it("falls back to working when running with no tool call", () => {
     expect(summarizeActivity(base)).toBe("working…");
@@ -114,9 +157,13 @@ describe("summarizeActivity", () => {
   it("caps long error messages on failure (issue #48 regression)", () => {
     const longErr =
       "child process exited with non-zero code 1: " +
-      "Error: provider \"llamacpp\" — failed to reach " +
+      'Error: provider "llamacpp" — failed to reach ' +
       "http://127.0.0.1:8888/v1/chat/completions: ECONNREFUSED";
-    const out = summarizeActivity({ ...base, exitCode: 1, errorMessage: longErr });
+    const out = summarizeActivity({
+      ...base,
+      exitCode: 1,
+      errorMessage: longErr,
+    });
     expect(out.length).toBeLessThanOrEqual(56);
     expect(out.endsWith("…")).toBe(true);
   });
@@ -139,7 +186,9 @@ describe("buildChildEnv", () => {
 
 describe("resolveLauncher / defaultConcurrency", () => {
   it("points at pi's bundled CLI", () => {
-    expect(resolveLauncher().replace(/\\/g, "/")).toMatch(/\/pi-coding-agent\/dist\/bundle\/cli\.js$/);
+    expect(resolveLauncher().replace(/\\/g, "/")).toMatch(
+      /\/pi-coding-agent\/dist\/bundle\/cli\.js$/,
+    );
   });
   it("defaults concurrency to 1 (serial) and honors explicit values incl. 0 (issue #57)", () => {
     const prev = process.env.LITTLE_CODER_SUBCODER_CONCURRENCY;
@@ -167,21 +216,124 @@ describe("resolveLauncher / defaultConcurrency", () => {
   });
 });
 
+describe("resolveEngineModel (D1, 2026-12-02)", () => {
+  it("prefers an explicit operator override", async () => {
+    const model = await resolveEngineModel({
+      env: { OFFICINA_SUBCODER_MODEL: "Lapis Occultus" } as NodeJS.ProcessEnv,
+    });
+    expect(model).toBe("vitriol/Lapis Occultus");
+  });
 
-/** Bound startup and report launch/early-exit failures rather than a generic test timeout. */
-function waitForReady(child: ChildProcess, ready: string): Promise<void> {
+  it("probes the engine once and caches the answer", async () => {
+    resetEngineModelCache();
+    let calls = 0;
+    const model = await resolveEngineModel({
+      env: {} as NodeJS.ProcessEnv,
+      engineBaseUrl: () => "http://127.0.0.1:8279/v1",
+      fetchJson: async (url) => {
+        calls++;
+        expect(url).toBe("http://127.0.0.1:8279/v1/models");
+        return { models: [{ model: "Lapis Occultus" }] };
+      },
+      now: () => 1000,
+    });
+    expect(model).toBe("vitriol/Lapis Occultus");
+    await resolveEngineModel({
+      env: {} as NodeJS.ProcessEnv,
+      engineBaseUrl: () => "http://127.0.0.1:8279/v1",
+      fetchJson: async () => {
+        calls++;
+        return {};
+      },
+      now: () => 2000,
+    });
+    expect(calls).toBe(1);
+    resetEngineModelCache();
+  });
+
+  it("returns null — never throws — when the engine is unreachable", async () => {
+    resetEngineModelCache();
+    const model = await resolveEngineModel({
+      env: {} as NodeJS.ProcessEnv,
+      engineBaseUrl: () => "http://127.0.0.1:1/v1",
+      fetchJson: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+      now: () => 1,
+    });
+    expect(model).toBeNull();
+    resetEngineModelCache();
+  });
+});
+
+describe("firstEngineModel", () => {
+  it("reads llama.cpp's payload shape", () => {
+    expect(firstEngineModel({ models: [{ model: "Lapis Occultus" }] })).toBe(
+      "Lapis Occultus",
+    );
+  });
+  it("reads the OpenAI shape", () => {
+    expect(firstEngineModel({ data: [{ id: "other" }] })).toBe("other");
+  });
+  it("returns null for junk", () => {
+    expect(firstEngineModel({})).toBeNull();
+    expect(firstEngineModel(null)).toBeNull();
+    expect(firstEngineModel({ data: [{ id: "  " }] })).toBeNull();
+  });
+});
+
+describe("capabilityNote (D4, 2026-12-02)", () => {
+  it("stays silent when the child has both web tools", () => {
+    expect(capabilityNote(["read", "bash", "webfetch", "websearch"])).toBe("");
+  });
+  it("still names the one missing web tool", () => {
+    expect(capabilityNote(["read", "bash", "webfetch"])).toContain(
+      "no websearch",
+    );
+  });
+  it("names the missing tools and offers curl when bash exists", () => {
+    const note = capabilityNote(["read", "bash", "grep"]);
+    expect(note).toContain("no webfetch or websearch");
+    expect(note).toContain("curl");
+    expect(note).toContain("Never claim you browsed");
+  });
+  it("does not offer curl when the child has no bash", () => {
+    const note = capabilityNote(["read", "grep"]);
+    expect(note).not.toContain("curl");
+  });
+  it("adds nothing when the parent's tool list is unknown", () => {
+    expect(capabilityNote(undefined)).toBe("");
+    expect(capabilityNote([])).toBe("");
+  });
+});
+
+/** Bound startup and report launch/early-exit failures rather than a generic test timeout. */ function waitForReady(
+  child: ChildProcess,
+  ready: string,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const finish = (error?: Error) => {
       clearInterval(poll);
       clearTimeout(deadline);
       child.removeListener("error", onError);
       child.removeListener("exit", onExit);
-      if (error) reject(error); else resolve();
+      if (error) reject(error);
+      else resolve();
     };
     const onError = (error: Error) => finish(error);
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => finish(new Error(`child exited before readiness: code=${code} signal=${signal}`));
-    const poll = setInterval(() => { if (existsSync(ready)) finish(); }, 10);
-    const deadline = setTimeout(() => finish(new Error("child did not become ready within 1500ms")), 1500);
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
+      finish(
+        new Error(
+          `child exited before readiness: code=${code} signal=${signal}`,
+        ),
+      );
+    const poll = setInterval(() => {
+      if (existsSync(ready)) finish();
+    }, 10);
+    const deadline = setTimeout(
+      () => finish(new Error("child did not become ready within 1500ms")),
+      1500,
+    );
     child.once("error", onError);
     child.once("exit", onExit);
   });

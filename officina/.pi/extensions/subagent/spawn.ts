@@ -21,7 +21,16 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { removeRegistryShard, writeRegistryEntry } from "../_shared/routing-registry.ts";
+import {
+  engineBaseUrl,
+  firstModelId,
+  modelsUrlFor,
+} from "../_shared/engine-endpoint.ts";
+import {
+  removeRegistryShard,
+  writeRegistryEntry,
+} from "../_shared/routing-registry.ts";
+import { chooseChildModel, normalizeEngineModel } from "./model.ts";
 
 /**
  * Escalate to SIGKILL `delayMs` after a SIGTERM, unless the child has already
@@ -128,7 +137,9 @@ function officinaExtension(name: string): string {
   return resolve(here, "..", name);
 }
 
-export function buildChildEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+export function buildChildEnv(
+  extra?: Record<string, string>,
+): NodeJS.ProcessEnv {
   return {
     ...process.env,
     // Constrain the child to read + browse, no mutation, no recursion.
@@ -171,7 +182,11 @@ export function getFinalText(messages: any[]): string {
     const m = messages[i];
     if (m?.role === "assistant" && Array.isArray(m.content)) {
       for (const part of m.content) {
-        if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) {
+        if (
+          part?.type === "text" &&
+          typeof part.text === "string" &&
+          part.text.trim()
+        ) {
           return part.text;
         }
       }
@@ -188,7 +203,8 @@ export function truncateReport(text: string, max = MAX_REPORT_CHARS): string {
 
 /** A one-line "what is this child doing right now" string for the tracker. */
 export function summarizeActivity(r: SubCoderResult): string {
-  const cap = (s: string, n = 56): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const cap = (s: string, n = 56): string =>
+    s.length > n ? `${s.slice(0, n - 1)}…` : s;
   if (r.exitCode === 0) {
     const firstLine = r.report.split(/\r?\n/).find((l) => l.trim()) ?? "(done)";
     return cap(firstLine);
@@ -210,8 +226,17 @@ export function summarizeActivity(r: SubCoderResult): string {
         const part = m.content[j];
         if (part?.type === "toolCall") {
           const a = part.arguments ?? {};
-          const hint = a.pattern || a.query || a.url || a.path || a.file_path || a.command || "";
-          return cap(`→ ${part.name}${hint ? ` ${String(hint).slice(0, 40)}` : ""}`);
+          const hint =
+            a.pattern ||
+            a.query ||
+            a.url ||
+            a.path ||
+            a.file_path ||
+            a.command ||
+            "";
+          return cap(
+            `→ ${part.name}${hint ? ` ${String(hint).slice(0, 40)}` : ""}`,
+          );
         }
       }
     }
@@ -224,8 +249,12 @@ export interface RunSubCoderOptions {
   label: string;
   task: string;
   cwd: string;
-  /** "provider/id" of the parent's model, so the child uses the same one. */
+  /** "provider/id" of the parent's model. The child reuses it only when its
+   *  provider is one the child can resolve (see model.ts); otherwise the local
+   *  engine model is used. */
   model?: string;
+  /** Parent tool names, so the child's task can state what it lacks. */
+  availableTools?: string[];
   signal?: AbortSignal;
   /** Called whenever the child emits a new message, with the live result. */
   onUpdate?: (r: SubCoderResult) => void;
@@ -259,7 +288,119 @@ export interface RunSubCoderOptions {
   retryOnTimeout?: boolean;
 }
 
-// Did the watchdog (not a normal exit) kill this child?
+/** Package root (…/officina) — same path math as resolveLauncher. */
+function officinaRoot(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+}
+
+/**
+ * The local engine model a child may run, e.g. `vitriol/Lapis Occultus`.
+ *
+ * Three sources, cheapest first: the operator override
+ * (OFFICINA_SUBCODER_MODEL / VITRIOL_ENGINE_MODEL), a cached probe of the
+ * engine's /v1/models, and nothing. Failure is `null`, never a throw: the
+ * caller decides whether that is fatal (see chooseChildModel).
+ *
+ * The probe is cached for a minute because a parallel dispatch resolves once
+ * per child and the engine model cannot change inside one tool call.
+ */
+export interface EngineModelProbeDeps {
+  env?: NodeJS.ProcessEnv;
+  engineBaseUrl?: (env: NodeJS.ProcessEnv) => string | null;
+  fetchJson?: (url: string, timeoutMs: number) => Promise<unknown>;
+  now?: () => number;
+}
+
+const ENGINE_PROBE_TTL_MS = 60_000;
+let engineModelCache: { at: number; model: string | null } | null = null;
+
+/** Re-exported for tests; the single implementation lives in `_shared`. */
+export const firstEngineModel = firstModelId;
+
+function engineBaseUrlFromConfig(env: NodeJS.ProcessEnv): string | null {
+  return engineBaseUrl(officinaRoot(), env);
+}
+
+async function fetchJson(url: string, timeoutMs: number): Promise<unknown> {
+  const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!resp.ok) throw new Error(`${url} → ${resp.status}`);
+  return resp.json();
+}
+
+export async function resolveEngineModel(
+  deps: EngineModelProbeDeps = {},
+): Promise<string | null> {
+  const env = deps.env ?? process.env;
+  const explicit = normalizeEngineModel(
+    env.OFFICINA_SUBCODER_MODEL ?? env.VITRIOL_ENGINE_MODEL,
+  );
+  if (explicit) return explicit;
+
+  const now = deps.now?.() ?? Date.now();
+  if (engineModelCache && now - engineModelCache.at < ENGINE_PROBE_TTL_MS) {
+    return engineModelCache.model;
+  }
+
+  const baseUrl = (deps.engineBaseUrl ?? engineBaseUrlFromConfig)(env);
+  let model: string | null = null;
+  if (baseUrl) {
+    try {
+      const payload = await (deps.fetchJson ?? fetchJson)(
+        modelsUrlFor(baseUrl),
+        3000,
+      );
+      model = normalizeEngineModel(firstEngineModel(payload));
+    } catch {
+      model = null; // engine down / not a model list — the caller fails loudly
+    }
+  }
+  engineModelCache = { at: now, model };
+  return model;
+}
+
+/** Test seam: forget the probe cache. */
+export function resetEngineModelCache(): void {
+  engineModelCache = null;
+}
+
+/**
+ * Tell the child which browsing tools it does NOT have.
+ *
+ * The dispatch description advertises webfetch/websearch/browser, but those
+ * tools are absent unless the installation registers them (2026-12-02: none
+ * do). A child told to browse and given no browser improvises; an explicit
+ * capability note makes the gap honest and turns it into an instruction
+ * (bash + curl) instead of a hallucination.
+ */
+export function capabilityNote(available?: readonly string[]): string {
+  if (!available || available.length === 0) return "";
+  const have = new Set(available);
+  const borrowable = ["webfetch", "websearch"];
+  const missing = borrowable.filter((t) => !have.has(t));
+  if (missing.length === 0) return "";
+  const curl = have.has("bash")
+    ? " If you need a web page, fetch it read-only with bash + curl."
+    : "";
+  return `\n\nCAPABILITY NOTE (harness truth, not a suggestion): this child has no ${missing.join(
+    " or ",
+  )} tool.${curl} Never claim you browsed when you could not.`;
+}
+
+/**
+ * Did this child actually deliver? pi's headless mode exits 0 even when the
+ * model call failed (`stopReason: "error"`), which made a 401 look like a
+ * successful empty report (2026-12-02). A child is a failure when it exited
+ * non-zero, when its last stop reason is an error, or when it produced no text.
+ */
+export function childFailed(
+  r: Pick<SubCoderResult, "exitCode" | "stopReason" | "report">,
+): boolean {
+  if (r.exitCode !== 0) return true;
+  if (r.stopReason === "error") return true;
+  return !String(r.report ?? "").trim();
+}
+
+/** Did the watchdog (not a normal exit) kill this child? */
 function wasTimeout(r: SubCoderResult): boolean {
   return r.exitCode !== 0 && /timed out/i.test(r.errorMessage ?? "");
 }
@@ -268,9 +409,12 @@ function wasTimeout(r: SubCoderResult): boolean {
  * Run one sub-coder, retrying once if the watchdog killed it and retryOnTimeout is
  * set. Never throws — failures land in exitCode/stderr.
  */
-export async function runSubCoder(opts: RunSubCoderOptions): Promise<SubCoderResult> {
+export async function runSubCoder(
+  opts: RunSubCoderOptions,
+): Promise<SubCoderResult> {
   const first = await runSubCoderOnce(opts);
-  if (!opts.retryOnTimeout || !wasTimeout(first) || opts.signal?.aborted) return first;
+  if (!opts.retryOnTimeout || !wasTimeout(first) || opts.signal?.aborted)
+    return first;
   const second = await runSubCoderOnce(opts);
   // Record that a retry happened (visible in tool details, never sent to the parent).
   second.stderr =
@@ -280,7 +424,9 @@ export async function runSubCoder(opts: RunSubCoderOptions): Promise<SubCoderRes
 }
 
 /** Run one sub-coder to completion. Never throws — failures land in exitCode/stderr. */
-async function runSubCoderOnce(opts: RunSubCoderOptions): Promise<SubCoderResult> {
+async function runSubCoderOnce(
+  opts: RunSubCoderOptions,
+): Promise<SubCoderResult> {
   const result: SubCoderResult = {
     id: opts.id,
     label: opts.label,
@@ -301,6 +447,22 @@ async function runSubCoderOnce(opts: RunSubCoderOptions): Promise<SubCoderResult
     return result;
   }
 
+  // Model resolution happens BEFORE the spawn: a child handed a virtual
+  // provider id (officina/lapis, caduceus/…) 401s, and pi then exits 0 with an
+  // empty report. Failing here is the honest, debuggable outcome.
+  const choice = chooseChildModel({
+    parent: opts.model,
+    engine: await resolveEngineModel(),
+    override: process.env.OFFICINA_SUBCODER_MODEL,
+  });
+  if (!choice.ok) {
+    result.exitCode = 1;
+    result.stderr = choice.error;
+    result.errorMessage = choice.error;
+    opts.onUpdate?.(result);
+    return result;
+  }
+
   const args = [
     launcher,
     "--mode",
@@ -313,10 +475,13 @@ async function runSubCoderOnce(opts: RunSubCoderOptions): Promise<SubCoderResult
     officinaExtension("llama-cpp-provider"),
     "-e",
     officinaExtension("tool-gating"),
-    // Match the parent's model so children run on the same backend. Without
-    // this the child would fall back to pi's default model.
-    ...(opts.model ? ["--model", opts.model] : []),
-    opts.task + (opts.reportSuffix ?? REPORT_SUFFIX),
+    // Children run on a model they can actually resolve (parent when its
+    // provider is built-in/engine, else the local engine — never a virtual id).
+    "--model",
+    choice.model,
+    opts.task +
+      (opts.reportSuffix ?? REPORT_SUFFIX) +
+      capabilityNote(opts.availableTools),
   ];
 
   const emit = () => {
@@ -331,7 +496,11 @@ async function runSubCoderOnce(opts: RunSubCoderOptions): Promise<SubCoderResult
         cwd: opts.cwd,
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],
-        env: buildChildEnv(opts.allowedTools ? { LITTLE_CODER_ALLOWED_TOOLS: opts.allowedTools } : undefined),
+        env: buildChildEnv(
+          opts.allowedTools
+            ? { LITTLE_CODER_ALLOWED_TOOLS: opts.allowedTools }
+            : undefined,
+        ),
       });
     } catch (e) {
       result.stderr += String((e as Error)?.message ?? e);
@@ -443,15 +612,29 @@ async function runSubCoderOnce(opts: RunSubCoderOptions): Promise<SubCoderResult
     });
 
     if (opts.signal) {
-      if (opts.signal.aborted) kill();
-      else opts.signal.addEventListener("abort", kill, { once: true });
+      // Name the abort: SIGTERM with no diagnosis surfaced as a bare
+      // "exited 143" (128+15), which reads like a crash, not a cancellation.
+      const onAbort = () => {
+        if (!result.errorMessage) {
+          result.errorMessage = "aborted (tool call cancelled)";
+        }
+        result.stderr += "\n[abort] tool call was cancelled — child killed\n";
+        kill();
+      };
+      if (opts.signal.aborted) onAbort();
+      else opts.signal.addEventListener("abort", onAbort, { once: true });
     }
   });
 
   result.exitCode = exitCode;
   result.report = getFinalText(result.messages);
+  if (exitCode === 0 && result.stopReason === "error" && !result.errorMessage) {
+    result.errorMessage = "model call failed (the provider returned an error)";
+  }
   if (exitCode !== 0 && !result.errorMessage) {
-    result.errorMessage = result.stderr.split(/\r?\n/).filter(Boolean).slice(-1)[0] || `exited ${exitCode}`;
+    result.errorMessage =
+      result.stderr.split(/\r?\n/).filter(Boolean).slice(-1)[0] ||
+      `exited ${exitCode}`;
   }
   return result;
 }
@@ -495,6 +678,7 @@ export async function runSubCodersConcurrent(
     concurrency?: number;
     model?: string;
     allowedTools?: string;
+    availableTools?: string[];
     timeoutMs?: number;
     retryOnTimeout?: boolean;
     reportSuffix?: string;
@@ -514,27 +698,32 @@ export async function runSubCodersConcurrent(
   const snapshot = () => opts.onUpdate?.(all.map((r) => ({ ...r })));
   snapshot();
 
-  await mapWithConcurrencyLimit(items, opts.concurrency ?? defaultConcurrency(), async (it, i) => {
-    const r = await runSubCoder({
-      id: it.id,
-      label: it.label,
-      task: it.task,
-      cwd: it.cwd,
-      model: opts.model,
-      signal: opts.signal,
-      allowedTools: opts.allowedTools,
-      timeoutMs: opts.timeoutMs,
-      retryOnTimeout: opts.retryOnTimeout,
-      reportSuffix: opts.reportSuffix,
-      onUpdate: (live) => {
-        all[i] = live;
-        snapshot();
-      },
-    });
-    all[i] = r;
-    snapshot();
-    return r;
-  });
+  await mapWithConcurrencyLimit(
+    items,
+    opts.concurrency ?? defaultConcurrency(),
+    async (it, i) => {
+      const r = await runSubCoder({
+        id: it.id,
+        label: it.label,
+        task: it.task,
+        cwd: it.cwd,
+        model: opts.model,
+        signal: opts.signal,
+        allowedTools: opts.allowedTools,
+        availableTools: opts.availableTools,
+        timeoutMs: opts.timeoutMs,
+        retryOnTimeout: opts.retryOnTimeout,
+        reportSuffix: opts.reportSuffix,
+        onUpdate: (live) => {
+          all[i] = live;
+          snapshot();
+        },
+      });
+      all[i] = r;
+      snapshot();
+      return r;
+    },
+  );
 
   return all;
 }

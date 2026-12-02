@@ -19,15 +19,24 @@
 //   OFFICINA_NO_ACTIVE_FILES=1  disable hot-file tracking
 //   OFFICINA_NO_OVERFLOW=1      disable adaptive routing entirely
 //   OFFICINA_STRUCTURED_OUTPUT=1  enable marker-driven json_schema on structured lanes
+//   OFFICINA_SUBCODER_MODEL=provider/model  force the model sub-coders run on
+//                               (default: the parent's if the child can resolve
+//                               it, else the local engine model)
 //   OFFICINA_ROUTE_MODE=off     advisory/enforced cloud routing off
 
 /** Read a knob as a string (empty string when unset). */
-export function envString(name: string, env: NodeJS.ProcessEnv = process.env): string {
+export function envString(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   return (env[name] ?? "").trim();
 }
 
 /** Read a knob as a boolean: "1"/"true"/"on"/"yes" are true. */
-export function envFlag(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function envFlag(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   return /^(1|true|on|yes)$/i.test(envString(name, env));
 }
 
@@ -127,6 +136,7 @@ export const KNOBS: readonly string[] = [
   "OFFICINA_NO_CHURN",
   "OFFICINA_NO_CLAIMS",
   "OFFICINA_STRUCTURED_OUTPUT",
+  "OFFICINA_SUBCODER_MODEL",
   "OFFICINA_TERSE",
   "OFFICINA_THINKING",
   "OFFICINA_BAND_DEBUG",

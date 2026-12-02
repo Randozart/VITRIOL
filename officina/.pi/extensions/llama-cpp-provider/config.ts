@@ -20,6 +20,9 @@ import {
   LEGACY_ENGINE_PROVIDER_IDS,
   isLocalEngine,
 } from "../_shared/engine-provider.ts";
+// Single implementation of the model-list URL (2026-12-02): non-provider
+// callers (subagent) need it too, and extensions may only import `_shared`.
+export { modelsUrlFor } from "../_shared/engine-endpoint.ts";
 
 /** Exponential backoff for engine-alias discovery (2026-11-14): one-shot
  *  probes gave up before a slow engine boot finished; the watcher retries
@@ -297,18 +300,6 @@ export function loadProviders(
 export function propsUrlFor(baseUrl: string): string {
   const root = baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "");
   return `${root}/props`;
-}
-
-/** OpenAI-compatible model-list URL. The base URL usually already ends in
- *  `/v1` (`http://127.0.0.1:8279/v1`), so appending `/v1/models` produced
- *  `/v1/v1/models` — a silent 404 that kept the engine alias out of the
- *  registry and defeated the model auto-sync (root cause of the persistent
- *  "model mismatch" toast, fixed 2026-11-10). */
-export function modelsUrlFor(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
-  if (/\/v1\/models$/i.test(trimmed)) return trimmed;
-  if (/\/v1$/i.test(trimmed)) return `${trimmed}/models`;
-  return `${trimmed}/v1/models`;
 }
 
 /** Pull the context window (n_ctx) out of a llama.cpp /props response. It lives

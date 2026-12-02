@@ -59,6 +59,10 @@ export const SHARED_STATE: Record<string, SharedStateEntry> = {
     kind: "last-writer-wins",
     note: "lane cooldown cache",
   },
+  "perpetual.json": {
+    kind: "last-writer-wins",
+    note: "the armed PERPETUAL run (one per machine by design; two sessions sharing a HOME would resume each other's run — /eternal off clears it)",
+  },
   "provider-health.json": {
     kind: "last-writer-wins",
     note: "per-model cooldown cache",

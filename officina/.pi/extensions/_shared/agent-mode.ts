@@ -147,6 +147,26 @@ If the owner sends any input mid-pipeline, it stands down and follows them
 (same as GRIND). Never skip phase 2: implementing without the owner's
 explicit confirmation is a violation of this mode, not an efficiency.`,
   },
+  {
+    // PERPETUAL (2026-12-02): the run is driven by a WORK ORDER on disk, not by
+    // this directive — the directive is only the standing frame. The contract
+    // block (objective, scope, guardrails) is appended to the system prompt by
+    // the perpetual extension while a run is armed.
+    name: "perpetual",
+    label: "PERPETUAL",
+    glyph: "⟳",
+    color: "#c05a7a", // madder: between GRIND violet and rubedo red, distinct at 3:1
+    hint: "work-order run · never stops by itself · /eternal off to stop",
+    directive: `AGENT MODE: PERPETUAL (work-order run).
+The PERPETUAL RUN block appended below is the contract: objective, scope,
+guardrails, done criteria. Work ONE item per lap, then verify it.
+Reversible in-scope choices: decide, record them (perpetual_log), continue.
+Irreversible choices (push, config/system changes, deletions, spending): ASK.
+End every lap with exactly one of: PERPETUAL: DONE (done criteria met),
+PERPETUAL: BLOCKED: <why>, PERPETUAL: YIELD (stuck, needs the operator).
+The operator's contradiction outranks your reasoning: accept a rollback dialog.`,
+    enterDirective: `PERPETUAL armed: read the work order before planning. One item per lap, verify each, and end the lap with PERPETUAL: DONE / BLOCKED / YIELD.`,
+  },
 ];
 
 let modes: ModeDef[] = DEFAULT_MODES.map((m) => ({ ...m }));

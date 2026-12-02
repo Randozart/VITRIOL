@@ -386,15 +386,14 @@ export function canTransition(
 ): boolean {
   if (from === to) return false;
   if (to === "draft") return false;
+  // A DRAFT can only ever become confirmed — that act IS the confirm gate.
+  // Letting a path jump straight to running would bypass the dialog the whole
+  // feature is built around (found by index.test.ts "refuses to run a draft").
+  if (from === "draft") return actor === "operator" && to === "confirmed";
   if (actor === "operator") {
-    if (from === "draft" && to === "confirmed") return true;
-    if (
-      to === "running" ||
-      to === "paused" ||
-      to === "done" ||
-      to === "abandoned"
-    )
-      return true;
+    if (to === "running" && (from === "confirmed" || from === "paused")) return true;
+    if (to === "paused" && from === "running") return true;
+    if (to === "done" || to === "abandoned") return true;
     return false;
   }
   if (from === "confirmed" && to === "running") return true;

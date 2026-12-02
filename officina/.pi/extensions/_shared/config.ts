@@ -23,6 +23,10 @@
 //                               (default: the parent's if the child can resolve
 //                               it, else the local engine model)
 //   OFFICINA_ROUTE_MODE=off     advisory/enforced cloud routing off
+//   OFFICINA_NO_PERPETUAL=1     disable PERPETUAL mode entirely
+//   OFFICINA_PERPETUAL_MAX_MINUTES=0  wall-clock budget (0 = unbounded)
+//   OFFICINA_PERPETUAL_NO_PROGRESS_ROUNDS=3  identical laps before YIELD
+//   OFFICINA_PERPETUAL_QUESTION_BUDGET=5     intake questions, one round
 
 /** Read a knob as a string (empty string when unset). */
 export function envString(
@@ -137,6 +141,11 @@ export const KNOBS: readonly string[] = [
   "OFFICINA_NO_CLAIMS",
   "OFFICINA_STRUCTURED_OUTPUT",
   "OFFICINA_SUBCODER_MODEL",
+  "OFFICINA_NO_PERPETUAL",
+  "OFFICINA_PERPETUAL_MAX_MINUTES",
+  "OFFICINA_PERPETUAL_NO_PROGRESS_ROUNDS",
+  "OFFICINA_PERPETUAL_QUESTION_BUDGET",
+  "OFFICINA_PERPETUAL_QUESTION_TIMEOUT_MS",
   "OFFICINA_TERSE",
   "OFFICINA_THINKING",
   "OFFICINA_BAND_DEBUG",

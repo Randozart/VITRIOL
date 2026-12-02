@@ -77,6 +77,7 @@ describe("shared state inventory", () => {
       "caduceus-state.json",
       "gateway-health.json",
       "inquire-answer.json",
+      "perpetual.json",
       "provider-health.json",
       "question-response.json",
       "question.json",

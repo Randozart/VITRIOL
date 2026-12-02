@@ -51,7 +51,12 @@ describe("mode registry gates", () => {
       "plan",
     ]);
     // New modes are appended, never inserted.
-    expect(names.slice(5)).toEqual(["conversation", "research", "pipeline"]);
+    expect(names.slice(5)).toEqual([
+      "conversation",
+      "research",
+      "pipeline",
+      "perpetual",
+    ]);
   });
 
   it("mode colours are pairwise distinct", () => {
@@ -97,6 +102,6 @@ describe("mode registry gates", () => {
     }
     expect(seen).toEqual(DEFAULT_MODES.map((m) => m.name));
     expect(cur.name).toBe("build"); // wrapped
-    expect(allModes().length).toBe(8);
+    expect(allModes().length).toBe(9);
   });
 });

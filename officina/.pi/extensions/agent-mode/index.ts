@@ -34,7 +34,7 @@ import {
   setAgentMode,
 } from "../_shared/agent-mode.ts";
 import { VITRIOLUM, fgSeq, hexToRgb } from "../_shared/vitriolum.ts";
-import { injectionResult } from "../_shared/inject.ts";
+import { injectionResult, makeDedupe } from "../_shared/inject.ts";
 import { nextReturnTo } from "../_shared/mode-return.ts";
 
 const BOLD = "\x1b[1m";
@@ -47,7 +47,12 @@ export default function (pi: ExtensionAPI) {
   // INQUIRE answer capture (2026-11-13): the last user question + the
   // assistant's answer land in a facts file the TUI's /answers panel reads.
   let lastQuestion = "";
-  const ANSWERS_FILE = join(homedir(), ".vitriol", "officina", "inquire-answer.json");
+  const ANSWERS_FILE = join(
+    homedir(),
+    ".vitriol",
+    "officina",
+    "inquire-answer.json",
+  );
 
   const writeAnswer = (question: string, answer: string): void => {
     try {
@@ -149,19 +154,27 @@ export default function (pi: ExtensionAPI) {
     renderIndicator();
   };
 
-  // Ride-along delivery: the current mode's directive rides EVERY turn;
-  // an enterDirective rides exactly once, then is consumed.
+  // Ride-along delivery: an enterDirective rides exactly once (consumed), then
+  // the mode's directive rides subsequent turns — but only ONCE per distinct
+  // block. Tail messages persist in the conversation, so re-sending the same
+  // directive every turn piled up a hidden ~1.5 KB per turn (measured 2026-12-02
+  // on GRIND); `makeDedupe` is the shared answer (see _shared/inject.ts).
+  // A compaction rewrites the history and drops the block, so the dedupe is
+  // reset there and the next turn re-injects it once.
+  let shouldInject = makeDedupe();
+
   pi.on("before_agent_start", () => {
     const def = getModeDef();
-    if (def.directive) {
-      return injectionResult("agent-mode", def.directive);
-    }
-    if (enterDirectivePending) {
-      const d = enterDirectivePending;
-      enterDirectivePending = null;
-      return injectionResult("agent-mode", d);
-    }
-    return;
+    const block = enterDirectivePending ?? def.directive;
+    if (!block) return;
+    if (enterDirectivePending) enterDirectivePending = null;
+    if (!shouldInject(block)) return;
+    return injectionResult("agent-mode", block);
+  });
+
+  // History was rewritten: the directive block is gone from context.
+  pi.on("session_compact", () => {
+    shouldInject = makeDedupe();
   });
 
   // Mode-tinted chrome (owner request 2026-09-01): the chat box border
@@ -178,12 +191,16 @@ export default function (pi: ExtensionAPI) {
       // pi editors call borderColor(text) — publish a styled function, not
       // a raw sequence (2026-09-01: string tint crashed CustomEditor.render).
       (globalThis as any).__officinaModeBorder = seq
-        ? ((text: string) => `${seq}${text}${RESET}`)
+        ? (text: string) => `${seq}${text}${RESET}`
         : null;
-    } catch { /* cosmetic */ }
+    } catch {
+      /* cosmetic */
+    }
     try {
       const def = getModeDef();
-      const hex = def.color.startsWith("#") ? def.color : (VITRIOLUM as Record<string, string>)[def.color];
+      const hex = def.color.startsWith("#")
+        ? def.color
+        : (VITRIOLUM as Record<string, string>)[def.color];
       if (!hex) return;
       const base = ui.getTheme?.("officina") ?? ui.theme;
       if (!base?.fgColors) return;
@@ -195,12 +212,17 @@ export default function (pi: ExtensionAPI) {
       clone.name = `officina-${def.name}`;
       ui.setTheme?.(clone);
     } catch (err) {
-      console.error("[officina] applyModeTheme failed:", err instanceof Error ? err.message : err);
+      console.error(
+        "[officina] applyModeTheme failed:",
+        err instanceof Error ? err.message : err,
+      );
     }
   };
 
   pi.on("message_end", (event) => {
-    const message = (event as { message?: { role?: string; content?: unknown } }).message;
+    const message = (
+      event as { message?: { role?: string; content?: unknown } }
+    ).message;
     if (!message) return;
     const textOf = (content: unknown): string => {
       if (typeof content === "string") return content;
@@ -256,8 +278,13 @@ export default function (pi: ExtensionAPI) {
     handler: async (args: string, ctx: { ui: any }) => {
       const a = args.trim().toLowerCase();
       if (!a) {
-        const list = allModes().map((m) => m.name).join(", ");
-        await ctx.ui.notify?.(`agent: ${getModeDef().name} (agents: ${list})`, "info");
+        const list = allModes()
+          .map((m) => m.name)
+          .join(", ");
+        await ctx.ui.notify?.(
+          `agent: ${getModeDef().name} (agents: ${list})`,
+          "info",
+        );
         return;
       }
       setMode(a, ctx);
@@ -278,8 +305,7 @@ export default function (pi: ExtensionAPI) {
     if (/\.md$/i.test(path)) return; // markdown writes are the point of plan mode
     return {
       block: true,
-      reason:
-        `${def.label} AGENT is active: only *.md files may be written. Finish your research/plan, or run /agent ${allModes()[0]?.name ?? "build"} to unlock writes.`,
+      reason: `${def.label} AGENT is active: only *.md files may be written. Finish your research/plan, or run /agent ${allModes()[0]?.name ?? "build"} to unlock writes.`,
     } as never;
   });
 

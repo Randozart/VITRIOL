@@ -335,3 +335,39 @@ gates on every stage that touches their language.
   limit; irreversible classes are also fail-closed at the modal.
 - Every stage is revertable: pure modules + wiring are separate commits, the
   mode entry is one line-plus-block, and the TUI changes are two tables.
+
+## 10. Execution log (2026-12-02, same day)
+
+| Stage | Commit | Result |
+|---|---|---|
+| S0 dispatch | `2bab0e6` | D1-D4 fixed; engine model resolved live (`vitriol/Lapis Occultus`); parent `officina/lapis` **and** `caduceus/x` now return a real report (`SUBCODER-OK`, `SUBCODER-OK-2`) |
+| docs | `2de8224` | research + plan |
+| S1 injection | `a82e214` | dedupe + `session_compact` reset |
+| S2 pipeline gate | `e2239b7` | `pipeline-rules.ts` now has a runtime consumer; 7 wiring tests |
+| S3 pure modules | `1c53208` | frontmatter/workorder/rules/ledger/scope/rollback + 76 tests |
+| S4 wiring | `11d5555` | mode entry, `/eternal`, loop, gate, ledger, rollback, resume |
+| S5 TUI | `e0f55e5` | ⟳ chip + popup entry, rebuilt + installed |
+
+### Deviations from this plan (honest list)
+
+1. **`sections` is unusable on pi 1.5.0** — it is an empty object. The contract
+   rides `systemPromptOptions.appendSystemPrompt` (verified to chain within a
+   turn). Recorded in §5.7.
+2. **Intake is scripted**, not model-proposed: three fixed questions (scope,
+   done, never-do). The plan's "model proposes the edge cases" is deferred —
+   it needs a sub-coder call inside a modal flow, and dispatch only just
+   became reliable.
+3. **Uncertainty timeout is not harness-owned**: the modal is the `question`
+   tool (10 min, fail-open). `uncertainty.timeout_ms` is parsed and displayed but
+   the run does not yet arm its own timer. `irreversible: fail-closed` is still
+   honoured because irreversible actions are blocked by the scope gate and the
+   directive.
+4. **Tier-3 contradiction detection** (one gated structured call) is not
+   implemented; tiers 1-2 are.
+5. **No live end-to-end run yet**: the wiring is covered by 8 fake-pi tests, and
+   the model-facing loop needs a restarted TUI session plus an operator watching
+   the first laps. That is the next gate, not a claim.
+6. **`git status` is the signature + auto-ledger source**: a lap is "no progress"
+   when the changed-path set is identical 3 times. This is deterministic and
+   cheap, but blind to textual rewrites that leave the same paths — acceptable
+   because the model also logs intent.

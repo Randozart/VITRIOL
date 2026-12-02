@@ -1,5 +1,22 @@
 # VITRIOL AI Agent Guidelines
 
+## PERPETUAL mode + dispatch repair — 2026-12-02 09:20
+
+New agent mode PERPETUAL (⟳): a work-order run that continues until the
+operator stops it. `.officina/work-orders/<id>.md` front-matter is the contract
+(scope, forbidden commands, guardrails with pinned tests, done criteria,
+budget); the extension enforces scope at `tool_call`, records every
+worktree-changing lap in an append-only `.decisions.jsonl`, and offers a
+path-scoped rollback when the operator contradicts a decision (never automatic;
+refused when the paths changed since the snapshot). Commands: `/eternal new
+<objective>` (intake → draft → confirm → run), `/eternal <path|id>`, `/eternal
+off`, `/wo`. Also fixed: dispatch sub-coders received an unresolvable virtual
+model id (401 swallowed as an empty "success") — `subagent/model.ts` resolves
+the engine model instead; PIPELINE's confirm gate is now enforced (its rules
+module had no consumer); mode directives are deduped and re-injected after
+compaction. [Doc](officina/docs/perpetual.md) ·
+[Plan and deviations](.opencode/plans/2026-12-02-0900-perpetual-mode-plan.md).
+
 ## New-agent handoff — 2026-11-28 12:36
 
 [Latest handoff](.opencode/plans/2026-11-28-123604-new-agent-handoff.md) records

@@ -69,7 +69,7 @@ const TIER_ORDER: Record<BandTier, number> = {
  * Within the `state` tier the operator's scan order matters: the route strip is
  * the primary target, then live decode, then the mode indicators. This list is
  * THE band priority table — it used to be a `match` in the Rust layout naming
- * five widget keys, which is how an unknown key (the composer prediction) fell
+ * five widget keys, which is how an unknown key (a stale producer) fell
  * into the strip at priority 9. Unknown ids sort after the known ones, stable by
  * insertion, so a new producer still renders.
  */

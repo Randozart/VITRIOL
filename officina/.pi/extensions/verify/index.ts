@@ -105,7 +105,7 @@ const runningLabels = (): string[] =>
       running = [];
       last = result;
       render();
-      // Codex-QoL stage 8: composer predictions reads this (jiti-isolated
+      // Read by the composer's status line (jiti-isolated
       // extensions cannot share module state — file is the contract).
       writeVerifyLast(cwd, {
         version: 1,

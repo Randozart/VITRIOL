@@ -15,7 +15,6 @@
 //
 // Kill switches (documented so an operator can find them):
 //   OFFICINA_NO_CLAIMS=1        disable cross-session file claims
-//   OFFICINA_NO_PREDICTIONS=1   disable the composer prediction row
 //   OFFICINA_NO_ACTIVE_FILES=1  disable hot-file tracking
 //   OFFICINA_NO_OVERFLOW=1      disable adaptive routing entirely
 //   OFFICINA_STRUCTURED_OUTPUT=1  enable marker-driven json_schema on structured lanes
@@ -172,14 +171,11 @@ export const KNOBS: readonly string[] = [
   "OFFICINA_NO_OPENCODE_GO_CATALOG",
   "OFFICINA_NO_OVERFLOW",
   "OFFICINA_NO_PRAETOR",
-  "OFFICINA_NO_PREDICTIONS",
   "OFFICINA_NO_PREFILL_PROGRESS",
   "OFFICINA_NO_PROBE",
-  "OFFICINA_NO_PROMPT_SUGGEST",
   "OFFICINA_NO_PROVIDER_GUARD",
   "OFFICINA_NO_SMART_COMPACTION",
   "OFFICINA_NO_VERIFY",
-  "OFFICINA_NO_VOICE_LEARN",
   "OFFICINA_OVERFLOW",
   "OFFICINA_OVERFLOW_CATALOG",
   "OFFICINA_OVERFLOW_CLOUD",

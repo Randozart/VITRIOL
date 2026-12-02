@@ -109,29 +109,7 @@ fn file_plan(
 pub fn plan(roots: &Roots, now: SystemTime) -> Plan {
     let mut out = Plan::default();
 
-    // 1. Expired prompt suggestions (12 h fallback when no expiry stamp).
-    let suggestion = roots.officina.join("prompt-suggestion.json");
-    if let Ok(raw) = fs::read_to_string(&suggestion) {
-        let expired = serde_json::from_str::<serde_json::Value>(&raw)
-            .ok()
-            .and_then(|d| d.get("expires").and_then(|v| v.as_u64()))
-            .map(|exp| exp > 0 && exp <= crate::tui::caduceus::now_ms())
-            .unwrap_or(false);
-        let stale = fs::metadata(&suggestion)
-            .map(|m| age_of(&m, now) > Duration::from_secs(12 * 3600))
-            .unwrap_or(false);
-        if expired || stale {
-            if let Ok(meta) = fs::metadata(&suggestion) {
-                out.items.push(PlanItem {
-                    path: suggestion.clone(),
-                    bytes: meta.len(),
-                    reason: "expired suggestion",
-                });
-            }
-        }
-    }
-
-    // 2. Stale watchdog facts (24 h).
+    // 1. Stale watchdog facts (24 h).
     if let Some(item) = file_plan(
         &roots.officina.join("watchdog.json"),
         DAY,
@@ -141,7 +119,7 @@ pub fn plan(roots: &Roots, now: SystemTime) -> Plan {
         out.items.push(item);
     }
 
-    // 3. Finished longjob dirs: older than 7 days, then cap the newest 50.
+    // 2. Finished longjob dirs: older than 7 days, then cap the newest 50.
     let mut jobs: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     if let Ok(rd) = fs::read_dir(&roots.jobs) {
         for ent in rd.flatten() {
@@ -677,25 +655,15 @@ mod tests {
     }
 
     #[test]
-    fn removes_expired_and_stale_officina_facts() {
+    fn removes_stale_officina_facts() {
         let roots = temp_roots("facts");
-        // expired suggestion (expires in the past)
-        write_file(
-            &roots.officina.join("prompt-suggestion.json"),
-            r#"{"version":1,"id":"x","text":"t","source":"llm","created":"","expires":1}"#,
-            0,
-        );
-        // fresh suggestion stays
-        let fresh = roots.officina.join("prompt-suggestion-fresh.json");
-        write_file(&fresh, r#"{"expires":0}"#, 0);
         // stale watchdog
         write_file(&roots.officina.join("watchdog.json"), "{}", 2);
+        // fresh facts stay
+        let fresh = roots.officina.join("watchdog-fresh.json");
+        write_file(&fresh, "{}", 0);
         let now = SystemTime::now();
         let p = plan(&roots, now);
-        assert!(p
-            .items
-            .iter()
-            .any(|i| i.path.ends_with("prompt-suggestion.json")));
         assert!(p.items.iter().any(|i| i.path.ends_with("watchdog.json")));
         assert!(!p.items.iter().any(|i| i.path == fresh));
     }

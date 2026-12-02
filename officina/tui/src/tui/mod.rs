@@ -1957,10 +1957,8 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
             // Second TAB dismisses; the next TAB would then cycle as before.
             state.mode_popup = None;
         }
-        KeyCode::Tab if state.input.is_empty() && state.prompt_ghost.is_none() => {
-            // Empty composer, no ghost suggestion → open the mode menu.
-            // A visible ghost means TAB means "accept it" — cycle/accept
-            // keeps priority (existing contract tests pin this).
+        KeyCode::Tab if state.input.is_empty() => {
+            // Empty composer → open the mode menu.
             let (modes, current) = mode_popup::load_modes(&mode_popup::facts_path());
             state.mode_popup = Some(mode_popup::ModePopup::open(modes, current));
         }
@@ -2621,11 +2619,6 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
         {
             state.complete_command();
         }
-        KeyCode::Right
-            if state.prompt_ghost.is_some() && state.cursor >= state.input.chars().count() =>
-        {
-            state.accept_ghost();
-        }
         KeyCode::Right => {
             if state.cursor < state.input.chars().count() {
                 state.cursor += 1;
@@ -2656,9 +2649,7 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                 {
-                    // Any typed character belongs to the operator — the
-                    // ghost yields first (I2).
-                    state.dismiss_ghost("dismissed-typed");
+                    // Any typed character belongs to the operator.
                     insert_char_at(&mut state.input, state.cursor, c);
                     state.cursor += 1;
                     state.note_input_typed();
@@ -3879,8 +3870,7 @@ fn apply_paste(state: &mut AppState, text: &str) {
         }
         return;
     }
-    // Mirror a typed character: the ghost yields, the cursor follows.
-    state.dismiss_ghost("dismissed-paste");
+    // Mirror a typed character.
     for ch in text.chars() {
         insert_char_at(&mut state.input, state.cursor, ch);
         state.cursor += 1;
@@ -4297,7 +4287,6 @@ fn handle_event(state: &mut AppState, event_type: &str, fields: &serde_json::Val
             state.note_phase(state::UiEvent::AgentEnd);
             state.is_streaming = false;
             state.held_clear(None);
-            state.refresh_ghost();
             state.refresh_answers_notice();
             state.abort_deadline = None;
             if state.recovery.phase == heal::Phase::Aborting {
@@ -5762,53 +5751,6 @@ mod input_settings_tests {
     }
 
     #[tokio::test]
-    async fn tab_cycles_agent_even_when_a_ghost_suggestion_is_visible() {
-        if test_support::skip_without_node() {
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("officina-tab-ghost-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("stdin.log");
-        let script = dir.join("stub.cjs");
-        std::fs::write(
-            &script,
-            format!(
-                "const fs=require('fs');process.stdin.on('data',d=>fs.appendFileSync({:?},d));process.stdin.resume();",
-                log
-            ),
-        )
-        .unwrap();
-        let mut bridge = RpcBridge::spawn(&script, &dir, &[]).await.unwrap();
-        let mut state = AppState::default();
-        state.agent_mode = Some("plan".into());
-        state.prompt_ghost = Some(state::GhostSuggestion {
-            id: "g".into(),
-            text: "suggested next step".into(),
-            source: "test".into(),
-        });
-        press(KeyCode::Tab, &mut state, &mut bridge).await;
-        // Poll instead of sleeping a fixed 150 ms: the write crosses a child
-        // process, and a loaded CI runner loses that race (2026-11-17 flake).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut sent = String::new();
-        while std::time::Instant::now() < deadline {
-            sent = std::fs::read_to_string(&log).unwrap_or_default();
-            if sent.contains("/agent plan") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(
-            sent.contains("\"type\":\"prompt\"") && sent.contains("/agent plan"),
-            "Tab must send the agent cycle despite a ghost: {sent:?}"
-        );
-        assert!(state.prompt_ghost.is_some(), "ghost is not accepted by Tab");
-        drop(bridge);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
     async fn right_tab_cursor_and_menu_keyboard_contract() {
         if test_support::skip_without_node() {
             return;
@@ -5837,22 +5779,6 @@ mod input_settings_tests {
         press(KeyCode::Enter, &mut state, &mut bridge).await;
         assert_eq!(state.sidebar_force, Some(true));
         assert!(state.setting_menu.is_none());
-        state.ghost_events_file = Some(dir.join("ghost.jsonl"));
-        state.prompt_ghost = Some(state::GhostSuggestion {
-            id: "test".into(),
-            text: "héllo".into(),
-            source: "test".into(),
-        });
-        press(KeyCode::Tab, &mut state, &mut bridge).await;
-        assert_eq!(state.input, "");
-        assert!(state.prompt_ghost.is_some());
-        press(KeyCode::Right, &mut state, &mut bridge).await;
-        assert_eq!(state.input, "héllo");
-        assert_eq!(state.cursor, 5);
-        state.cursor = 1;
-        press(KeyCode::Right, &mut state, &mut bridge).await;
-        assert_eq!(state.cursor, 2);
-        assert_eq!(state.input, "héllo");
         drop(bridge);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -337,14 +337,6 @@ See `docs/OFFICINA.md` for cache-safe rules, Praetor budgets, and egress policy.
 
 ## Headless, cost, and automation
 
-- **Voice suggestions** — after a turn, the empty composer shows a dimmed
-  **ghost text** of your likely next prompt in your own phrasing. **→**
-  accepts it into the draft; typing or Esc dismisses; nothing is ever
-  pre-sent. It learns: accepted suggestions and privacy-screened recent
-  prompts are distilled into a voice profile (`voice-profile.json`) that
-  shapes future suggestions. Sensitive prompts never leave the box.
-  `OFFICINA_NO_PROMPT_SUGGEST=1` stops staging; `OFFICINA_NO_VOICE_LEARN=1`
-  freezes the profile.
 - **Liveness evidence** — the running-tool row shows `· cpu +3.2s`
   (green): real CPU seconds burned by the tool's process tree in the last
   sample window, straight from /proc. `cpu flat 120s` (amber) means the

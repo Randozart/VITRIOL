@@ -32,12 +32,15 @@ mod tests {
         // +6 (2026-11-19): mode_popup state field.
         // +5 (2026-11-20): watchdog countdown test tolerance widened 18..=21
         // (now_ms sampled twice; wall-clock drift under loaded runner).
-        ("src/tui/state.rs", 9_625),
+        // -225 (2026-12-02): composer ghost-text feature removed (field, type,
+        // refresh/accept/dismiss/log, path helpers, two tests).
+        ("src/tui/state.rs", 9_400),
         // +2 (2026-11-19): reasoning_guard registration and its one-line call in agent_end.
         // +63 (2026-11-19): TAB mode-popup dispatch (open/guard/keys/submit).
         // +1 (2026-11-20): base module registration (paint-first underlay).
         // +12 (2026-11-21): R3 RouterPolicy recovery arm (notice-only).
-        ("src/tui/mod.rs", 5859),
+        // -74 (2026-12-02): ghost-text key paths, Tab guard and two tests removed.
+        ("src/tui/mod.rs", 5_785),
         // +77 (2026-11-19): /-menu fill (+8) and render_mode_popup (+69) —
         // the popup widget; the popup LOGIC lives in mode_popup.rs (new file).
         // +21 (2026-11-20): per-column ignition_spans (rule gradient).
@@ -47,7 +50,9 @@ mod tests {
         // its chip test. Table + one test, not new behaviour in the monolith.
         // +39 (2026-12-02): flame_rows is total-1 (no forced body row) and the
         // taper test covers the three regimes differentially.
-        ("src/tui/layout.rs", 5_871),
+        // -30 (2026-12-02): the ghost render arm is gone; the composer falls straight
+        // through to the motto placeholder.
+        ("src/tui/layout.rs", 5_841),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

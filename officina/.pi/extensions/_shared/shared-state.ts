@@ -75,10 +75,6 @@ export const SHARED_STATE: Record<string, SharedStateEntry> = {
     kind: "last-writer-wins",
     note: "gateway process bookkeeping",
   },
-  "prompt-suggestion.json": {
-    kind: "last-writer-wins",
-    note: "last model suggestion",
-  },
 
   // ── operator settings: one value, the last editor is the intent ─────────
   "agent-mode.json": {

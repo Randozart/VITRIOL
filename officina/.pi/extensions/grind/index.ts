@@ -31,6 +31,7 @@ import {
   type GrindState,
   type TaskSnapshot,
 } from "./rules.ts";
+import { PLAN_CONFIRMED_MARKER, gateOpen } from "../_shared/pipeline-rules.ts";
 import { getTaskItems, getTaskSummary } from "../task-state/index.ts";
 import { detectGates } from "../verify/gates.ts";
 import { runVerify } from "../verify/runner.ts";
@@ -46,7 +47,9 @@ const WIDGET_KEY = "grind";
 
 function readMode(): string | null {
   try {
-    const doc = JSON.parse(readFileSync(agentModeFactsPath(), "utf8")) as { mode?: unknown };
+    const doc = JSON.parse(readFileSync(agentModeFactsPath(), "utf8")) as {
+      mode?: unknown;
+    };
     return typeof doc.mode === "string" ? doc.mode : null;
   } catch {
     return null;
@@ -95,15 +98,23 @@ export default function (pi: ExtensionAPI) {
   let verifying = false;
 
   const paint = (ctx: LoopCtx, text: string | null): void => {
-    const ui = ctx.ui as { setWidget?: (key: string, lines: string[], opts?: unknown) => unknown };
+    const ui = ctx.ui as {
+      setWidget?: (key: string, lines: string[], opts?: unknown) => unknown;
+    };
     try {
-      ui?.setWidget?.(WIDGET_KEY, text ? [text] : [], { placement: "belowEditor" });
+      ui?.setWidget?.(WIDGET_KEY, text ? [text] : [], {
+        placement: "belowEditor",
+      });
     } catch {
       // decoration contract
     }
   };
 
-  const notify = (ctx: LoopCtx, text: string, kind: "info" | "warning" = "info"): void => {
+  const notify = (
+    ctx: LoopCtx,
+    text: string,
+    kind: "info" | "warning" = "info",
+  ): void => {
     try {
       void ctx.ui?.notify?.(text, kind);
     } catch {
@@ -111,7 +122,9 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const verifyOnce = async (cwd: string): Promise<{ ran: boolean; failed: string[] }> => {
+  const verifyOnce = async (
+    cwd: string,
+  ): Promise<{ ran: boolean; failed: string[] }> => {
     const { gates, config } = detectGates(cwd);
     const usable = gates.filter((g) => !config.disable.includes(g.id));
     if (usable.length === 0) return { ran: false, failed: [] };
@@ -131,6 +144,12 @@ export default function (pi: ExtensionAPI) {
   let lastText = "";
   let abortedSeen = false;
   let erroredSeen = false;
+  // PIPELINE confirm gate (2026-12-02). `_shared/pipeline-rules.ts` was dead
+  // code (only its own test imported it), so the directive's "HARD GATE" had
+  // no runtime consumer. This is that consumer: once opened it stays open for
+  // the rest of the run, and leaving the mode closes it again.
+  let pipelineConfirmed = false;
+  let pipelineReminders = 0;
 
   pi.on("input", (event) => {
     if (event.source === "extension") return;
@@ -147,7 +166,11 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("message_end", (event) => {
-    const msg = event.message as { role?: string; content?: unknown; stopReason?: string };
+    const msg = event.message as {
+      role?: string;
+      content?: unknown;
+      stopReason?: string;
+    };
     if (msg?.role !== "assistant") return;
     lastText = assistantTextOf(msg.content);
     abortedSeen = msg.stopReason === "aborted";
@@ -176,13 +199,31 @@ export default function (pi: ExtensionAPI) {
     if (mode !== "grind" && mode !== "pipeline") {
       state = null;
       disarmed = false;
+      pipelineConfirmed = false;
+      pipelineReminders = 0;
       paint(loopCtx, null);
       lastText = "";
       abortedSeen = false;
       queued = false;
       return;
     }
-    if (disarmed) return;
+    // A grind turn closes any earlier pipeline run's gate: the confirmation
+    // belongs to ONE research→implementation run, not to the session.
+    if (mode === "grind") {
+      pipelineConfirmed = false;
+      pipelineReminders = 0;
+    }
+    if (disarmed) {
+      // PIPELINE: the owner's confirmation turn carries the marker, and that
+      // marker IS the re-arm (otherwise the loop could never observe it: user
+      // input always stands the loop down). Ordinary input still wins (I2).
+      const confirmedNow =
+        mode === "pipeline" && !pipelineConfirmed && gateOpen(lastText);
+      if (!confirmedNow) return;
+      pipelineConfirmed = true;
+      disarmed = false;
+      queued = false;
+    }
     if (verifying) return;
 
     const text = lastText;
@@ -210,6 +251,27 @@ export default function (pi: ExtensionAPI) {
         );
       }
       return;
+    }
+
+    // Gate closed: research must not slide into implementation. Fail-closed —
+    // an absent, garbled or inline-only marker keeps the loop parked (the
+    // module's own contract, now actually enforced). The marker may arrive on
+    // an ordinary turn (no preceding user input), so it opens here as well.
+    if (mode === "pipeline" && !pipelineConfirmed) {
+      if (gateOpen(text)) {
+        pipelineConfirmed = true;
+      } else {
+        pipelineReminders += 1;
+        if (pipelineReminders <= 2) {
+          notify(
+            loopCtx,
+            `pipeline: awaiting your confirmation — the plan phase resumes when the model states "${PLAN_CONFIRMED_MARKER}"`,
+            "warning",
+          );
+        }
+        paint(loopCtx, "↻ pipeline: gate closed (awaiting confirmation)");
+        return;
+      }
     }
 
     // Verify on a DONE claim or every third continuation (operator choice).
@@ -262,7 +324,8 @@ export default function (pi: ExtensionAPI) {
 
     state = null;
     paint(loopCtx, null);
-    if (decision.reason === "mode-changed" || decision.reason === "user-input") return;
+    if (decision.reason === "mode-changed" || decision.reason === "user-input")
+      return;
     const kind = decision.reason === "done" ? "info" : "warning";
     notify(loopCtx, `grind: ${decision.note}`, kind as "info" | "warning");
     // The loop is over and nothing is in flight: the one moment where a

@@ -79,6 +79,9 @@ fn mode_chip(label: &str) -> Option<(&'static str, ratatui::style::Color)> {
         "INQUIRE" => "?",
         "STEER" => "↝",
         "GRIND" => "∞",
+        // PERPETUAL (2026-12-02): a work-order run — ⟳ because it is a loop with
+        // a contract file behind it, not an open-ended push.
+        "PERPETUAL" => "⟳",
         _ => "▪",
     };
     if let Some(color) = declared {
@@ -90,6 +93,10 @@ fn mode_chip(label: &str) -> Option<(&'static str, ratatui::style::Color)> {
         "INQUIRE" => Some(("?", theme::GREEN())),
         "STEER" => Some(("↝", theme::ORANGE())),
         "GRIND" => Some(("∞", theme::VIOLET())),
+        // Only the no-facts-file fallback: the run normally carries its declared
+        // #c05a7a from agent-mode.json. Red is the palette's "stop/attention"
+        // role, distinct from GRIND's violet for the two looping modes.
+        "PERPETUAL" => Some(("⟳", theme::RED())),
         _ => None,
     }
 }
@@ -4641,6 +4648,27 @@ mod grind_chip_tests {
         let text: String = title.iter().map(|sp| sp.content.to_string()).collect();
         assert!(text.contains("GRIND"), "{text}");
         assert!(text.contains('∞'), "{text}");
+    }
+
+    #[test]
+    fn perpetual_mode_gets_the_loop_chip() {
+        // ⟳ + a colour distinct from GRIND's violet: two looping modes must be
+        // tellable apart at a glance (2026-12-02).
+        // No facts file in tests => the fallback arm answers (the declared
+        // colour path is covered by mode_popup's own tests).
+        let expected = ("⟳", theme::RED());
+        assert_eq!(mode_chip("PERPETUAL"), Some(expected));
+        assert_eq!(mode_chip("perpetual"), Some(expected));
+        assert_ne!(
+            mode_chip("PERPETUAL").map(|c| c.0),
+            mode_chip("GRIND").map(|c| c.0)
+        );
+        let mut s = AppState::default();
+        s.agent_mode_label = Some("PERPETUAL".into());
+        s.agent_mode_glyph = Some("⟳".into());
+        let title = composer_title(&s).expect("chip present");
+        let text: String = title.iter().map(|sp| sp.content.to_string()).collect();
+        assert!(text.contains("PERPETUAL"), "{text}");
     }
 }
 

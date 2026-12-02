@@ -87,6 +87,13 @@ pub fn fallback_modes() -> Vec<ModeEntry> {
             "#e05adf",
             "spec-driven: research → confirm → plan → grind · compacts after",
         ),
+        (
+            "perpetual",
+            "PERPETUAL",
+            "⟳",
+            "#c05a7a",
+            "work-order run · never stops by itself · /eternal off to stop",
+        ),
     ]
     .into_iter()
     .map(|(name, label, glyph, color, hint)| ModeEntry {
@@ -210,7 +217,7 @@ mod tests {
     #[test]
     fn missing_facts_file_falls_back() {
         let (modes, current) = load_modes(std::path::Path::new("/nonexistent/agent-mode.json"));
-        assert_eq!(modes.len(), 8);
+        assert_eq!(modes.len(), 9);
         assert_eq!(modes[0].name, "build");
         assert_eq!(current, None);
     }
@@ -222,7 +229,7 @@ mod tests {
         let path = dir.join("broken.json");
         std::fs::write(&path, "{ not json").unwrap();
         let (modes, _) = load_modes(&path);
-        assert_eq!(modes.len(), 8);
+        assert_eq!(modes.len(), 9);
     }
 
     #[test]
@@ -255,7 +262,7 @@ mod tests {
     fn arrows_wrap_both_ways() {
         let mut popup = ModePopup::open(modes(), None); // build, index 0
         popup.move_up();
-        assert_eq!(popup.picked().unwrap().name, "pipeline"); // wrapped to last
+        assert_eq!(popup.picked().unwrap().name, "perpetual"); // wrapped to last
         popup.move_down();
         assert_eq!(popup.picked().unwrap().name, "build"); // wrapped to first
         popup.move_down();

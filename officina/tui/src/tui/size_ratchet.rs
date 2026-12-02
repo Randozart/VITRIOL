@@ -24,7 +24,8 @@ mod tests {
         // selection/command); render lives in layout.rs. Under the 1000-line
         // unbudgeted cap today; budget it if it grows.
         // 378 (2026-11-21): per-mode chip colours (mtime-cached facts read).
-        ("src/tui/mode_popup.rs", 390),
+        // +7 (2026-12-02): the PERPETUAL fallback entry (9 modes). Data row.
+        ("src/tui/mode_popup.rs", 397),
         // 113 (2026-11-21): band content hold (new module).
         ("src/tui/band_hold.rs", 113),
         // +2 (2026-11-19): aethership rename in theme help + repaint test.
@@ -42,7 +43,9 @@ mod tests {
         // +21 (2026-11-20): per-column ignition_spans (rule gradient).
         // +59 (2026-11-20): BaseFill paint-first + 13 Clear→ClearBase + INV-1 gate.
         // 5802 (2026-11-21): mode_chip consults declared colours first.
-        ("src/tui/layout.rs", 5_805),
+        // +27 (2026-12-02): PERPETUAL glyph + declared-colour fallback arm and
+        // its chip test. Table + one test, not new behaviour in the monolith.
+        ("src/tui/layout.rs", 5_833),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

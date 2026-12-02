@@ -778,11 +778,12 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
     // The divider row is the base; the glyph field gets the remaining rows
     // (it used to spend one on a base row the divider then erased).
     let ign_y = area.y + chat_area.height;
-    let flame_rows = if fire_rows > 0 {
-        fire_rows.saturating_sub(1).max(1)
-    } else {
-        0
-    };
+    // `rows_for` counts the ignition rule, so the body is exactly one fewer —
+    // and at low load that is ZERO body rows: the small fire is the rule alone,
+    // lit columns mixed with underscores (owner spec 2026-12-02). The old
+    // `.max(1)` forced a body row there, which is the row that read as a flat
+    // low band.
+    let flame_rows = fire_rows.saturating_sub(1);
     let fire_map = if flame_rows > 0 && flame_rows as u16 <= ign_y {
         crate::fire::render(
             frame,
@@ -4652,13 +4653,12 @@ mod grind_chip_tests {
 
     #[test]
     fn perpetual_mode_gets_the_loop_chip() {
-        // ⟳ + a colour distinct from GRIND's violet: two looping modes must be
-        // tellable apart at a glance (2026-12-02).
-        // No facts file in tests => the fallback arm answers (the declared
-        // colour path is covered by mode_popup's own tests).
-        let expected = ("⟳", theme::RED());
-        assert_eq!(mode_chip("PERPETUAL"), Some(expected));
-        assert_eq!(mode_chip("perpetual"), Some(expected));
+        // The COLOUR comes from the declared hex in agent-mode.json when that
+        // file exists (it does on a developer box, not in CI), so assert the
+        // glyph — the part this table owns — plus the fact that the two looping
+        // modes are visually distinguishable (2026-12-02).
+        assert_eq!(mode_chip("PERPETUAL").map(|c| c.0), Some("⟳"));
+        assert_eq!(mode_chip("perpetual").map(|c| c.0), Some("⟳"));
         assert_ne!(
             mode_chip("PERPETUAL").map(|c| c.0),
             mode_chip("GRIND").map(|c| c.0)
@@ -5271,8 +5271,11 @@ mod settings_chat_render_tests {
             out
         }
 
-        // Levels that produce 2, 3, 4, 5 and 6 flame rows (rows_for(level)).
-        for level in [0.05, 0.3, 0.55, 0.8, 1.0] {
+        // Levels with at least TWO body rows (rows_for counts the rule,
+        // 2026-12-02): total 3..=6. One body row is a sparks-only regime and
+        // the rule-only band is asserted separately below — neither has two
+        // rows to compare.
+        for level in [0.6, 0.75, 0.9, 1.0] {
             let flat = widths(0.0, level);
             let tapered = widths(0.55, level);
             let last = tapered.len() - 1;
@@ -5306,6 +5309,41 @@ mod settings_chat_render_tests {
                 assert!(
                     pair[1] <= pair[0],
                     "level {level}: widths increase going up from the base: {seen:?} (base-first)"
+                );
+            }
+        }
+
+        // Small fire: NO body row at all — the rows above the rule must be
+        // byte-identical to a fire-off render (owner spec 2026-12-02: "on low
+        // fire, just the rule row is affected"). Differential, because the
+        // transcript behind the fire carries text of its own.
+        let fire_off = |level: f64| {
+            let mut st = AppState::default();
+            st.entries.push(ChatEntry::Notice("hello".into()));
+            st.fire_on = level > 0.0;
+            st.fire_level = level;
+            st.fire_target = level;
+            let text = screen(&mut st, 120, 24);
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            (text, lines)
+        };
+        let (_, off_lines) = fire_off(0.0);
+        let rule_of = |lines: &[String]| {
+            lines
+                .iter()
+                .position(|l| l.chars().filter(|c| *c == '_').count() > 3)
+                .expect("divider row")
+        };
+        let off_rule = rule_of(&off_lines);
+        for level in [0.05, 0.20, 0.35] {
+            let (_, on_lines) = fire_off(level);
+            let on_rule = rule_of(&on_lines);
+            assert_eq!(on_rule, off_rule, "level {level}: the strip must not grow");
+            for dy in 1..=3 {
+                assert_eq!(
+                    on_lines[on_rule - dy],
+                    off_lines[off_rule - dy],
+                    "level {level}: a body row appeared {dy} row(s) above the rule"
                 );
             }
         }
@@ -5489,7 +5527,8 @@ mod settings_chat_render_tests {
                 "ctx row must sit on the last band row (ind={ind}):\n{text}"
             );
         }
-    }
+
+        }
 
     /// I27 (third revision, 2026-11-16): THE FIRE SPAWNS ON THE RULE. The rule
     /// cell carries the flame's own base density — it is the hottest row of the

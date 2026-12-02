@@ -45,7 +45,9 @@ mod tests {
         // 5802 (2026-11-21): mode_chip consults declared colours first.
         // +27 (2026-12-02): PERPETUAL glyph + declared-colour fallback arm and
         // its chip test. Table + one test, not new behaviour in the monolith.
-        ("src/tui/layout.rs", 5_833),
+        // +39 (2026-12-02): flame_rows is total-1 (no forced body row) and the
+        // taper test covers the three regimes differentially.
+        ("src/tui/layout.rs", 5_872),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.
@@ -61,7 +63,14 @@ mod tests {
         // white bend) + their pinning tests.
         // +63 (2026-11-20): rule_column_color (per-column fire-mass gradient),
         // edge_t hoist fix, gradient pinning tests.
-        ("src/fire.rs", 1_188),
+        // +46 (2026-12-02): one height contract — rows_for counts the ignition
+        // row, body_rows_for(), the floor guard, and the mask/noise envelope.
+        // The geometry TESTS moved to src/fire_geometry_tests.rs instead of
+        // growing this file.
+        ("src/fire.rs", 1_248),
+        // New test module (2026-12-02): strip geometry, rule-only small fire,
+        // field/mask agreement. Under the 1000-line unbudgeted cap.
+        ("src/fire_geometry_tests.rs", 141),
     ];
 
     /// Files smaller than this are not budgeted: below it, a new file cannot be

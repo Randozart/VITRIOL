@@ -209,11 +209,39 @@ pub fn rows_for(level: f64) -> usize {
     if level < MIN_LEVEL {
         return 0;
     }
-    (2.0 + level * 4.0).round().clamp(2.0, 6.0) as usize
+    // TOTAL rows the strip occupies, IGNITION RULE INCLUDED (2026-12-02).
+    // Before this, two things owned the height: this function (2..=6 body-ish
+    // rows) and the layout's `fire_rows - 1`, and `render` normalised against
+    // whatever height it was handed — so at one body row the "burning columns
+    // reach the rule" clamp equalled the row's own fraction and painted a flat
+    // band (owner: "a full low fire" on the row above the rule).
+    //
+    // The thresholds are NOT evenly spaced, because a row is only worth having
+    // once the flame can actually reach it: a body row draws only where
+    // `frac_from_base <= light * 1.3` (render's noise maximum), and the first
+    // body row sits at fraction 0.5, which needs level >= 0.334. An even split
+    // (total = 1 + 5*level) would therefore reserve an EMPTY row from 0.20 to
+    // 0.33 — measured in the capture, 2026-12-02. So the strip stays rule-only
+    // until a row can light, and then gains one every 1/7 of level.
+    (1.0 + (level - RULE_ONLY_BELOW) * 7.0)
+        .floor()
+        .clamp(1.0, 6.0) as usize
 }
 
-/// Half a row in level space (4 rows per unit of level).
-const ROW_STEP_LEVEL: f64 = 0.125;
+/// Below this level the strip is the ignition rule ALONE (no body row). Chosen
+/// so the first body row only appears once the flame can reach it: its height
+/// fraction is 0.5 and reach = level * 1.15 * 1.3, so 0.334 is the first level
+/// at which anything can be drawn there.
+pub const RULE_ONLY_BELOW: f64 = 0.25;
+
+/// Body rows above the ignition rule. The layout renders exactly this many,
+/// and `render` trusts the height it is given — one strip height, one owner.
+pub fn body_rows_for(level: f64) -> usize {
+    rows_for(level).saturating_sub(1)
+}
+
+/// Half a row in level space (one row per 1/7 of level above RULE_ONLY_BELOW).
+const ROW_STEP_LEVEL: f64 = 0.14;
 /// Extra slack before the strip changes height. Without it, a breathing
 /// `level` crosses a rounding boundary repeatedly and adds/removes the tint on
 /// a whole row of transcript text each time (operator: "text now occasionally
@@ -229,8 +257,10 @@ pub fn rows_for_stable(level: f64, previous: usize) -> usize {
     if raw == 0 || previous == 0 {
         return raw;
     }
-    let prev = previous.clamp(2, 6);
-    let centre = (prev as f64 - 2.0) / 4.0;
+    // Centres follow `rows_for`: 1..=6 total rows, one row per 1/7 of level
+    // above RULE_ONLY_BELOW.
+    let prev = previous.clamp(1, 6);
+    let centre = RULE_ONLY_BELOW + (prev as f64 - 1.0) / 7.0;
     let keep = (level - centre).abs() <= ROW_STEP_LEVEL + ROW_DEADBAND;
     if keep {
         prev
@@ -500,7 +530,10 @@ pub fn render(
     style: FireStyle,
     taper: f64,
 ) -> Vec<Vec<Option<ratatui::style::Color>>> {
-    let rows = rows_for(level).min(area.height as usize);
+    // The CALLER owns the height (2026-12-02): one strip height, computed once
+    // in the layout from `rows_for` and minus the rule. Recomputing it here was
+    // how the field and the geometry drifted apart.
+    let rows = area.height as usize;
     let mut fire_map: Vec<Vec<Option<ratatui::style::Color>>> = Vec::new();
     if rows == 0 || area.width < 8 {
         return fire_map;
@@ -525,7 +558,12 @@ pub fn render(
             let col_light = column_light(edge, level);
             // Clamped to the base row: a burning column always reaches the
             // rule, so the body cannot float above its own line (2026-11-16).
-            let floor = if col_light > 0.0 {
+            // Reach-the-rule clamp: only meaningful when there IS a row below
+            // this one. At `rows == 1` base_frac == the row's own fraction, so
+            // the clamp would light every column — the flat-band defect
+            // (2026-12-02). A single body row is therefore purely shape-driven,
+            // exactly like `tint_rows`.
+            let floor = if col_light > 0.0 && rows > 1 {
                 base_frac(rows)
             } else {
                 0.0
@@ -652,7 +690,23 @@ pub fn tint_rows(
             if rn > 0.0 && !inside_tongue(edge, rn, taper) {
                 continue;
             }
-            if frac_from_base > light {
+            // The FIELD multiplies the column's reach by per-frame noise in
+            // [0.7, 1.3] (render), so the mask must bound the ENVELOPE or a
+            // boundary column would draw a glyph the mask denies (measured
+            // 2026-12-02 at rows==1, level 0.55). 1.3x is a constant, so the
+            // mask still never flickers — it is the reach where a flame CAN
+            // appear, not where this frame's hash put it.
+            const FIELD_NOISE_MAX: f64 = 1.3;
+            // Mirror the field's reach-the-rule floor as well: a burning column
+            // always touches the rule, so text standing on the fire's base is
+            // inside it. (Without this the bottom row disagreed at rows>=2 —
+            // same defect class as the flat band, one row up.)
+            let floor = if light > 0.0 && rows > 1 {
+                base_frac(rows)
+            } else {
+                0.0
+            };
+            if frac_from_base > (light * FIELD_NOISE_MAX).min(1.0).max(floor) {
                 continue;
             }
             let frac = (frac_from_base / light.max(1e-3)).clamp(0.0, 1.0);
@@ -714,8 +768,8 @@ mod stability_tests {
     /// tint on a whole row of transcript text) every frame.
     #[test]
     fn rows_for_stable_holds_through_level_jitter() {
-        for prev in 2..=6 {
-            let centre = (prev as f64 - 2.0) / 4.0;
+        for prev in 1..=6 {
+            let centre = RULE_ONLY_BELOW + (prev as f64 - 1.0) / 7.0;
             for jitter in [-0.04, -0.01, 0.0, 0.01, 0.04] {
                 let level = (centre + jitter).clamp(MIN_LEVEL, 1.0);
                 assert_eq!(
@@ -737,7 +791,8 @@ mod stability_tests {
     fn rows_for_stable_ignites_and_dies_without_lag() {
         // Embers appear the moment there is any fire, and the strip vanishes
         // the moment the level drops below MIN_LEVEL — no dead band there.
-        assert_eq!(rows_for_stable(0.10, 0), 2);
+        // Idle is the RULE ONLY (2026-12-02): total rows 1 => no body row.
+        assert_eq!(rows_for_stable(0.10, 0), 1);
         assert_eq!(rows_for_stable(0.0, 4), 0);
     }
 
@@ -1168,7 +1223,6 @@ mod rule_fade_tests {
 
     #[test]
     fn rule_row_is_a_gradient_not_a_flat_band() {
-        use ratatui::style::Color;
         let phase = 0u128;
         let level = 0.8f64;
         let w = 101usize;
@@ -1186,3 +1240,9 @@ mod rule_fade_tests {
         );
     }
 }
+
+/// Geometry tests live in their own file (2026-12-02): fire.rs is budgeted and
+/// these pin the strip's height contract rather than a rendering detail.
+#[cfg(test)]
+#[path = "fire_geometry_tests.rs"]
+mod geometry_tests;

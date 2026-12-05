@@ -109,3 +109,31 @@ like-for-like measurement rather than prerequisites for it.
 
 Harness: `check-one-engine.sh` gained `argv_parity` (captures the live argv from `/proc` and parses it)
 and `kv_tier` (asserts the tier line). Both green.
+
+### Session end state — 2026-12-05
+
+- **S0 DONE**, **S1 DONE** (both committed: `1e3fdca`, `af7438c`). Baseline for the remaining stages:
+  our engine on their model = **13.2-13.8 t/s** no-draft (floor 12 enforced by `kintsugi_loads`),
+  **31.9 t/s** with the model's own MTP head, HEAD2 free of charge (−602 MiB VRAM, +0.4 t/s).
+- Harness `engine/tests/check-one-engine.sh` green on GPU0 for I1, I3, I4 (head2 + tier), I5, I6, I8.
+  `/kv-policy` and `/ctx/resize` are reported, not failed, while the reference engine serves the lane.
+- Gates: full engine build clean, `ctest` subset 4/4, live `vitriol-server.service` untouched.
+
+### Why grinding stops here (not a checkpoint — a safety rule)
+
+S2 is the next stage and it is **not** blocked by missing information: it is blocked by the plan's own
+rule that a hot-path port lands whole or not at all. Adopting their `delta-net-base.cpp` (606 lines
+here vs 688 there, **1,294 diff lines**) plus `qwen35.cpp` wholesale means resolving their
+`llama-graph.h` members, their `ggml.h` op signature and their model-class fields in one pass, and
+verifying output parity in the same session — the previous attempt produced `///////` garbage because
+it was spot-patched instead of adopted.
+
+Entry criteria for S2 (all must be in place before the first edit):
+1. an op-level raw-gate test that compares raw vs activated-gate GDN output on a fixed input, runnable
+   without a full model;
+2. the two files copied in as whole units (not patches), behind a compile-time switch that falls back
+   to the activated path;
+3. a golden-corpus baseline captured from the current binary (I7) *before* the change.
+
+S3 (replay server half) needs a forced-rejection rig; S5 (the flip) needs a maintenance window on
+GPU1. Both are multi-hour units of the same kind.

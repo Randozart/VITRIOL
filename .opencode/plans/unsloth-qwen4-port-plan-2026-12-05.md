@@ -259,3 +259,32 @@ Numbered properties the port must preserve, each pinned by a named test in
 - Our fork tensor override: `common/arg.cpp:2784`
 - Our fork static CPU MoE: `common/arg.cpp:2790-2803`
 - Prior research: `.opencode/plans/unsloth-qwen4-research-2026-12-05.md`
+
+---
+
+## 7. Verification (executed 2026-12-05)
+
+| Gate | Command | Result |
+|---|---|---|
+| Engine builds | `cmake --build build -j 8` (all targets, CUDA on) | clean |
+| Loader contract | `build/bin/test-shard-loader` | 6/6 cases pass |
+| Arg parsing | `build/bin/test-arg-parser` | pass (incl. `parse_shards`) |
+| Regression subset | `ctest -R "arg-parser\|shard-loader\|test-gguf$\|test-chat\|test-grammar-integration\|test-sampling\|test-model-load-cancel"` | 10/10 pass |
+| Converter writer | `python -m pytest gguf-py/tests` in a scratch venv | 9/9 pass (incl. `test_gguf_writer`) |
+| Converter CLI | `python -m py_compile convert_hf_to_gguf.py conversion/base.py gguf-py/gguf/gguf_writer.py` | clean (`torch` absent on this host, so no CLI run) |
+| Flag present | `vitriol-server --help \| grep -- --shard` | `--ple, --shard FNAME,...` |
+| Launcher wiring | sandboxed `HOME=.../sandbox vitriol config init / set model.shard / serve --dry-run` | key rendered, persisted, `shard=...` in `VITRIOL-FINGERPRINT` |
+| Real-model plumbing | `vitriol-server -m gemma-3-1b-... --shard <synthetic PLE gguf>` | shard merged (341 registered vs 340 created) then correctly rejected: gemma-3 has no PLE table, which is the documented constraint |
+| PLE table is real | `src/models/qwen4exp.cpp:1185` | `ggml_get_rows(ctx0, model.per_layer_tok_embd, rows)` — the table drives the engram lookup, so swapping precision is functional, not cosmetic |
+
+## 8. Known landmines (read before using Qwen4)
+
+- Upstream bug #33673 (open): CUDA illegal memory access with `--spec-type
+  draft-mtp` at depth >= 2 on Qwen4-35B-A3B (`qwen4exp`), MTP replay path.
+  Keep `--spec-draft-n-max 1` (or 2 with the 2026-11-11 caveat) until fixed.
+- Extra shards are not free-form: the model must create every tensor the loader
+  registers (see `engine/docs/models.md`). A shard carrying an unknown tensor
+  fails with `done_getting_tensors: wrong number of tensors`.
+- No Qwen4/engram GGUF exists on this host, so the PLE-override path is verified
+  at loader level (fixture GGUFs) plus a real-model plumbing check, not against
+  a genuine Qwen4 table.

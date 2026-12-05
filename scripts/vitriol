@@ -419,6 +419,8 @@ CFG_SPEC_DRAFT_TYPE_V="$DEFAULT_SPEC_DRAFT_TYPE_V"
 CFG_EXPERT_COUNT="$DEFAULT_EXPERT_COUNT"
 CFG_MODEL_ALIAS="$DEFAULT_MODEL_ALIAS"
 CFG_MMPROJ="$DEFAULT_MMPROJ"
+CFG_SHARD=""
+SHARD_ARGS=()
 CFG_CKPT_EVERY="$DEFAULT_CKPT_EVERY"
 CFG_CKPT_RING="$DEFAULT_CKPT_RING"
 CFG_OUTPUT_CACHE="$DEFAULT_OUTPUT_CACHE"
@@ -464,6 +466,7 @@ parse_config() {
                 gpu.rpc_servers)       CFG_RPC_SERVERS="$val" ;;
                 model.path)            CFG_MODEL="$val" ;;
                 model.mmproj)          CFG_MMPROJ="$val" ;;
+                model.shard)           CFG_SHARD="$val" ;;
                 model.context)         CFG_CTX="$val" ;;
                 model.threads)         CFG_THREADS="$val" ;;
                 model.ngl)             CFG_NGL="$val" ;;
@@ -570,6 +573,10 @@ expert_count = $CFG_EXPERT_COUNT
 alias = $CFG_MODEL_ALIAS
 # Vision projector GGUF (empty = text-only) — LOAD-BEARING
 mmproj = $CFG_MMPROJ
+# Extra GGUF shard(s) loaded with the model, comma separated (--shard).
+# For Qwen4-class models this is the separate-precision PLE engram table;
+# a PLE-only shard replaces the table and may be the only file present.
+shard = $CFG_SHARD
 # CPU-MoE: keep first N layers' expert weights in host RAM (0 = off)
 n_cpu_moe = $CFG_N_CPU_MOE
 # mmap weights from disk (on) vs hot-loaded no-mmap (off)
@@ -808,6 +815,7 @@ config_reset() {
     CFG_REASONING_BUDGET="$DEFAULT_REASONING_BUDGET"
     CFG_MODEL="$DEFAULT_MODEL"
     CFG_MMPROJ="$DEFAULT_MMPROJ"
+    CFG_SHARD=""
     CFG_CTX="$DEFAULT_CTX"
     CFG_THREADS="$DEFAULT_THREADS"
     CFG_NGL="$DEFAULT_NGL"
@@ -847,6 +855,7 @@ config_set() {
         gpu.rpc_servers)       CFG_RPC_SERVERS="$val" ;;
         model.path)            CFG_MODEL="$val" ;;
                 model.mmproj)          CFG_MMPROJ="$val" ;;
+                model.shard)           CFG_SHARD="$val" ;;
         model.alias)           CFG_MODEL_ALIAS="$val" ;;
         model.context)         CFG_CTX="$val" ;;
         model.threads)         CFG_THREADS="$val" ;;
@@ -2468,6 +2477,9 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
         [[ "${CFG_PREDICTIVE_PREFETCH:-off}" == "on" ]] && FINGERPRINT="$FINGERPRINT pf=1"
         [[ -n "${CFG_LRU_MB_GPU:-}" ]] && FINGERPRINT="$FINGERPRINT lrug=${CFG_LRU_MB_GPU}"
         [[ "${CFG_MMAP:-off}" == "on" ]] && FINGERPRINT="$FINGERPRINT mmap=on"
+        # A shard changes the tensor set (engram precision, extra tensors), so it
+        # is provenance-bearing like any other flag.
+        [[ -n "${CFG_SHARD:-}" ]] && FINGERPRINT="$FINGERPRINT shard=$CFG_SHARD"
         # Thinking state is provenance-bearing: rea=on / rb=N change the token stream.
         [[ "${REASONING:-off}" != "off" ]] && FINGERPRINT="$FINGERPRINT rea=${REASONING}"
         [[ "${REASONING_BUDGET:--1}" != "-1" ]] && FINGERPRINT="$FINGERPRINT rb=${REASONING_BUDGET}"
@@ -2612,6 +2624,7 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
             $ENV_PREDICTIVE_PREFETCH \
             "$BINARY" \
             -m "$MODEL" \
+            "${SHARD_ARGS[@]}" \
             -ngl "$NGL" \
             -c "$CTX" \
             -n 128 \
@@ -2812,6 +2825,9 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
         [[ "${CFG_PREDICTIVE_PREFETCH:-off}" == "on" ]] && FINGERPRINT="$FINGERPRINT pf=1"
         [[ -n "${CFG_LRU_MB_GPU:-}" ]] && FINGERPRINT="$FINGERPRINT lrug=${CFG_LRU_MB_GPU}"
         [[ "${CFG_MMAP:-off}" == "on" ]] && FINGERPRINT="$FINGERPRINT mmap=on"
+        # A shard changes the tensor set (engram precision, extra tensors), so it
+        # is provenance-bearing like any other flag.
+        [[ -n "${CFG_SHARD:-}" ]] && FINGERPRINT="$FINGERPRINT shard=$CFG_SHARD"
         fingerprint_journal
         PREDICTIVE_PREFETCH="${CFG_PREDICTIVE_PREFETCH}"
         PIN_FIRST_N_LAYERS="${CLI_PIN_LAYERS:-${CFG_PIN_FIRST_N_LAYERS}}"
@@ -2984,6 +3000,10 @@ PLANPY
         # Weight mapping: off (default) = --no-mmap hot load; on = file-backed mmap
         MMAP_ARGS="--no-mmap"
         [[ "${CFG_MMAP:-off}" == "on" ]] && MMAP_ARGS="--mmap"
+        # Extra GGUF shards (upstream #31185): a separate-precision PLE engram
+        # table, or additional shards that the numbered backbone does not name.
+        SHARD_ARGS=()
+        [[ -n "${CFG_SHARD:-}" ]] && SHARD_ARGS=(--shard "$CFG_SHARD")
         # Speculative decoding args
         SPEC_ARGS=""
         # [lookup] tokens was inert: it was exported as VITRIOL_LOOKUP, which no
@@ -3118,6 +3138,7 @@ PLANPY
                     $ENV_PREDICTIVE_PREFETCH \
                     nohup "$SERVER_BINARY" \
                         -m "$MODEL" \
+                        "${SHARD_ARGS[@]}" \
                         -ngl "$NGL" \
                         -c "$CTX" \
                         --host "$HOST" \
@@ -3195,6 +3216,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     $ENV_PREDICTIVE_PREFETCH \
                     nohup "$SERVER_BINARY" \
                         -m "$MODEL" \
+                        "${SHARD_ARGS[@]}" \
                         -ngl "$NGL" \
                         -c "$CTX" \
                         --host "$HOST" \
@@ -3281,6 +3303,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     $ENV_PREDICTIVE_PREFETCH \
                     "$SERVER_BINARY" \
                         -m "$MODEL" \
+                        "${SHARD_ARGS[@]}" \
                         -ngl "$NGL" \
                         -c "$CTX" \
                         --host "$HOST" \
@@ -3353,6 +3376,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     $ENV_PREDICTIVE_PREFETCH \
                     "$SERVER_BINARY" \
                     -m "$MODEL" \
+                    "${SHARD_ARGS[@]}" \
                     -ngl "$NGL" \
                     -c "$CTX" \
                     --host "$HOST" \
@@ -3605,6 +3629,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
             $ENV_VERBOSE \
             "$BENCH_BINARY" \
             -m "$MODEL" \
+            "${SHARD_ARGS[@]}" \
             -ngl "$NGL" \
             -c "${CTX}" \
             -p 64 \

@@ -93,6 +93,15 @@ save/restore: multimodal engines gate the persistence chain (501) —
 re-enabling vision silently disables warm resume. Re-enable only with
 eyes open.
 
+### E-model.shard — empty
+Extra GGUF shard(s) passed to the engine as `--shard` (upstream #31185),
+comma separated. Empty = none. For Qwen4-class models this is the
+separate-precision PLE engram table: the backbone can stay small while the
+20B table lives at Q8_0 on SSD, and the table file is shared across quants.
+A PLE-only shard replaces the model's table; the backbone split that held it
+may then be absent from disk. Rides the fingerprint as `shard=<value>`
+because it changes the tensor set.
+
 ### E-model.n_cpu_moe — `0`
 CPU-MoE (first N layers' experts in host RAM). Off: with both 3060s
 resident, host RAM round-trips cost more than they save. Revisit only if

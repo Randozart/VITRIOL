@@ -50,3 +50,16 @@ As of 2026-10-23 the engine no longer tracks ggml-org/llama.cpp.
 
 Per-change rationale lives in `.opencode/plans/` and per-file
 `PROVENANCE:` headers.
+
+## Ported upstream patches (manual, post-freeze)
+
+| Date | Upstream | What | Local files |
+|---|---|---|---|
+| 2026-12-05 | PR #31185 `feat: external PLE file loading` | `--shard` / `--ple` extra GGUF shards; PLE-only shard overrides `per_layer_token_embd.weight`; a backbone split holding only that tensor may be absent; `convert_hf_to_gguf.py --ple-only / --no-ple` + `GGUFWriter(tensor_filter=)` | `common/arg.cpp`, `common/common.{h,cpp}`, `common/fit.{h,cpp}`, `common/speculative.cpp`, `src/llama-model-loader.cpp`, `tools/fit-params`, `tools/llama-bench`, `tools/server/server-models.cpp`, `conversion/base.py`, `convert_hf_to_gguf.py`, `gguf-py/gguf/gguf_writer.py`, `docs/models.md` |
+
+Rationale for porting: Qwen4/engram models ship the 20B per-layer embedding
+table (the "engram") as a separate GGUF at a different precision, so the
+backbone and the table can be quantised independently and the table shared
+across quants. Without this the fork cannot load the Unsloth PLE-split layout
+at all. Tests: `tests/test-shard-loader.cpp` (4 cases),
+`tests/test-arg-parser.cpp` (shard parsing), `gguf-py/tests/test_gguf_writer.py`.

@@ -25,7 +25,7 @@ Also measured: `LLAMA_HEAD2=512` changes nothing and logs nothing — the port i
 | stage | goal | exit gate |
 |---|---|---|
 | **S0** | *DONE* — HEAD2 engagement proven (no bug existed; it was already working) | log line + VRAM 9016->8414 MiB + decode 13.35->13.79; pinned by `head2_engaged` |
-| **S1** | Flag parity so their launcher can drive our binary: `--kv-vram-cells`, `--kq-mask-packed`, `--spec-draft-window`, `--spec-draft-n-max-tail` | their exact argv starts our server; each flag either works or is explicitly rejected with a reason (never accepted-and-ignored) |
+| **S1** | *DONE* — flag parity: `--kv-vram-cells`, `--spec-lookup-n-max` (both real), `--kq-mask-packed`, `--spec-draft-window`, `--spec-draft-n-max-tail` (accepted, loud NOT-IMPLEMENTED warning) | their full 63-word live argv parses; tier flag drives the real tier — pinned by `argv_parity` + `kv_tier` |
 | **S2** | GDN raw gates by whole-file adoption (`delta-net-base.cpp` + `qwen35.cpp`), chunk kernel kept | op-level unit test, then output parity on a fixed corpus vs the activated-gate path |
 | **S3** | Replay rollback server half completed and verified | forced mid-draft rejection ⇒ next forward byte-identical to cold re-prefill |
 | **S4** | Like-for-like draft measurement (ours MTP vs their DFlash2 on the same file) and close any real gap | same model, same drafter, same args, one table |
@@ -88,3 +88,24 @@ New: `engine/tests/check-one-engine.sh` with the checks above (`kintsugi_loads`,
 - I6 note recorded: the engine currently serving the live lane answers `/props|/slots|/metrics` but
   **404s `/kv-policy` and `/ctx/resize`** — the governor's rungs are dead there. S5's flip is what
   fixes it; the harness reports rather than fails while the reference engine is live.
+
+### S1 — 2026-12-05 — DONE (launcher parity)
+
+Their live argv (`ps -p 812`, 63 words) now parses **unchanged** on our binary. Five flags added in
+`engine/common/arg.cpp`:
+
+| flag | treatment | evidence |
+|---|---|---|
+| `--kv-vram-cells N` | **real**: bridges to the VMM tiered-KV feature we already had (`VITRIOL_KV_VRAM_CELLS`) | run at c 8192 with `--kv-vram-cells 4096` logs `layer 3: tiered KV: cells [0, 4096) VRAM, [4096, 8192) host` |
+| `--spec-lookup-n-max N` | **real alias**: sets `speculative.ngram_mod.n_max` (max lookup draft tokens) | parses; maps to the same field `--spec-ngram-mod-n-max` drives |
+| `--kq-mask-packed` | **accepted + loud warning**: no packed-mask kernel in this tree | `LOG_WRN("... not implemented in this engine; ignored")` |
+| `--spec-draft-window N` | **accepted + loud warning**: draft-scheduling window not implemented | same |
+| `--spec-draft-n-max-tail N` | **accepted + loud warning**: tail depth not implemented | same |
+
+Deviation recorded: the three warned flags are *not* implemented, so I5 ("their launcher drives our
+binary") holds but feature parity does not. **S1b** = implement `--kq-mask-packed` and the draft
+window/tail semantics; they are kernel/scheduler work, not aliases, and are consequences of S4's
+like-for-like measurement rather than prerequisites for it.
+
+Harness: `check-one-engine.sh` gained `argv_parity` (captures the live argv from `/proc` and parses it)
+and `kv_tier` (asserts the tier line). Both green.

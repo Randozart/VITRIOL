@@ -115,6 +115,45 @@ check_endpoints() {
     done
 }
 
+# I5: the reference launcher's own argv must parse on our binary
+check_argv_parity() {
+    echo "argv_parity (I5)"
+    local pid=${KINTSUGI_LIVE_PID:-$(pgrep -f "kintsugi.*bin/llama-server" | head -1)}
+    if [[ -z "$pid" || ! -r /proc/$pid/cmdline ]]; then
+        echo "  skip  no live reference engine to capture argv from (set KINTSUGI_LIVE_PID)"; return
+    fi
+    local out
+    out=$(python3 - "$pid" "$BIN/vitriol-server" <<'PYARGV'
+import subprocess, sys
+pid, binary = sys.argv[1], sys.argv[2]
+argv = [a.decode() for a in open(f"/proc/{pid}/cmdline","rb").read().split(b"\\0") if a]
+res = subprocess.run([binary] + argv[1:] + ["--help"], capture_output=True, text=True, timeout=120)
+txt = res.stdout + res.stderr
+bad = [l for l in txt.splitlines() if 'invalid argument' in l.lower() or 'unknown argument' in l.lower()]
+warn = [l for l in txt.splitlines() if 'not implemented' in l.lower()]
+print(("FAIL " + bad[0].strip()[:90]) if bad else ("ok %d" % len(warn)))
+PYARGV
+)
+    if [[ "$out" == ok* ]]; then
+        ok "their full argv parses (${out#ok } flag(s) reported not-implemented)"
+    else
+        bad "argv parity: ${out}"
+    fi
+}
+
+# I4 for the tier: the flag must drive the real tiered KV, not just parse
+check_kv_tier() {
+    echo "kv_tier (I4)"
+    [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
+    local out; out=$(run_engine tier "X=1" --kv-vram-cells 4096) || { bad "engine did not start"; return; }
+    local log; log=$(echo "$out" | awk '{print $4}')
+    if grep -q "tiered KV: cells \[0, 4096) VRAM" "$log"; then
+        ok "--kv-vram-cells 4096 engages the tiered KV (cells [0,4096) VRAM, rest host)"
+    else
+        bad "no tiered-KV line with --kv-vram-cells 4096"
+    fi
+}
+
 check_rollback_profile() {
     echo "rollback_profile (I8)"
     local dir="$HOME/.vitriol/profiles"
@@ -130,12 +169,14 @@ check_rollback_profile() {
     fi
 }
 
-checks=("$@"); [[ ${#checks[@]} -eq 0 ]] && checks=(kintsugi_loads head2_engaged token_parity endpoints rollback_profile)
+checks=("$@"); [[ ${#checks[@]} -eq 0 ]] && checks=(kintsugi_loads head2_engaged token_parity argv_parity kv_tier endpoints rollback_profile)
 for c in "${checks[@]}"; do
     case "$c" in
         kintsugi_loads)   check_kintsugi_loads ;;
         head2_engaged)    check_head2_engaged ;;
         token_parity)     check_token_parity ;;
+        argv_parity)      check_argv_parity ;;
+        kv_tier)          check_kv_tier ;;
         endpoints)        check_endpoints ;;
         rollback_profile) check_rollback_profile ;;
         *) echo "unknown check: $c" >&2; exit 2 ;;

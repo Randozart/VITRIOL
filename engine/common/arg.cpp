@@ -1640,6 +1640,31 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.ngram_cache.lookup_cache_dynamic = value;
         }
     ).set_examples({LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER}));
+    // PROVENANCE: kintsugi-engine 8f12baacf (MIT) launcher argv. This engine implements the same
+    // feature (tiered K/V: cells [0,N) in VRAM, the rest in pinned host RAM inside one CUDA VMM
+    // range, see llama-kv-cache.cpp) but reads it from VITRIOL_KV_VRAM_CELLS, evaluated once at KV
+    // cache construction. The flag bridges to that reader so their launcher works verbatim.
+    add_opt(common_arg(
+        {"--kv-vram-cells"}, "N",
+        "keep the first N K/V cells per layer in VRAM, the rest in pinned host RAM (same as VITRIOL_KV_VRAM_CELLS)",
+        [](common_params & params, int value) {
+            GGML_UNUSED(params);
+            if (value < 0) {
+                throw std::invalid_argument("invalid value");
+            }
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%d", value);
+            setenv("VITRIOL_KV_VRAM_CELLS", buf, 1);
+        }
+    ).set_env("VITRIOL_KV_VRAM_CELLS_ARG"));
+    add_opt(common_arg(
+        {"--kq-mask-packed"},
+        "kintsugi-reference launcher flag: packed attention mask (NOT IMPLEMENTED in this engine; accepted and ignored)",
+        [](common_params & params) {
+            GGML_UNUSED(params);
+            LOG_WRN("%s: --kq-mask-packed is a kintsugi-reference flag not implemented in this engine; ignored\n", __func__);
+        }
+    ));
     add_opt(common_arg(
         {"-c", "--ctx-size"}, "N",
         string_format("size of the prompt context (default: %d, 0 = loaded from model)", params.n_ctx),
@@ -4177,6 +4202,25 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.draft.n_max = value;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_MAX"));
+    // PROVENANCE: kintsugi-engine 8f12baacf (MIT) launcher argv. Their flag for draft scheduling
+    // past the n_max window. Accepted so their launcher can drive this binary unchanged, but this
+    // engine does not implement it: warned once, never silently ignored.
+    add_opt(common_arg(
+        {"--spec-draft-window"}, "N",
+        "kintsugi-reference launcher flag: draft window (NOT IMPLEMENTED in this engine; accepted and ignored)",
+        [](common_params & params, int value) {
+            GGML_UNUSED(params); GGML_UNUSED(value);
+            LOG_WRN("%s: --spec-draft-window is a kintsugi-reference flag not implemented in this engine; ignored\n", __func__);
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    add_opt(common_arg(
+        {"--spec-draft-n-max-tail"}, "N",
+        "kintsugi-reference launcher flag: draft depth for the tail of the window (NOT IMPLEMENTED in this engine; accepted and ignored)",
+        [](common_params & params, int value) {
+            GGML_UNUSED(params); GGML_UNUSED(value);
+            LOG_WRN("%s: --spec-draft-n-max-tail is a kintsugi-reference flag not implemented in this engine; ignored\n", __func__);
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--spec-draft-n-min"}, "N",
         string_format("minimum number of draft tokens to use for speculative decoding (default: %d)", params.speculative.draft.n_min),
@@ -4324,6 +4368,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.ngram_mod.n_match = value;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+    // PROVENANCE: kintsugi-engine 8f12baacf (MIT) launcher argv. Their --spec-lookup-n-max is the
+    // maximum number of draft tokens taken from the prompt lookup; that is ngram_mod.n_max here.
+    add_opt(common_arg(
+        {"--spec-lookup-n-max"}, "N",
+        string_format("kintsugi-reference alias: maximum lookup draft tokens, same as --spec-ngram-mod-n-max (default: %d)", params.speculative.ngram_mod.n_max),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.speculative.ngram_mod.n_max = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--spec-ngram-simple-size-n"}, "N",

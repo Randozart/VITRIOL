@@ -5,6 +5,15 @@
 **Question:** is porting upstream's `llama_moe_cache` into the VITRIOL engine worth ~2 weeks, and can any of it be Rust?
 **Verdict:** port is *cheaper than feared* technically; **no current-model payoff on this host**; one unexpected free win found in existing code. Do not start the port until two blockers (below) are resolved.
 
+> **CORRECTION (2026-12-05, later research).** The `-ngl` finding in §4 and the
+> "2.5× from `-ncmoe`" attribution below are **not supported** and are retracted.
+> The evidence was `VITRIOL_SUP` lines, which are `supports_op` **probes**, not
+> placement records; the `load_tensors: offloaded N/M layers` lines are absent
+> from every capture file; and the five VRAM readings are equally consistent
+> with a stale process as with five placements. See
+> `moe-expert-placement-research-2026-12-05.md` §3 for the retraction and the
+> clean re-measurement recipe. Everything in §2-§3 and §5-§6 stands.
+
 ---
 
 ## 1. Upstream state (verified live, not from memory)
@@ -87,8 +96,14 @@ Method: `engine/build/bin/vitriol-server` on physical GPU0 (`CUDA_VISIBLE_DEVICE
 
 Three things this establishes, and one it does not:
 
-1. **`-ngl` is inert for `inkling2_loop` in this build.** `-ngl 0` and `-ngl 99` both place all 24 blocks on dev0 and sit at 9.17 GiB. Half the model (16.41 − 9.17 ≈ 7.2 GiB, dominated by the 4.90 GiB of experts) is host-resident by default regardless of `-ngl`.
+1. ~~**`-ngl` is inert for `inkling2_loop` in this build.**~~ **RETRACTED** — the
+   lines I read as placement were `supports_op` probes, and the captures lack
+   the loader's own assignment/offload lines entirely. See
+   `moe-expert-placement-research-2026-12-05.md` §1.1 and §3.
 2. **The sparse expert-copy fast path only engages for explicitly host-placed expert buffers.** A vs B is a 2.5× decode difference (0.15 → 0.37 t/s) at *identical* VRAM; the only change is `-ncmoe 24`, which puts the experts in a plain host buffer with `USAGE_WEIGHTS` — the precondition of the fast path at `ggml-backend.cpp:1686-1690`. Without it the copy falls back to whole-tensor copies.
+   *Status:* the **source-level precondition is verified** (see
+   `moe-expert-placement-research-2026-12-05.md` §1.2); the 2.5× **number** is
+   not, for the same measurement reasons as finding 1.
 3. **Placement is not controllable enough to measure the capacity question.** No configuration freed VRAM: A/B/C/D/E all land at 9.2-9.4 GiB. So §3's "freed VRAM" column is a design claim about the *upstream* cache, not a measured property of this fork.
 4. Absolute throughput here (0.15-1.49 t/s) is single-card, CPU-layer-bound and not comparable to the 16.2 t/s two-card profile — only the A→B→C *ratios* are meaningful. Load logs also lack `load_tensors: … buffer size` lines, so per-buffer attribution was impossible.
 

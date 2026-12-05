@@ -2932,16 +2932,23 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
                 echo "PLAN  (calibrator not built: cd libvitriol && cargo build --release)"
             fi
             # Model-specific KiB/token from the calibrator's own line, else default.
+            # moe-advisory (I6): expert count comes from the calibrator's own
+            # "recommend: <arch> (<layers> layers, <experts> experts)" line, so
+            # the advisory needs no GGUF parsing here.
+            MOE_EXPERTS=$(printf '%s\n' "$PLAN_OUT" 2>/dev/null | sed -nE 's/^recommend: .*\(([0-9]+) layers, ([0-9]+) experts\).*/\2/p' | head -1)
+            MOE_EXPERTS="${MOE_EXPERTS:-0}"
             KVPT=$(printf '%s\n' "$PLAN_OUT" 2>/dev/null | sed -nE 's/^ *KV\/token +([0-9.]+) KiB.*/\1/p' | head -1)
             KVPT="${KVPT:-$(python3 -c 'print(8*128*2*17/1024)')}"
             # --plan-pp-kb KiB/kv-position: the O(ctx) pp floor is model-specific
             # (Inkling's 4 full-attention layers + 8x256 MiB KV views measured
             # 35 KB/pos; a flash-attentioned model's is ~0). Default 0 = honest.
-            python3 - "$MODEL" "$CTX" "${UBATCH:-32}" "${TENSOR_SPLIT:-}" "${KV_QUANT:-f16}" "$KVPT" "${CLI_PLAN_PP_KB:-0}" <<'PLANPY' || exit 2
+            python3 - "$MODEL" "$CTX" "${UBATCH:-32}" "${TENSOR_SPLIT:-}" "${KV_QUANT:-f16}" "$KVPT" "${CLI_PLAN_PP_KB:-0}" "$MOE_EXPERTS" "${CFG_N_CPU_MOE:-0}" <<'PLANPY' || exit 2
 import os, sys, subprocess
 model, ctx, ub, ts, kvq = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
 kvpt_kib = float(sys.argv[6])
 pp_kib_per_pos = float(sys.argv[7])
+moe_experts    = int(sys.argv[8])
+n_cpu_moe      = int(sys.argv[9])
 try:
     free = [int(l.split()[0]) for l in subprocess.run(
         ["nvidia-smi","--query-gpu=memory.free","--format=csv,noheader,nounits"],
@@ -2972,6 +2979,14 @@ if worst > 0:
     if kvq in ("f16","f32"): print("PLAN!  try --kv-quant q4_0 (KV term ~halves)")
     print(f"PLAN!  try ctx {int(ctx)//2} (halves the KV + floor terms)")
     if n_cards > 1: print("PLAN!  rebalance --tensor-split toward the emptier card")
+    # moe-advisory (I6): a MoE model that does not fit and offloads no experts
+    # never reaches the sparse expert copy -- say so, and name the exact knob.
+    if moe_experts > 0 and n_cpu_moe == 0:
+        print(f"PLAN!  this is a MoE model ({moe_experts} experts) with n_cpu_moe = 0:")
+        print("PLAN!  those experts are duplicated in VRAM even when you offload layers.")
+        print("PLAN!  -ncmoe <N> keeps the first N layers' experts in host RAM and is")
+        print("PLAN!  also what enables the sparse used-expert upload (host buffer +")
+        print("PLAN!  USAGE_WEIGHTS). Neither is applied until you set it.")
     sys.exit(2)
 print("PLAN   verdict: fits, no change needed")
 sys.exit(0)

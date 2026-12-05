@@ -103,9 +103,17 @@ may then be absent from disk. Rides the fingerprint as `shard=<value>`
 because it changes the tensor set.
 
 ### E-model.n_cpu_moe — `0`
-CPU-MoE (first N layers' experts in host RAM). Off: with both 3060s
-resident, host RAM round-trips cost more than they save. Revisit only if
-a third GPU or DDR5 arrives.
+CPU-MoE: the first N layers' expert tensors live in host RAM. This is BOTH a
+placement knob and **the switch for the sparse expert upload**: the scheduler's
+used-expert range copy only engages for a weight in a host buffer marked
+`USAGE_WEIGHTS` (`ggml-backend.cpp:1686-1690`), and `-cmoe`/`-ncmoe` is what
+puts the experts there. Without it, an oversize MoE falls back to whole-tensor
+copies on every ubatch — slower, and with no message saying so. Store-backed and
+`VITRIOL_LAZY` expert buffers do NOT qualify today, so `-ncmoe` remains the way
+to get the sparse path.
+Default `0` is right when the experts fit in VRAM (both 3060s resident: host
+RAM round-trips cost more than they save). Set it when a MoE model does not fit;
+`vitriol serve --plan` now says so explicitly.
 
 ### E-model.mmap — `off`
 Weights hot-loaded, not mmapped. `off` pins the weights in VRAM (they

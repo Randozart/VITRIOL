@@ -59,15 +59,66 @@ check_docs() {
 }
 
 # --- I6: plan advice is advisory --------------------------------------------
+# Runs the real launcher against a sandboxed HOME and a throwaway config: no
+# engine is launched, vitriol-server.service is untouched, no config is rewritten.
 check_plan_advisory() {
     echo "plan_advisory (I6)"
     local launcher="$repo/scripts/vitriol"
     if bash -n "$launcher"; then ok "launcher parses"; else bad "launcher has a syntax error"; return; fi
-    if grep -q 'moe-advisory\|MoE advisory' "$launcher"; then
+    if grep -q 'moe-advisory' "$launcher"; then
         ok "launcher carries the MoE advisory hook"
     else
-        bad "launcher has no MoE advisory hook"
+        bad "launcher has no MoE advisory hook"; return
     fi
+
+    local moe_model=/home/randozart/Models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf
+    local dense_model=/home/randozart/Models/gemma-4-12b-it-Q4_K_M.gguf
+    if [[ ! -f "$moe_model" || ! -f "$dense_model" ]]; then
+        echo "  skip  no fixture models on disk (MoE + dense needed)"
+        return
+    fi
+
+    local sb; sb=$(mktemp -d)
+    mkdir -p "$sb/.vitriol"
+    write_cfg() { # $1 model  $2 n_cpu_moe  $3 ctx
+        cat > "$sb/.vitriol/config" <<EOF
+[gpu]
+device = 0
+tensor_split = 1,1
+[model]
+path = $1
+context = $3
+threads = 4
+ngl = 99
+alias = Lapis Occultus
+n_cpu_moe = $2
+mmap = off
+[vitriol]
+mode = off
+EOF
+    }
+
+    # a: oversize MoE with no expert offload -> advice, exit 2
+    write_cfg "$moe_model" 0 262144
+    local rc=0
+    HOME="$sb" timeout 300 "$launcher" serve --plan > "$sb/a.txt" 2>&1 || rc=$?
+    [[ $rc -eq 2 ]] && ok "oversize MoE: exit 2 preserved" || bad "oversize MoE: exit $rc (expected 2)"
+    grep -q 'MoE model' "$sb/a.txt" && ok "oversize MoE + n_cpu_moe=0 gets the advisory" || bad "advisory missing for oversize MoE"
+    grep -q -- '-ncmoe' "$sb/a.txt" && ok "advisory names -ncmoe" || bad "advisory does not name -ncmoe"
+
+    # b: same model with experts already offloaded -> no advice
+    write_cfg "$moe_model" 24 262144
+    rc=0; HOME="$sb" timeout 300 "$launcher" serve --plan > "$sb/b.txt" 2>&1 || rc=$?
+    [[ $rc -eq 2 ]] && ok "MoE with n_cpu_moe=24: exit 2 preserved" || bad "MoE ncmoe=24: exit $rc"
+    grep -q 'MoE model' "$sb/b.txt" && bad "advisory shown although n_cpu_moe != 0" || ok "no advisory when experts are already offloaded"
+
+    # c: dense oversize model -> short, but no MoE advice
+    write_cfg "$dense_model" 0 262144
+    rc=0; HOME="$sb" timeout 300 "$launcher" serve --plan > "$sb/c.txt" 2>&1 || rc=$?
+    grep -q 'SHORT' "$sb/c.txt" && [[ $rc -eq 2 ]] && ok "dense oversize still reports SHORT/exit 2" || bad "dense oversize lost its verdict"
+    grep -q 'MoE model' "$sb/c.txt" && bad "MoE advisory shown for a dense model" || ok "no MoE advisory for a dense model"
+
+    rm -rf "$sb"
 }
 
 checks=("$@")

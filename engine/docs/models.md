@@ -45,4 +45,15 @@ A numbered backbone is auto-discovered and checked as usual; explicitly supplied
 
 If an extra shard holds only `per_layer_token_embd.weight`, it replaces the PLE table of the model. If the model already has the table, the extra shard overrides it. A backbone split that holds only that tensor is skipped, and it can be absent from disk. This lets one PLE file be shared across quants and releases, for example `-m model-Q4_K_M-00001-of-00003.gguf --shard /fast/ple-Q8_0.gguf`.
 
+## Expert placement and the sparse expert copy
+
+For Mixture-of-Experts models the engine can copy only the experts a batch
+actually uses instead of the whole expert tensor. That fast path has a
+precondition: the expert weight must live in a **host buffer** marked
+`GGML_BACKEND_BUFFER_USAGE_WEIGHTS` (`ggml/src/ggml-backend.cpp`, in the graph
+split input copy). `--cpu-moe` / `--n-cpu-moe` is what places experts there, so
+those flags are both a placement choice and the switch that enables the sparse
+copy. Experts in a backend-specific or lazy buffer (for example a store-backed
+VITRIOL buffer) fall through to whole-tensor copies, which is correct but slower.
+
 Extra shards are not a dumping ground: the model must create every tensor the loader registers. A shard that adds a tensor the architecture does not ask for fails the load with `done_getting_tensors: wrong number of tensors; expected N, got N-1`. In practice an extra shard either carries the PLE table (the override case above) or a tensor the backbone was exported without (for example a backbone built with `--no-ple` plus a table shard).

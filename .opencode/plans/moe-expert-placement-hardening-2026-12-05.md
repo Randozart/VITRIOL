@@ -26,7 +26,7 @@
 - `engine/docs/models.md`: one paragraph in the MoE section (same content, engine-facing).
 - `scripts/vitriol` `serve --plan`: when the plan verdict is "does not fit" **and** the model is MoE-shaped **and** `n_cpu_moe = 0`, print one advisory line naming `-ncmoe <layers>` as both the placement and the fast-path switch. Advisory only — no config rewrite, no behaviour change, `--plan` still exits 0/2 as today.
 
-### Stage B — scheduler prefetch + fast async host input
+### Stage B — scheduler prefetch + fast async host input (PARTIAL: B1 done, B2 deferred)
 - Add `caps.fast_async_host_input` to `ggml_backend_dev_caps` (ggml-backend.h), default false; set it true only where `set_tensor_async` is genuinely async (CUDA).
 - Port master's structure into the fork's `ggml_backend_sched_compute_splits`: factor the input-copy block into `ggml_backend_sched_copy_input()` **without** the `callback_copy` hook (that is Stage D's business), keep our used-expert range branch intact and byte-for-byte identical in effect, and add:
   - `prefetch_split` / `n_prefetched` / `prefetch_events` / `prefetch_backend_id` state,
@@ -68,3 +68,51 @@ New script: `engine/tests/check-moe-placement.sh` (bash, no GPU requirement exce
 - No MoE cache (needs #33130 + a >VRAM model).
 - No `-ngl` behaviour change and no claim about it: the retracted measurement is replaced by `-lv 5` diagnostics, not by code changes.
 - No attempt to make store/lazy buffers count as host weights — noted as a follow-up, not done here, because it changes which buffers take the sparse path and needs its own measurement.
+
+
+---
+
+## 7. Execution record (2026-12-05)
+
+| stage | status | commit | evidence |
+|---|---|---|---|
+| **A** remove O1/O1b probes | **DONE** | `14af9df` | probes gone from source and `.so`; `test-backend-ops -b CUDA0 -o MUL_MAT_ID` 880/880; `check-moe-placement.sh no_probe` green |
+| **C** sparse-path docs + `--plan` advisory | **DONE** | `926d5ab` | `check-moe-placement.sh docs plan_advisory` 11/11; advisory fires only for MoE + short + `n_cpu_moe=0`, exit codes 0/2 preserved |
+| **B1** looped-arch `-ngl` warning | **DONE** | this commit | warning fires: `24 physical layers serve 48 execution slots` / `use -ngl 49`; `check-moe-placement.sh looped_warn` green (GPU) |
+| **B2** scheduler `prefetch_split` + `fast_async_host_input` | **DEFERRED** | — | see below |
+
+### Why B2 is deferred rather than half-ported
+
+Reading master's implementation (not the earlier summary) changed the shape of the
+change: `prefetch_split` is a **D2H prefetch of earlier-split compute results**
+(`ggml_backend_tensor_get_async`, master:2265) with guards on `USAGE_COMPUTE`,
+"not written by this split", and a host-buffer destination — it is not an H2D
+weight prefetch. A faithful port therefore needs:
+
+1. `prefetch_tried/prefetched/n_prefetched/prefetch_events[]` state plus the
+   per-split prefetch pass (~60 lines) in `ggml_backend_sched_compute_splits`;
+2. the consumer side inside the input-copy path (event wait instead of a full
+   backend sync), which in our fork lives **inside** the same loop as the bespoke
+   used-expert range copy — i.e. it must be factored out first, in the hottest
+   path of a live engine;
+3. `fast_async_host_input` requires a new field in `ggml_backend_dev_caps`
+   (ABI to every backend) for a gain our fork already mostly gets: it tries
+   `cpy_tensor_async` before syncing.
+
+Doing that in one pass, without a 2-card measurement window to prove output
+equivalence and a benefit, risks the operator's live lane for an unproven win.
+The plan's own rule applies: stop and report rather than half-port.
+
+**Next step when scheduled:** factor `ggml_backend_sched_copy_input()` out of our
+`compute_splits` (pure refactor, I3 pinned by a graph dump), then add prefetch in
+a second commit behind `VITRIOL_SCHED_PREFETCH`, then measure on the real 2-card
+204800 profile.
+
+### Measurement caveat recorded during the work
+
+Same config (`-ngl 24 -ncmoe 24`, Inkling, c=2048, GPU0) measured 0.10 t/s and
+then 0.84 t/s in two runs minutes apart. GPU0 is a desktop card (kwin, Discord,
+Unity, Electron ~1-2 GiB and CPU contention), and this configuration is
+CPU-bound by construction (25 of 49 slots on CPU). No conclusion about the
+engine should be drawn from single-card Inkling throughput; only the *placement*
+lines (`offloaded 24/49`) are trustworthy there.

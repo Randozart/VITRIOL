@@ -106,7 +106,7 @@ Diffing master's `ggml/src/ggml-backend.cpp` (3074 lines) against ours (2506):
 
 The two bolded items are independent of the MoE cache and are the cheapest general win available:
 
-- `prefetch_split` copies the *next* split's inputs while the current split computes (`sched->prefetch_split = split_id + 1` at master:2277). For any host-resident weights — experts, or a partially offloaded dense model — this overlaps PCIe with compute instead of serialising it.
+- `prefetch_split` is **not** an H2D weight prefetch: it issues `ggml_backend_tensor_get_async` (master:2265) to pull the **results of earlier splits back to host** into the next split's host-side copy, before the next split runs, and records an event so the consumer waits on that copy instead of stalling the whole backend. Its guards are `USAGE_COMPUTE` (only compute results, never weights), "not written by this split", and a host-buffer destination (master:2240-2280). So its payoff is **cross-backend ping-pong** (a GPU split followed by a CPU split), which is exactly the shape of a partially offloaded model — including our expert-on-host MoE case, where the same ubatch alternates GPU and CPU expert ops.
 - `fast_async_host_input` lets a backend declare that `set_tensor_async` from host memory is genuinely async, and then the copy is issued without a synchronise first.
 
 Our Stage-0 arithmetic assumed a **serialised** copy (compute + copy added); overlap is exactly what makes that estimate pessimistic. This is ~150-250 lines of scheduler work against code we already carry, with no new subsystem, no CUDA kernels, and no change to graph construction — unlike the cache, which touches `llm_graph_context::build_moe_ffn` (339-line delta).

@@ -2135,6 +2135,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
         LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, std::min(n_gpu_layers, max_offloadable_layers),
                        max_backend_supported_layers);
+
+        // Looped archs expose more execution slots than physical layers: the slots
+        // after n_layer_phys() replay the core on the SAME weights. A partial -ngl
+        // therefore splits PASSES, not layers, and the replay pass silently runs on
+        // the CPU at CPU speed. Name the number that covers every slot.
+        const int n_phys = n_layer_phys();
+        if (n_phys < n_layer_all && n_gpu_layers > 0 && n_gpu_layers < max_offloadable_layers) {
+            LLAMA_LOG_WARN("%s: looped architecture: %d physical layers serve %d execution slots\n",
+                           __func__, n_phys, n_layer_all);
+            LLAMA_LOG_WARN("%s: -ngl %d leaves the replay pass on the CPU; use -ngl %d to cover every slot\n",
+                           __func__, n_gpu_layers, max_offloadable_layers);
+        }
     }
 
     // print memory requirements per buffer type

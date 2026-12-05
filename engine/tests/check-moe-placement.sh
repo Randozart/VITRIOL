@@ -121,6 +121,29 @@ EOF
     rm -rf "$sb"
 }
 
+# --- looped archs: partial -ngl warning (needs a GPU + the Inkling fixture) ---
+check_looped_warn() {
+    echo "looped_warn (looped-arch -ngl trap)"
+    local model=/home/randozart/Models/inkling-2-mini/Inkling-2-Mini-IQ4_NL.gguf
+    if [[ "${VITRIOL_CHECK_GPU:-0}" != "1" ]]; then echo "  skip  set VITRIOL_CHECK_GPU=1 to run"; return; fi
+    if [[ ! -f "$model" ]]; then echo "  skip  fixture model absent"; return; fi
+    local log; log=$(mktemp)
+    CUDA_VISIBLE_DEVICES=0 timeout 600 "$BIN/vitriol-server" -m "$model" --device CUDA0 \
+        --host 127.0.0.1 --port 18119 -c 512 -ngl 24 -ncmoe 24 -t 4 -np 1 >"$log" 2>&1 &
+    local pid=$!
+    for _ in $(seq 1 300); do
+        curl -sf --max-time 2 http://127.0.0.1:18119/health >/dev/null 2>&1 && break
+        kill -0 $pid 2>/dev/null || break
+        sleep 1
+    done
+    if grep -q 'looped architecture' "$log" && grep -q 'use -ngl .* to cover every slot' "$log"; then
+        ok "partial -ngl on a looped arch warns and names the full value"
+    else
+        bad "no looped-arch offload warning in the load log"
+    fi
+    kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -f "$log"
+}
+
 checks=("$@")
 [[ ${#checks[@]} -eq 0 ]] && checks=(no_probe docs plan_advisory)
 
@@ -129,6 +152,7 @@ for c in "${checks[@]}"; do
         no_probe)      check_no_probe ;;
         docs)          check_docs ;;
         plan_advisory) check_plan_advisory ;;
+        looped_warn)   check_looped_warn ;;
         all)           check_no_probe; check_docs; check_plan_advisory ;;
         *) echo "unknown check: $c" >&2; exit 2 ;;
     esac

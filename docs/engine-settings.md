@@ -77,6 +77,14 @@ model).
 All layers offloaded. Non-negotiable for this class: partial offload
 pours expert traffic over PCIe. Keep at 99.
 
+Looped architectures (`inkling2_loop` and friends) count **execution slots**,
+not weight tensors: Inkling-2-Mini has 24 physical layers but 48 slots, because
+the core is replayed with the same weights. A partial `-ngl` therefore splits
+*passes*, leaving the whole replay pass on the CPU — measured at 0.1-0.8 t/s
+versus 16 t/s fully resident. The engine now warns:
+`looped architecture: 24 physical layers serve 48 execution slots` /
+`-ngl 24 leaves the replay pass on the CPU; use -ngl 49 to cover every slot`.
+
 ### E-model.expert_count — `0`
 Expert-count override (0 = model default = 256 used per tensor as
 authored). Overriding truncates experts and corrupts quality for this

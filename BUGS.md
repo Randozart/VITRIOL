@@ -122,11 +122,13 @@ re-derive them.
   warns when speculation meets a q4_0-family V cache. `-ctv q8_0` reproduced 8/8 — **eight samples, not
   a property**; on a 0.0066 margin it can still drift.
 
-### 3. `-fa off` with a quantized V cache fails with an unhelpful message — OPEN (low)
-- **Symptom**: `-fa off -ctv q4_0` loads the model then dies with
-  `failed to create_context with model …` and no cause.
-- **Cause**: V-cache quantisation requires flash attention. The requirement is real; the message is
-  not. It should be a CLI-level rejection naming the conflict.
+### 3. `-fa off` with a quantized V cache — NOT A BUG (record corrected same day)
+- **First recorded as**: "fails with `failed to create_context` and no cause".
+- **Correction**: the engine states the cause plainly —
+  `E llama_init_from_model: quantized V cache requires flash_attn to be enabled`
+  (`src/llama-context.cpp:3845`). The original claim came from tailing three lines of the log, which
+  showed only the downstream `failed to create_context` and the server exit.
+- **Lesson**: read the whole load log, not its tail — the same mistake as the HEAD2 misdiagnosis (§6).
 
 ### 4. A measurement script leaked a 6.9 GiB engine and poisoned three runs — FIXED (test infra)
 - **Where**: `/tmp` harnesses used during S3, and `engine/tests/check-one-engine.sh`.

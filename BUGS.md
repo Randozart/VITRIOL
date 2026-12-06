@@ -125,11 +125,19 @@ re-derive them.
   48 F32 `ssm_conv1d` [4,10240]. A ~8.7e-03 logit error at 4 rows versus 1 row flips the 0.0066
   near-tie — and only MTP creates multi-row batches through the GDN path, which is why plain decoding
   and lookup never showed it. Quantized KV was a red herring.
-- **Status**: this is the class the reference engine solves by shipping batch-invariant kernels as an
-  opt-in mode (`GGML_CUDA_BATCH_INVARIANT`, 19 sites there, 2 here). Mitigation in place: the engine
-  warns when speculation meets a q4_0-family V cache. `-ctv q8_0` reproduced 8/8 — **eight samples, not
-  a property**; on a 0.0066 margin it can still drift. The fix is the reference's mat-vec
-  batch-invariant work, and the probe is its gate: it must report BIT-IDENTICAL on CUDA.
+- **Mat-vec half fixed and proven** (`c75be42`, `8354b55`): under `GGML_CUDA_BATCH_INVARIANT` the probe
+  is BIT-IDENTICAL for f32/f16/q8_0/q4_0 across the synthetic shape *and* the model's real GDN shapes
+  (`5120x48` F16 gate projections, `10240x4` F32 conv). Without the flag the F16 projections differ by
+  up to 0.11. The engine is also deterministic (two identical runs match), so the residual 7/8 is real.
+- **Remaining site is NOT a matmul.** With the matvec provably invariant, what is left are the paths
+  that have separate code for 1 token vs 4: the GDN recurrent update and `ssm_conv1d`. Our own imported
+  kernel says so in a comment (`gated_delta_net.cu:459-466`): *"The two kernels do not give the same
+  bits. Batch-invariant mode: the number of tail tokens is the same with and without rollback"* — i.e.
+  the flag equalises the **kernel split**, not the numerics of the two kernels.
+- **Status**: open, with the trade-off explicit. Making greedy speculation bit-exact for this
+  architecture means either the reference's replay/rollback design (accept drafts without re-running
+  the GDN path) or an explicit statement that chunked GDN at n>1 is numerically distinct from n=1, in
+  which case the warning is permanent for qwen35-family models. No default was changed.
 
 ### 3. `-fa off` with a quantized V cache — NOT A BUG (record corrected same day)
 - **First recorded as**: "fails with `failed to create_context` and no cause".

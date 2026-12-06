@@ -311,3 +311,44 @@ was interrupted left a 6.9 GiB `vitriol-server` running, and every later run the
 `failed to create MTP context` — which reads exactly like a code regression. `check-one-engine.sh` now
 keeps a `LAUNCHED_PIDS` list with an `EXIT INT TERM` trap, and every GPU check calls `require_vram`
 so an OOM is attributed to the environment (desktop tenants, leaked server) rather than to the change.
+
+#### S3 geometry measurement — the attention hypothesis is REFUTED
+
+Added a second trace (`GEOM`, same `VITRIOL_FATTN_TRACE` env) inside `launch_fattn` printing
+ncols1/ncols2, rows, n_kv, nbatch_fa, nwarps, ntiles_x/dst/KV, parallel_blocks, blocks, stream_k, K/V types.
+
+What the traces show, with and without MTP:
+
+```
+no spec:  kernel=100 rows=1 n_kv=8192   GEOM ncols=1/1 nbatch_fa=256 nwarps=4 stream_k=0
+          kernel=400 rows=2/4/8 n_kv=256 (MTP draft head, present in BOTH arms)
+with MTP: kernel=100 rows=1 n_kv=8192   (identical decode geometry)
+          kernel=400 rows=2/4/8 n_kv=256 (same draft-head lines)
+```
+
+**There is no attention call with rows > 1 at the real KV length, in either arm.** The main model's
+attention always runs one row during generation, even when the MTP head verifies four tokens. Therefore:
+
+1. The "q4_0 V-cache in flash attention" conclusion is **withdrawn**. It rested on the fa-off/f16 arm,
+   which changed the KV quantisation *and* the attention kernel at once, and whose baseline was a
+   different configuration — a confounded comparison.
+2. The `kernel=100 vs 400` difference I read as decode-vs-verify is decode-vs-draft-head: the draft
+   head legitimately attends over a short KV (256) and is present in both runs.
+3. The row-count difference that can actually flip a greedy token is elsewhere: the ops that see 4
+   rows during a verify step are the **matmuls** (QKV, FFN, and above all the output head), the norms,
+   and the GDN/recurrent ops. A 4-row matmul takes a different kernel from a 1-row one, so its
+   accumulation order differs; on a near-tie that flips argmax and a draft gets accepted wrongly.
+   This is precisely the class the reference engine addresses with its 19 batch-invariant sites, of
+   which the mat-vec ones (`mmvq.cu`: 8 sites, `MMVQ_MAX_BATCH_SIZE`, the wide-kernel rule, and
+   "run 5..8 columns as two launches of at most 4") are the relevant half.
+
+**Consequence for the earlier claim:** `-ctv q8_0` reproducing 8/8 is **eight samples, not a property**.
+If the cause is row-count-dependent matmul accumulation, it is quantisation-independent and simply did
+not hit a near-tie in those eight prompts. The warning added earlier names q4_0 as the trigger, which
+overstates what we know; it should be reworded to "speculative decoding is not guaranteed bit-exact"
+until the matmul paths are pinned.
+
+**Next unit (replacing the attention work):** port the mat-vec batch-invariant selection
+(`mmvq.cu`: cap the batch, `mmvq_batch_invariant_wide`, split 5..8 columns into two <=4 launches), then
+gate on a *harder* corpus than 8 prompts — a near-tie prompt repeated with several temperatures of 0
+and longer generations — because 8/8 has already shown it cannot distinguish a fix from luck.

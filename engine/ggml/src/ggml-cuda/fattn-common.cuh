@@ -5,6 +5,8 @@
 #include "vecdotq.cuh"
 
 #include <cstdint>
+#include <set>
+#include <string>
 
 #define FATTN_KQ_STRIDE       256
 #define HALF_MAX_HALF         __float2half(65504.0f/2) // Use neg. of this instead of -INFINITY to initialize KQ max vals to avoid NaN upon subtraction.
@@ -1332,6 +1334,27 @@ void launch_fattn(
     const uint3 ne01 = init_fastdiv_values(Q->ne[1]);
 
     GGML_ASSERT(block_dim.x % warp_size == 0);
+
+        // VITRIOL_FATTN_TRACE=1: the full launch geometry, so a 1-row decode can be compared with a
+        // speculative verify batch. Inert unless the env var is set. Pairs with the kernel-id trace in
+        // fattn.cu; together they show whether two row counts reach the same kernel with the same tiling.
+        {
+            static const bool trace = getenv("VITRIOL_FATTN_TRACE") != nullptr;
+            if (trace) {
+                static std::set<std::string> seen;
+                char buf[320];
+                snprintf(buf, sizeof(buf),
+                    "ncols=%d/%d rows=%lld n_kv=%lld nbatch_fa=%d nwarps=%d ntiles_x=%d ntiles_dst=%d "
+                    "ntiles_KV=%d parallel_blocks=%d blocks=%ux%ux%u stream_k=%d K=%s V=%s",
+                    ncols1, ncols2, (long long) Q->ne[1], (long long) n_kv, nbatch_fa, nwarps,
+                    ntiles_x, ntiles_dst, ntiles_KV, parallel_blocks,
+                    blocks_num.x, blocks_num.y, blocks_num.z, (int) stream_k,
+                    ggml_type_name(K->type), ggml_type_name(V->type));
+                if (seen.insert(buf).second) {
+                    GGML_LOG_WARN("%s: GEOM %s\n", __func__, buf);
+                }
+            }
+        }
 
         ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks_num, block_dim, nbytes_shared, main_stream);
         ggml_cuda_kernel_launch(fattn_kernel, launch_params,

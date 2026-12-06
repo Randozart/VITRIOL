@@ -412,3 +412,25 @@ at 4 tokens as the remaining candidates.
 geometry; the acceptance path is now positively cleared; the remaining surface is one decode-path
 reduction difference on a 0.0066 margin. That is a small, well-bounded kernel question — and it is
 worth noting that *no default was changed* and the shipped warning still tells the operator the truth.
+
+#### S3 — nwarps hypothesis refuted by source inspection
+
+`mmvq.cu:443 calc_nwarps(type, ncols_dst, table_id, …)` returns the **same** value for `ncols_dst` 1..4
+(4 for `MMVQ_PARAMETERS_GENERIC`, 2 for `MMVQ_PARAMETERS_GCN`), and the same for 5..8 (2 / 1). So the
+K-reduction is not split differently between a 1-row decode and a 4-row verify — the last remaining
+"geometry" hypothesis is dead as well.
+
+Residual surface after six refutations and one cleared predicate:
+1. per-`ncols_dst` code paths *inside* the mat-vec kernel (the template parameter selects different
+   inner loops, so accumulation order can still differ even with identical nwarps), or
+2. the recurrent/GDN state update at 4 tokens.
+
+Next instrument (the one that settles it): a ggml-level test that computes the same row with n=1 and
+n=4 and compares **bitwise** — `test-backend-ops` only compares against CPU within tolerance, which
+cannot answer this. If bitwise differs, the site is the mat-vec template; if identical, it is the GDN
+state path. That is a ~100-line standalone test, and it is the right next unit rather than a seventh
+kernel guess.
+
+Also recorded: bug 3 in `BUGS.md` was **not a bug** — the engine states
+`quantized V cache requires flash_attn to be enabled` (`llama-context.cpp:3845`); my claim came from
+tailing three log lines. Entry corrected same day.

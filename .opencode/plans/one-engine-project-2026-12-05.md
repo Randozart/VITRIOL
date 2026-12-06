@@ -168,3 +168,50 @@ observable (I4) — no behavioural change.
 
 Prerequisite delivered: `engine/tests/golden/kintsugi-corpus.json` + `capture-golden.sh` +
 `golden_corpus` check (I7), plus the `.gitignore` exception so the fixture is tracked.
+
+### S3 — 2026-12-05 — DIAGNOSED, not fixed (findings + exact scope)
+
+**The finding: greedy MTP speculation changes the answer on 1 of 8 prompts.** This is the first real
+divergence between our engine and exact greedy decoding, and it is reproducible.
+
+Method: replay the golden corpus (I7) with `--spec-type draft-mtp`.
+
+| run | prompts matching no-spec baseline | tg |
+|---|---:|---:|
+| `--spec-draft-n-max 3` | **7/8** | ~29.6 t/s |
+| `--spec-draft-n-max 1` | 7/8 (same prompt) | — |
+| `--spec-draft-n-max 3 --spec-draft-p-split 0` | 7/8 (same prompt) | 34.6 t/s |
+| `--spec-draft-n-max 3` + `GGML_CUDA_BATCH_INVARIANT=1` | 7/8 (same prompt) | — |
+
+Drifting prompt and shape of the drift:
+
+```
+prompt:   "Write a Python function that returns the sum of two numbers."
+baseline: ...return a + b\n```\n\n**Usage ex...
+with MTP: ...return a + b\n```\n\n**Example ...
+```
+
+Both continuations are coherent and share a long prefix; they diverge at one position and then each
+stays fluent. That is the signature of **one wrongly accepted draft token**, not of state corruption.
+
+**Why `GGML_CUDA_BATCH_INVARIANT=1` does not fix it:** our tree has the helper
+(`ggml/src/ggml-cuda/common.cuh:192`) but honours it in **2 places** (`gated_delta_net.cu` tail sizing,
+`escha-moe.cu`); the reference tree honours it in **19**. With coverage that thin, a token verified
+inside a 2-4 row batch can still see different logits than the same token decoded alone, so a
+near-tie at the verify position flips argmax and a wrong draft is accepted.
+
+**So S3's real work is batch-invariant kernel selection across the matmul paths** (mmq/mmvq/gemm
+split and config decisions), not replay plumbing: the replay op and its graph wiring are already
+present (`gated_delta_net.cu:46,563`, `delta-net-base.cpp:559-569`) and `llama-memory-recurrent`
+carries the pending plane with `get_replay()` (`:120-123`, `:185-192`).
+
+Scope for S3 (next session, kernel work):
+1. inventory diff of the 19 batch-invariant sites vs our 2, per kernel family;
+2. port the selection logic (`GGML_CUDA_BATCH_INVARIANT_MAX_ROWS` = 48 is already defined in our tree);
+3. test: the same token decoded alone vs verified in a speculative batch must produce identical
+   logits — pin with the golden corpus at `--spec-draft-n-max 3` requiring **8/8**;
+4. only then measure the spec speedup with the drift gone.
+
+Until (3) passes, treat MTP speculation on this engine as *faster but not exact*: correct answers
+still appear, but a greedy run is not reproducible against a no-draft run. That is a truthfulness
+issue worth stating plainly, and it is why no default config was changed here.

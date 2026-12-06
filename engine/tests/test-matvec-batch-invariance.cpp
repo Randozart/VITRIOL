@@ -1,19 +1,25 @@
-// Bitwise batch-invariance test for MUL_MAT (one row vs four rows).
+// Bitwise batch-invariance probe for MUL_MAT (one column vs four columns).
 //
 // Motivation: greedy MTP speculation on Kintsugi-27B diverges from a no-draft run on a 0.0066-logit
-// near-tie. The acceptance predicate is already proven exact, so the question is whether evaluating the
-// SAME row inside a 4-row batch yields bit-identical logits to evaluating it alone. test-backend-ops
-// compares against the CPU within a tolerance and therefore cannot answer it.
+// near-tie, and the acceptance predicate is already proven exact. The question is whether evaluating
+// the SAME row inside a 4-column batch yields bit-identical results to evaluating it alone.
+// test-backend-ops compares against the CPU within a tolerance and cannot answer that.
 //
-// This test computes r1 = A * b[0] (1 column) and r4 = A * B (4 columns, whose first column is the
-// same b[0]) on the same device and compares r1 against r4's first column BIT FOR BIT.
+// The probe runs a shape x weight-type matrix. Shapes include the model's real GDN tensors, because
+// the synthetic 4096x256 case is not what the engine actually multiplies:
+//   synthetic              4096 x 256   (baseline)
+//   gdn alpha/beta         5120 x  48   F16 in Kintsugi-27B-12G.gguf
+//   gdn conv1d            10240 x   4   F32 in Kintsugi-27B-12G.gguf
 //
-// Usage: test-matvec-batch-invariance [backend-name]   (default: the first GPU device)
-// Exit 0 = bit-identical, 1 = differs (prints the first differing element), 2 = setup problem.
+// It is a PROBE, not a gate: it reports the current state and exits 0.
+//   build/bin/test-matvec-batch-invariance [device-substring]     e.g. CUDA0, CPU
+//   GGML_CUDA_BATCH_INVARIANT=1 build/bin/test-matvec-batch-invariance CUDA0
+//
+// Findings are recorded in BUGS.md (entry 2) and the one-engine plan.
 
+#include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
-#include "ggml.h"
 
 #include <cmath>
 #include <cstdio>
@@ -21,29 +27,33 @@
 #include <vector>
 
 #ifdef NDEBUG
-#    undef NDEBUG
+#undef NDEBUG
 #endif
 #include <cassert>
 
-static const int K = 4096;  // inner dimension
-static const int N = 256;   // rows of the weight matrix
-
 static uint32_t lcg_state = 12345;
-
 static float frand() {
     lcg_state = lcg_state * 1664525u + 1013904223u;
     return (float) ((lcg_state >> 8) & 0xFFFF) / 65535.0f - 0.5f;
 }
 
+struct probe_shape {
+    int         K;
+    int         N;
+    const char * name;
+};
+
+static const probe_shape shapes[] = {
+    {  4096, 256, "synthetic 4096x256" },
+    {  5120,  48, "gdn alpha/beta 5120x48" },
+    { 10240,   4, "gdn conv1d 10240x4" },
+};
+
 // run A*B on the device and return the result as float [N * n_cols]
-static bool run_mul_mat(ggml_backend_t             backend,
-                        ggml_backend_buffer_type_t buft,
-                        const std::vector<float> & a,
-                        ggml_type                  wtype,
-                        const std::vector<float> & b,
-                        int                        n_cols,
-                        std::vector<float> &       out) {
-    struct ggml_init_params ip  = { 64 * 1024 * 1024, nullptr, /*.no_alloc =*/ true };
+static bool run_mul_mat(ggml_backend_t backend, ggml_backend_buffer_type_t buft, int K, int N, ggml_type wtype,
+                        const std::vector<float> & a, const std::vector<float> & b, int n_cols,
+                        std::vector<float> & out) {
+    struct ggml_init_params ip = { 64 * 1024 * 1024, nullptr, /*.no_alloc =*/ true };
     ggml_context *          ctx = ggml_init(ip);
     if (!ctx) {
         printf("ggml_init failed\n");
@@ -78,6 +88,7 @@ static bool run_mul_mat(ggml_backend_t             backend,
         ggml_quantize_chunk(wtype, a.data(), q.data(), 0, N, K, nullptr);
         ggml_backend_tensor_set(t_a, q.data(), 0, q.size());
     }
+
     ggml_backend_tensor_set(t_b, b.data(), 0, ggml_nbytes(t_b));
 
     if (ggml_backend_graph_compute(backend, gf) != GGML_STATUS_SUCCESS) {
@@ -115,66 +126,69 @@ int main(int argc, char ** argv) {
         dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     }
     assert(dev != nullptr);
+    printf("%s: device = %s, batch-invariant mode = %s\n", __func__, ggml_backend_dev_name(dev),
+           getenv("GGML_CUDA_BATCH_INVARIANT") ? "ON" : "off");
 
-    printf("%s: device = %s\n", __func__, ggml_backend_dev_name(dev));
-
-    ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
+    ggml_backend_t             backend = ggml_backend_dev_init(dev, nullptr);
     assert(backend != nullptr);
     ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
     assert(buft != nullptr);
 
-    std::vector<float> a((size_t) K * N), b4((size_t) K * 4), b1((size_t) K);
-    for (auto & v : a) {
-        v = frand();
-    }
-    for (auto & v : b4) {
-        v = frand();
-    }
-    memcpy(b1.data(), b4.data(), (size_t) K * sizeof(float));  // row 0 identical in both inputs
-
     const ggml_type wtypes[] = { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 };
-    for (ggml_type wtype : wtypes) {
-    std::vector<float> r1, r4;
-    if (!run_mul_mat(backend, buft, a, wtype, b1, 1, r1)) {
-        return 2;
-    }
-    if (!run_mul_mat(backend, buft, a, wtype, b4, 4, r4)) {
-        return 2;
-    }
 
-    size_t n_diff = 0, first = SIZE_MAX, n_big = 0;
-    double max_abs = 0.0, max_mag = 0.0;
-    for (int i = 0; i < N; i++) {
-        const float x = r1[i];
-        const float y = r4[i];  // first column of the 4-column result
-        if (memcmp(&x, &y, sizeof(float)) != 0) {
+    for (const auto & sh : shapes) {
+        printf("  -- %s (K=%d, N=%d) --\n", sh.name, sh.K, sh.N);
+        for (ggml_type wtype : wtypes) {
+            // same weights and the same activation row for both calls -- otherwise the probe measures
+            // nothing but its own random number generator
+            lcg_state = 12345;
+            std::vector<float> a((size_t) sh.K * sh.N);
+            for (auto & v : a) {
+                v = frand();
+            }
+            std::vector<float> b4((size_t) sh.K * 4);
+            for (auto & v : b4) {
+                v = frand();
+            }
+            std::vector<float> b1(b4.begin(), b4.begin() + sh.K);
+
+            std::vector<float> r1, r4;
+            if (!run_mul_mat(backend, buft, sh.K, sh.N, wtype, a, b1, 1, r1)) {
+                return 2;
+            }
+            if (!run_mul_mat(backend, buft, sh.K, sh.N, wtype, a, b4, 4, r4)) {
+                return 2;
+            }
+
+            size_t n_diff = 0, n_big = 0;
+            double max_abs = 0.0, max_mag = 0.0;
+            for (int i = 0; i < sh.N; i++) {
+                const float x = r1[i];
+                const float y = r4[i]; // first column of the 4-column result
+                if (memcmp(&x, &y, sizeof(float)) != 0) {
+                    n_diff++;
+                    const double d = fabs((double) x - (double) y);
+                    if (d > max_abs) {
+                        max_abs = d;
+                    }
+                }
+                if (fabs((double) x) > max_mag) {
+                    max_mag = fabs((double) x);
+                }
+            }
+            for (int i = 0; i < sh.N; i++) {
+                if (fabs((double) r1[i] - (double) r4[i]) > 1e-4 * max_mag) {
+                    n_big++;
+                }
+            }
+
             if (n_diff == 0) {
-                first = (size_t) i;
-            }
-            n_diff++;
-            const double d = fabs((double) x - (double) y);
-            if (d > max_abs) {
-                max_abs = d;
+                printf("    %-5s BIT-IDENTICAL\n", ggml_type_name(wtype));
+            } else {
+                printf("    %-5s DIFFERS %zu/%d rows, max |diff| %.3g (max |r| %.3g), %zu material\n",
+                       ggml_type_name(wtype), n_diff, sh.N, max_abs, max_mag, n_big);
             }
         }
-        if (fabs((double) x) > max_mag) {
-            max_mag = fabs((double) x);
-        }
-    }
-    // "materially different" = absolute error above 1e-4 of the largest |result|
-    for (int i = 0; i < N; i++) {
-        if (fabs((double) r1[i] - (double) r4[i]) > 1e-4*max_mag) {
-            n_big++;
-        }
-    }
-
-    if (n_diff == 0) {
-        printf("  %-5s BIT-IDENTICAL (%d rows, n=1 vs n=4)\n", ggml_type_name(wtype), N);
-    } else {
-        printf("  %-5s DIFFERS on %zu/%d rows (max |diff| %.3g, max |r| %.3g, %zu rows exceed 1e-4*max|r|;"
-               " first %.9g vs %.9g)\n",
-               ggml_type_name(wtype), n_diff, N, max_abs, max_mag, n_big, r1[first], r4[first]);
-    }
     }
 
     ggml_backend_free(backend);

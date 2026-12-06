@@ -540,3 +540,33 @@ batch-variant site remains on the MTP path**. Two candidates worth testing next,
 
 Honest position: this is progress with a verified kernel-level improvement and a clearly-stated
 non-result end to end. No default behaviour changed; the exactness warning stays.
+
+#### S3 — probe now covers the model's real shapes; matvec is fully invariant under the flag
+
+The probe was extended to a shape x type matrix (and one of my own bugs fixed: it had moved the weight
+and activation generation *inside* the per-call helper, so the two calls were measuring different random
+data — everything "differed" by ~20). Corrected results on CUDA0, same weights, same row, n=1 vs n=4:
+
+| shape | f32 | f16 | q8_0 | q4_0 |
+|---|---|---|---|---|
+| synthetic 4096x256 | DIFFERS 9.84e-03 | DIFFERS 8.65e-03 | identical | identical |
+| **gdn alpha/beta 5120x48** | DIFFERS 2.38e-06 (0 material) | **DIFFERS 0.11 (48/48 material)** | identical | identical |
+| gdn conv1d 10240x4 | DIFFERS 5.58e-03 | DIFFERS 0.0119 | identical | identical |
+
+With `GGML_CUDA_BATCH_INVARIANT=1`: **every shape, every type, BIT-IDENTICAL.** So the MMVF port does
+what it claims, on the real tensors, including the F16 GDN gate projections that differ by 0.11 without
+it — those are exactly `blk.N.ssm_alpha/ssm_beta` in this GGUF.
+
+**And the engine is deterministic**: two identical runs (noBI and BI) produce identical 32-token
+outputs. So the remaining 7/8 end-to-end drift is real batch-dependence, not run-to-run noise.
+
+**Therefore the remaining site is not a matmul.** With the matvec provably invariant, the candidates
+left are the ones that have separate code paths for 1 token versus 4:
+1. the **GDN recurrent update** — chunked at n>1 versus per-token at n=1 (`gated_delta_net.cu`), which
+   is an algorithmic difference, not a rounding one, and is what the reference's replay-rollback
+   mechanism exists to work around rather than to equalise;
+2. `ssm_conv1d` (F32 [4,10240], a convolution op, not MUL_MAT).
+
+That reframes the remaining work: "make speculation bit-exact" is not a dispatch-pinning job; it is the
+replay/rollback design (S3's original subject) or an explicit statement that chunked GDN at n>1 is
+numerically distinct from n=1 and the exactness warning is permanent for this architecture.

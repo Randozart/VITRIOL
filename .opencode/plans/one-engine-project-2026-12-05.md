@@ -663,3 +663,28 @@ session, both mine, both from one-off shell commands rather than the harness.
 `vitriol-server.service` is active, so flipping means stopping the live lane, changing `[server]
 launcher`, restarting, and running the checklist. Everything on the other side of that flip is now
 verified in advance.
+
+#### S1b — scoped, not implemented (and why the flags stay warnings)
+
+Investigated the three accepted-but-warned flags against the reference source. Two are implementable and
+one is kernel work, but **one of them cannot be implemented faithfully without a rework**:
+
+| flag | reference implementation | verdict |
+|---|---|---|
+| `--spec-draft-window N` | `common_params_speculative_draft::n_window`; the draft (MTP) context keeps only the last N rows so a draft pass costs the same at any depth (`arg.cpp:4215-4223`) | implementable: bounds the draft context's KV window |
+| `--spec-draft-n-max-tail N` | `draft.n_max_tail` + `spec_tail_depth = n_kv_vram_cells`; the cap becomes `tail ? n_max_tail : n_max` once `prompt.n_tokens() >= spec_tail_depth` (`server-context.cpp:215-217,473-474,1350-1351`) | **blocked**: the flag *raises* the depth above `--spec-draft-n-max`, and our per-call cap is clamped to the configured `n_max` inside the spec impl (`common/speculative.cpp:1526` and friends). A downward-only clamp would accept their argv (`n_max 3`, `tail 4`) and silently do nothing — exactly the "accepted and ignored" trap these warnings exist to avoid |
+| `--kq-mask-packed` | the reference's packed KQ-mask attention kernel | kernel work; this fork carries the unpacked path |
+
+What changed today: the three warnings now state **what** is missing and why, instead of a generic
+"not implemented" (`engine/common/arg.cpp`). Verified: 3 precise warnings emitted; their full live argv
+still parses (parity preserved).
+
+**To land `--spec-draft-n-max-tail` properly** (next session, ~1-2 h):
+1. make the per-call draft cap authoritative — `common_speculative_get_draft_params(...).n_max` must not
+   be re-clamped by `params.draft.n_max` (audit `common_speculative_impl` ctors at
+   `speculative.cpp:252,523,1048,1526`);
+2. in the server, apply `cap = tail ? n_max_tail : n_max` with
+   `tail = n_max_tail > 0 && tier_cells > 0 && prompt.n_tokens() >= tier_cells`, reading the KV tier as a
+   **param** rather than the env bridge the flag currently uses;
+3. test: a prompt below the tier drafts to `n_max`, above it to `n_max_tail`, with acceptance stats
+   unchanged for the below-tier case.

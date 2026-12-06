@@ -1659,10 +1659,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("VITRIOL_KV_VRAM_CELLS_ARG"));
     add_opt(common_arg(
         {"--kq-mask-packed"},
-        "kintsugi-reference launcher flag: packed attention mask (NOT IMPLEMENTED in this engine; accepted and ignored)",
+        "kintsugi-reference flag: packed KQ mask layout (NOT IMPLEMENTED here; accepted and ignored)",
         [](common_params & params) {
             GGML_UNUSED(params);
-            LOG_WRN("%s: --kq-mask-packed is a kintsugi-reference flag not implemented in this engine; ignored\n", __func__);
+            LOG_WRN("%s: --kq-mask-packed is not implemented: it selects the reference's packed-mask "
+                    "attention kernel, which this fork does not carry. Accepted so their launcher runs; "
+                    "the unpacked mask path is used instead.\n", __func__);
         }
     ));
     add_opt(common_arg(
@@ -4217,18 +4219,23 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     // engine does not implement it: warned once, never silently ignored.
     add_opt(common_arg(
         {"--spec-draft-window"}, "N",
-        "kintsugi-reference launcher flag: draft window (NOT IMPLEMENTED in this engine; accepted and ignored)",
+        "kintsugi-reference flag: keep only the last N rows of the draft (MTP) context so a draft pass costs the same at any depth (NOT IMPLEMENTED here; accepted and ignored)",
         [](common_params & params, int value) {
             GGML_UNUSED(params); GGML_UNUSED(value);
-            LOG_WRN("%s: --spec-draft-window is a kintsugi-reference flag not implemented in this engine; ignored\n", __func__);
+            LOG_WRN("%s: --spec-draft-window is not implemented in this engine: it trims the draft "
+                    "context's KV window in the reference engine (draft cost constant with depth). "
+                    "Accepted so their launcher runs; no effect here.\n", __func__);
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--spec-draft-n-max-tail"}, "N",
-        "kintsugi-reference launcher flag: draft depth for the tail of the window (NOT IMPLEMENTED in this engine; accepted and ignored)",
+        "kintsugi-reference flag: draft depth once the context reaches the tiered-KV host tail (NOT IMPLEMENTED here; accepted and ignored)",
         [](common_params & params, int value) {
             GGML_UNUSED(params); GGML_UNUSED(value);
-            LOG_WRN("%s: --spec-draft-n-max-tail is a kintsugi-reference flag not implemented in this engine; ignored\n", __func__);
+            LOG_WRN("%s: --spec-draft-n-max-tail is not implemented: the reference raises the draft depth "
+                    "above --spec-draft-n-max once the prompt passes the KV-tier boundary, which needs the "
+                    "per-call draft cap to be authoritative (this engine clamps to the configured n_max). "
+                    "Accepted so their launcher runs; no effect here.\n", __func__);
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(

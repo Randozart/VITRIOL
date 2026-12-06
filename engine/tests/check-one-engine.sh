@@ -127,12 +127,54 @@ check_endpoints() {
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/$ep")
         [[ "$code" == "200" ]] && ok "/$ep -> 200" || bad "/$ep -> $code"
     done
-    # documented gap: the reference engine lacks these; report rather than fail
+    # /kv-policy and /ctx/resize are POST endpoints: probing them with GET reports 404 even when they
+    # exist, so this must use POST. Report what the engine currently serving `base` answers (the
+    # reference engine has neither), without changing anything: an empty body is rejected, not applied.
     for ep in kv-policy ctx/resize; do
-        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/$ep")
-        if [[ "$code" == "200" || "$code" == "400" ]]; then ok "/$ep -> $code (present)"
-        else echo "  note  /$ep -> $code (absent on the engine currently serving $base)"; fi
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$base/$ep" \
+               -H 'Content-Type: application/json' -d '{}')
+        if [[ "$code" == "404" ]]; then
+            echo "  note  POST /$ep -> 404 (absent on the engine serving $base)"
+        else
+            ok "POST /$ep -> $code (present)"
+        fi
     done
+    # and the claim that matters for the flip: OUR engine must expose both
+    if [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]]; then
+        require_vram 9300 check_endpoints || return
+        # launch inline: run_engine() queries its corpus and kills the server before returning, so
+        # endpoints cannot be probed after it
+        local log=/tmp/one-engine-ep.log
+        if ss -ltn 2>/dev/null | grep -q ":$PORT "; then bad "port $PORT busy"; return; fi
+        env CUDA_VISIBLE_DEVICES=${ONE_ENGINE_GPU:-0} LLAMA_HEAD2=512 "$BIN/vitriol-server" -m "$MODEL" \
+            --device CUDA0 --host 127.0.0.1 --port "$PORT" -c 4096 -b 1024 -ub 128 -t 6 -ngl 99 \
+            -fa on -ctk q4_0 -ctv f16 -np 1 --no-warmup > "$log" 2>&1 &
+        local pid=$!
+        LAUNCHED_PIDS+=("$pid")
+        for _ in $(seq 1 300); do
+            curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
+            kill -0 "$pid" 2>/dev/null || { bad "engine did not start"; return; }
+            sleep 1
+        done
+        local kv_code rz_code
+        kv_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "http://127.0.0.1:$PORT/kv-policy" \
+                  -H 'Content-Type: application/json' -d '{}')
+        rz_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "http://127.0.0.1:$PORT/ctx/resize" \
+                  -H 'Content-Type: application/json' -d '{}')
+        # Both handlers exist on our engine. /ctx/resize is opt-in: 501 while VITRIOL_CTX_RESIZE is
+        # unset ("present, disabled"), 400 for an empty body once enabled. Only 404 means absent.
+        if [[ "$kv_code" != "404" && "$kv_code" != "000" ]]; then
+            ok "our engine serves POST /kv-policy (HTTP $kv_code)"
+        else
+            bad "our engine does not serve POST /kv-policy (HTTP $kv_code)"
+        fi
+        if [[ "$rz_code" != "404" && "$rz_code" != "000" ]]; then
+            ok "our engine serves POST /ctx/resize (HTTP $rz_code: 501 = opt-in disabled, 400 = enabled)"
+        else
+            bad "our engine does not serve POST /ctx/resize (HTTP $rz_code)"
+        fi
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    fi
 }
 
 # I5: the reference launcher's own argv must parse on our binary

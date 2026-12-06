@@ -633,3 +633,33 @@ the drafter we actually have, MTP on our engine is the fastest configuration mea
 Non-vacuity proven: the same binary run on CPU with the flag set exits **1** (`f32 DIFFERS 234/256 rows`),
 because the flag is CUDA-only and the CPU path genuinely differs; on CUDA0 it exits 0. So the gate can
 fail, and it does fail when invariance is absent.
+
+#### S5 preflight (2026-12-05) — the flip's benefit is real, and two probe errors corrected
+
+**The launcher path works with their model.** `HOME=<sandbox> scripts/vitriol serve --dry-run` with the
+VITRIOL engine path (no `launcher` key) resolves Kintsugi-27B cleanly and prints a fingerprint:
+`VITRIOL-FINGERPRINT model=Kintsugi-27B-12G.gguf ts=1 c=4096 kv=q4_0/f16 fa=on ub=256 …`.
+
+**The endpoints the reference engine lacks are present on ours** (probed correctly this time):
+
+| probe | reference engine (live, :8279) | ours |
+|---|---|---|
+| `POST /kv-policy` `{}` | **404** | **200** `{"floor":…,"buffer_bytes":171966464}` |
+| `POST /ctx/resize` `{}` | **404** | **501** by default (handler present, opt-in disabled), **400** with `VITRIOL_CTX_RESIZE=1` (enabled, bad body) |
+
+Two errors of mine, both now fixed in `check-one-engine.sh`, worth recording because each could have
+hidden the opposite result:
+
+1. **I probed POST-only endpoints with GET.** `GET /kv-policy` returns 404 even where the handler
+   exists. My "the live lane lacks these endpoints" conclusion was right by luck, not method.
+2. **I treated `501` as absence.** `/ctx/resize` is opt-in: 501 means "present, `VITRIOL_CTX_RESIZE`
+   unset", 400 means "enabled, bad body". Only 404 means absent.
+
+Also recurred: a manual endpoint test of mine leaked an 8.5 GiB engine and the next check failed on
+VRAM. `require_vram` caught it and said so — which is exactly what it was added for. Second leak this
+session, both mine, both from one-off shell commands rather than the harness.
+
+**S5 remains blocked on a window**: `scripts/vitriol serve` refuses a bare serve while
+`vitriol-server.service` is active, so flipping means stopping the live lane, changing `[server]
+launcher`, restarting, and running the checklist. Everything on the other side of that flip is now
+verified in advance.

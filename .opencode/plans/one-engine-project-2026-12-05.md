@@ -352,3 +352,29 @@ until the matmul paths are pinned.
 (`mmvq.cu`: cap the batch, `mmvq_batch_invariant_wide`, split 5..8 columns into two <=4 launches), then
 gate on a *harder* corpus than 8 prompts — a near-tie prompt repeated with several temperatures of 0
 and longer generations — because 8/8 has already shown it cannot distinguish a fix from luck.
+
+#### S3 discriminator attempt — inconclusive, and why
+
+Tried to separate "verify machinery" from "MTP head" by swapping the drafter:
+
+| run | tg | vs plain |
+|---|---:|---|
+| plain | 13.48 t/s | — |
+| `--spec-type ngram-mod --spec-ngram-mod-n-max 4` | 13.34 t/s | identical |
+| `--spec-type draft-mtp --spec-draft-n-max 3` | 28.17 t/s | **drift** |
+
+The ngram result is **not** evidence: 13.34 vs 13.48 t/s means lookup produced no accepted drafts on
+this prompt, so nothing was verified and "identical" is vacuous. A meaningful version needs a prompt
+where lookup actually drafts (strong repetition), or the acceptance path instrumented directly.
+
+**What is now established about the drift:**
+1. Not attention: the main model's attention always runs 1 row at the real KV length, in every arm.
+2. Not the drafter's kernel choice or the VEC/MMA dispatch (three ports tested, all reverted).
+3. Not `p_split`, not draft depth, not ubatch size.
+4. Only MTP drafts produce it; it is a single-token substitution on a near-tie.
+
+**Next discriminator (precise, cheap):** log the accept decision in `common/speculative.cpp` — for each
+verified position, the drafted token, the target argmax and the top-2 target logits. If the target
+argmax is stable and the accept test is what differs, it is the acceptance predicate; if the target
+logits themselves move between the 1-row and multi-row evaluation, it is row-dependent accumulation in
+the matmuls (the `mmvq` half of the reference's 19 sites). One instrumented run answers it.

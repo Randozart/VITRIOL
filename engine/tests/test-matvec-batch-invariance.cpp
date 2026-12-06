@@ -135,6 +135,7 @@ int main(int argc, char ** argv) {
     assert(buft != nullptr);
 
     const ggml_type wtypes[] = { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 };
+    bool any_diff = false;
 
     for (const auto & sh : shapes) {
         printf("  -- %s (K=%d, N=%d) --\n", sh.name, sh.K, sh.N);
@@ -185,6 +186,7 @@ int main(int argc, char ** argv) {
             if (n_diff == 0) {
                 printf("    %-5s BIT-IDENTICAL\n", ggml_type_name(wtype));
             } else {
+                any_diff = true;
                 printf("    %-5s DIFFERS %zu/%d rows, max |diff| %.3g (max |r| %.3g), %zu material\n",
                        ggml_type_name(wtype), n_diff, sh.N, max_abs, max_mag, n_big);
             }
@@ -192,5 +194,13 @@ int main(int argc, char ** argv) {
     }
 
     ggml_backend_free(backend);
+
+    // As a probe this always exits 0. As a GATE it is run by ctest with
+    // GGML_CUDA_BATCH_INVARIANT=1, where every shape and type must be bit-identical: that pins the
+    // batch-invariant mat-vec selection so it cannot silently regress.
+    if (getenv("GGML_CUDA_BATCH_INVARIANT") != nullptr && any_diff) {
+        printf("%s: FAIL -- batch-invariant mode is on but a shape still differs\n", __func__);
+        return 1;
+    }
     return 0;
 }

@@ -619,3 +619,17 @@ What this says:
 
 Conclusion for the lane decision: flipping the live lane to `vitriol-server` does not cost decode. With
 the drafter we actually have, MTP on our engine is the fastest configuration measured here.
+
+#### Regression gate for the mat-vec invariance (2026-12-05)
+
+`engine/tests/test-matvec-batch-invariance.cpp` is now both a probe and a ctest gate:
+
+- **by hand** (`build/bin/test-matvec-batch-invariance CUDA0`) it reports per shape and type and always
+  exits 0, so the documented non-invariance of the default path never becomes permanent red;
+- **under ctest** it runs with `GGML_CUDA_BATCH_INVARIANT=1` (set via `set_tests_properties(... ENVIRONMENT)`)
+  and **fails** if any shape or type still differs — pinning the batch-invariant MMVF selection
+  (`c75be42`) against regressions.
+
+Non-vacuity proven: the same binary run on CPU with the flag set exits **1** (`f32 DIFFERS 234/256 rows`),
+because the flag is CUDA-only and the CPU path genuinely differs; on CUDA0 it exits 0. So the gate can
+fail, and it does fail when invariance is absent.

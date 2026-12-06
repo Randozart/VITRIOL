@@ -378,3 +378,37 @@ verified position, the drafted token, the target argmax and the top-2 target log
 argmax is stable and the accept test is what differs, it is the acceptance predicate; if the target
 logits themselves move between the 1-row and multi-row evaluation, it is row-dependent accumulation in
 the matmuls (the `mmvq` half of the reference's 19 sites). One instrumented run answers it.
+
+#### S3 acceptance trace — the predicate is exact; the drift is a 0.0066-margin near-tie
+
+Instrumented `common_sampler_sample_and_accept_n` (`VITRIOL_SPEC_TRACE=1`, inert unless set): for every
+verified position it logs the drafted token, the target's own choice, whether they matched, and the
+top-2 logit gap. Result on the drifting prompt:
+
+```
+SPEC i=0 draft=2784 target=2784 match=1 argmax=2784 runnerup=22517 gap=0.8790
+SPEC i=1 draft=11   target=11   match=1 argmax=11   runnerup=25    gap=2.2802
+SPEC i=0 draft=727  target=71093 match=0 argmax=71093 runnerup=8160 gap=0.6478   <- rejection, correct
+... accepted gaps sorted: 0.0066, 0.8070, 0.8790, 2.2802, 2.8569
+```
+
+Two conclusions:
+
+1. **The acceptance predicate is correct.** Every accept has `draft == target`, every rejection has
+   `target == its own argmax`, and the sampled token equals the logged argmax throughout. There is no
+   predicate bug and no sampling-probability involvement.
+2. **The drift is a near-tie at 0.0066.** A token is accepted on a margin of 0.0066 logits. At that
+   distance any numeric difference between evaluating the token inside a 4-row verify batch and in a
+   1-row decode flips argmax; the no-draft run then legitimately picks the runner-up and the two
+   sequences diverge from there.
+
+Also measured, and it constrains where the difference can be: **batch width does not change prompt-path
+results** — `-ub 2`, `-ub 4` and `-ub 128` produce identical 32-token generations. So the matmuls are
+not row-dependent for those shapes, which leaves the decode-path reduction (mat-vec `nwarps` varies with
+`ncols_dst`, so the K-sum is split differently for 1 row and 4 rows) or the recurrent/GDN state update
+at 4 tokens as the remaining candidates.
+
+**State of S3:** five hypotheses tested, four refuted by measurement, the fifth (attention) refuted by
+geometry; the acceptance path is now positively cleared; the remaining surface is one decode-path
+reduction difference on a 0.0066 margin. That is a small, well-bounded kernel question — and it is
+worth noting that *no default was changed* and the shipped warning still tells the operator the truth.

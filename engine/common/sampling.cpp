@@ -681,9 +681,31 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
     std::vector<llama_token> result;
     result.reserve(idxs.size());
 
+    // VITRIOL_SPEC_TRACE=1: for every verified position, the drafted token, the target's own choice
+    // for that position, whether they matched, and the top-2 logit gap. This separates the two ways a
+    // greedy speculative run can diverge from a no-draft run: a target that picks a different token
+    // (row-dependent numerics) or an accept that fires on a mismatch (predicate bug). Inert unless set.
+    static const bool spec_trace = getenv("VITRIOL_SPEC_TRACE") != nullptr;
+    const llama_vocab * vocab_t = spec_trace ? llama_model_get_vocab(llama_get_model(ctx)) : nullptr;
+
     size_t i = 0;
     for (; i < draft.size(); i++) {
         const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
+
+        if (spec_trace) {
+            const float * logits = llama_get_logits_ith(ctx, idxs[i]);
+            float top1 = -INFINITY, top2 = -INFINITY;
+            llama_token a1 = -1, a2 = -1;
+            if (logits) {
+                const int n_vocab = llama_vocab_n_tokens(vocab_t);
+                for (int v = 0; v < n_vocab; v++) {
+                    if (logits[v] > top1) { top2 = top1; a2 = a1; top1 = logits[v]; a1 = v; }
+                    else if (logits[v] > top2) { top2 = logits[v]; a2 = v; }
+                }
+            }
+            LOG_WRN("%s: SPEC i=%zu draft=%d target=%d match=%d argmax=%d runnerup=%d gap=%.4f\n",
+                    __func__, i, draft[i], id, (int) (draft[i] == id), a1, a2, top1 - top2);
+        }
 
         common_sampler_accept(gsmpl, id, true);
 

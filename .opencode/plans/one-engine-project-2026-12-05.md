@@ -688,3 +688,28 @@ still parses (parity preserved).
    **param** rather than the env bridge the flag currently uses;
 3. test: a prompt below the tier drafts to `n_max`, above it to `n_max_tail`, with acceptance stats
    unchanged for the below-tier case.
+
+#### S1b — the exact blocker, verified in source (two lines, and a memory-safety reason)
+
+I said "our per-call cap is clamped" — checked it, and the mechanism is precise:
+
+1. **The stop condition makes `dp.n_max` a lower bound only** (`common/speculative.cpp:416-417`):
+   ```cpp
+   if ((params.n_max <= (int) result.size()) || (dp.n_max > 0 && dp.n_max <= (int) result.size()))
+   ```
+   drafting stops at the first of the two, i.e. effectively `min(params.n_max, dp.n_max)`. A tail depth
+   **above** `--spec-draft-n-max` therefore cannot take effect, which is exactly what their launcher asks
+   for (`--spec-draft-n-max 3 --spec-draft-n-max-tail 4`).
+2. **And allowing it is a memory question, not a clamp**: the MTP impl reserves its chained-head buffers
+   from the configured maximum (`speculative.cpp:1609-1613`):
+   ```cpp
+   this->params.n_max = std::min(this->params.n_max, n_mtp_layers);
+   c.reserve((size_t) (this->params.n_max + 1) * n_embd);
+   ```
+   so a per-call `dp.n_max` larger than that reservation would write past it.
+
+So the faithful minimal port is: construct the impl with `n_max = max(draft.n_max, draft.n_max_tail)` (so
+every reservation is sized for the largest), and make the stop condition `dp.n_max > 0 ? dp.n_max :
+params.n_max`. Two edits, one of which is buffer sizing — which is why I am not doing it at the end of a
+long session with an overflow as the failure mode. The next attempt starts from these two lines instead
+of the clamp audit.

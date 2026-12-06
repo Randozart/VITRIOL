@@ -477,3 +477,37 @@ a `ggml_nbytes`/row-size mismatch for quantized tensors) and then re-run the pro
 
 Until then the mechanism stands as: **CPU is effectively batch-invariant (8e-7 relative), CUDA is not
 (7.5e-4 relative, every row)** — measured on f32.
+
+#### S3 — ROOT CAUSE LOCATED: the batch-variant matmul is the F16/F32 path, and the GDN layers use it
+
+Fixed the probe's own bug first: `ggml_quantize_chunk` writes at `(start / n_per_row) * row_size`
+inside `dst`, so pre-offsetting `dst` as well overran the buffer — that was the segfault. With the call
+corrected, the probe now covers four weight types. On CUDA0, same row, n=1 vs n=4, bitwise:
+
+| weights | result | max abs diff | rows materially different |
+|---|---|---:|---:|
+| **f32** | **DIFFERS** | 9.84e-03 | 185/256 |
+| **f16** | **DIFFERS** | 8.65e-03 | 161/256 |
+| q8_0 | BIT-IDENTICAL | — | 0 |
+| q4_0 | BIT-IDENTICAL | — | 0 |
+
+So the **quantized** mat-vec (`mmvq`) is already batch-invariant; the **non-quantized** path
+(`mmvf`/cuBLAS) is not.
+
+Now look at what the model actually contains. `Kintsugi-27B-12G.gguf` has 144 non-quantized 2-D
+tensors: **96 F16** (`blk.N.ssm_alpha.weight`, `blk.N.ssm_beta.weight`, [5120, 48]) and **48 F32**
+(`blk.N.ssm_conv1d.weight`, [4, 10240]). Those are the **GDN gate projections and convolution** of
+every linear-attention layer — i.e. the gated-delta-net path that `qwen35`/Kintsugi runs.
+
+That closes the chain:
+
+1. the drift needs a multi-row batch — only MTP creates one through the GDN path, which is why lookup
+   and plain decoding never showed it;
+2. those GDN projections are F16/F32, the two weight types whose CUDA mat-vec is batch-variant;
+3. a ~8.7e-03 logit error at 4 rows versus 1 row flips the 0.0066 near-tie the acceptance trace found;
+4. quantized KV quantisation was a red herring — `-ctv q8_0` reproducing 8/8 was near-tie luck, exactly
+   as the earlier caution said.
+
+**Concrete fix target:** make the **non-quantized** mat-vec batch-invariant — the `mmvf`/cuBLAS path
+(the reference's `mmvf.cu` has 4 batch-invariant sites and `ggml-cuda.cu` 3). The quantized `mmvq`
+work is not needed. Gate: the probe must print `BIT-IDENTICAL` for **f16 and f32** on CUDA.

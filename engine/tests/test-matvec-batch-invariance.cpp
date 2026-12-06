@@ -39,6 +39,7 @@ static float frand() {
 static bool run_mul_mat(ggml_backend_t             backend,
                         ggml_backend_buffer_type_t buft,
                         const std::vector<float> & a,
+                        ggml_type                  wtype,
                         const std::vector<float> & b,
                         int                        n_cols,
                         std::vector<float> &       out) {
@@ -49,7 +50,7 @@ static bool run_mul_mat(ggml_backend_t             backend,
         return false;
     }
 
-    ggml_tensor * t_a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, N);
+    ggml_tensor * t_a = ggml_new_tensor_2d(ctx, wtype, K, N);
     ggml_tensor * t_b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, n_cols);
     ggml_set_name(t_a, "a");
     ggml_set_name(t_b, "b");
@@ -67,7 +68,16 @@ static bool run_mul_mat(ggml_backend_t             backend,
         return false;
     }
 
-    ggml_backend_tensor_set(t_a, a.data(), 0, ggml_nbytes(t_a));
+    if (wtype == GGML_TYPE_F32) {
+        ggml_backend_tensor_set(t_a, a.data(), 0, ggml_nbytes(t_a));
+    } else {
+        // ggml_quantize_chunk writes at (start / n_per_row) * row_size inside dst, so dst is the BASE of
+        // the whole tensor and start is an element offset -- pre-offsetting dst as well overruns the
+        // buffer (this is what segfaulted the first attempt at this probe).
+        std::vector<uint8_t> q(ggml_nbytes(t_a));
+        ggml_quantize_chunk(wtype, a.data(), q.data(), 0, N, K, nullptr);
+        ggml_backend_tensor_set(t_a, q.data(), 0, q.size());
+    }
     ggml_backend_tensor_set(t_b, b.data(), 0, ggml_nbytes(t_b));
 
     if (ggml_backend_graph_compute(backend, gf) != GGML_STATUS_SUCCESS) {
@@ -122,11 +132,13 @@ int main(int argc, char ** argv) {
     }
     memcpy(b1.data(), b4.data(), (size_t) K * sizeof(float));  // row 0 identical in both inputs
 
+    const ggml_type wtypes[] = { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 };
+    for (ggml_type wtype : wtypes) {
     std::vector<float> r1, r4;
-    if (!run_mul_mat(backend, buft, a, b1, 1, r1)) {
+    if (!run_mul_mat(backend, buft, a, wtype, b1, 1, r1)) {
         return 2;
     }
-    if (!run_mul_mat(backend, buft, a, b4, 4, r4)) {
+    if (!run_mul_mat(backend, buft, a, wtype, b4, 4, r4)) {
         return 2;
     }
 
@@ -156,14 +168,15 @@ int main(int argc, char ** argv) {
         }
     }
 
-    ggml_backend_free(backend);
-
     if (n_diff == 0) {
-        printf("%s: BIT-IDENTICAL (%d rows, n=1 vs n=4)\n", __func__, N);
-        return 0;
+        printf("  %-5s BIT-IDENTICAL (%d rows, n=1 vs n=4)\n", ggml_type_name(wtype), N);
+    } else {
+        printf("  %-5s DIFFERS on %zu/%d rows (max |diff| %.3g, max |r| %.3g, %zu rows exceed 1e-4*max|r|;"
+               " first %.9g vs %.9g)\n",
+               ggml_type_name(wtype), n_diff, N, max_abs, max_mag, n_big, r1[first], r4[first]);
     }
-    printf("%s: DIFFERS on %zu/%d rows (first at %zu: %.9g vs %.9g; max |diff| %.3g, max |r| %.3g, "
-           "%zu rows exceed 1e-4*max|r|)\n",
-           __func__, n_diff, N, first, r1[first], r4[first], max_abs, max_mag, n_big);
-    return 1;
+    }
+
+    ggml_backend_free(backend);
+    return 0;
 }

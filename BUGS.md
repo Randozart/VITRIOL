@@ -117,12 +117,14 @@ re-derive them.
   (`VITRIOL_FATTN_TRACE=1` shows the main model's attention always runs 1 row at the real KV length);
   `parallel_blocks` sizing; VEC `cols_per_block`; VEC-vs-MMA dispatch; row-dependent matmul accumulation
   for prompt shapes (`-ub 2`, `-ub 4`, `-ub 128` give identical 32-token generations).
-- **Mechanism (measured, same day)**: CUDA `MUL_MAT` is **not batch-invariant**. Probe
-  `engine/tests/test-matvec-batch-invariance.cpp` computes the same row with n=1 and n=4 and compares
-  bitwise: CPU differs on 234/256 rows but by only 1.05e-05 (no row materially), while **CUDA0 differs
-  on 256/256 rows by up to 9.84e-03** on results of magnitude ~13 — three orders of magnitude more than
-  the 0.0066 logit gap the drift occurs on. So a token verified in a 4-column batch gets different
-  logits than the same token decoded alone, and the near-tie flips.
+- **Mechanism (measured, same day)**: CUDA `MUL_MAT` is **not batch-invariant for non-quantized
+  weights**. Probe `engine/tests/test-matvec-batch-invariance.cpp` (same row, n=1 vs n=4, bitwise,
+  CUDA0): **f32 DIFFERS** (max 9.84e-03, 185/256 rows), **f16 DIFFERS** (8.65e-03, 161/256), while
+  **q8_0 and q4_0 are BIT-IDENTICAL**. CPU differs for f32 by only 1.05e-05 (nothing material).
+  The model's GDN layers are exactly the non-quantized case: 96 F16 `ssm_alpha/beta` [5120,48] and
+  48 F32 `ssm_conv1d` [4,10240]. A ~8.7e-03 logit error at 4 rows versus 1 row flips the 0.0066
+  near-tie — and only MTP creates multi-row batches through the GDN path, which is why plain decoding
+  and lookup never showed it. Quantized KV was a red herring.
 - **Status**: this is the class the reference engine solves by shipping batch-invariant kernels as an
   opt-in mode (`GGML_CUDA_BATCH_INVARIANT`, 19 sites there, 2 here). Mitigation in place: the engine
   warns when speculation meets a q4_0-family V cache. `-ctv q8_0` reproduced 8/8 — **eight samples, not

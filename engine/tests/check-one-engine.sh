@@ -237,7 +237,7 @@ check_spec_exactness() {
     echo "spec_exactness (S3)"
     [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
     # (a) the unsafe combination must WARN (truthfulness), and still run
-    local out; out=$(run_engine spec_q4 "X=1" -ctk q4_0 -ctv q4_0 --spec-type draft-mtp --spec-draft-n-max 3) \
+    local out; out=$(run_engine spec_q4 "LLAMA_HEAD2=512" -ctk q4_0 -ctv q4_0 --spec-type draft-mtp --spec-draft-n-max 3) \
         || { bad "spec+q4_0 run failed"; return; }
     local log; log=$(echo "$out" | awk '{print $4}')
     if grep -q "NOT bit-exact" "$log"; then
@@ -246,7 +246,7 @@ check_spec_exactness() {
         bad "spec + q4_0 V ran without the exactness warning"
     fi
     # (b) the exact configuration: no warning, and the golden corpus reproduces
-    out=$(run_engine spec_q8 "X=1" -ctk q8_0 -ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 3) \
+    out=$(run_engine spec_q8 "LLAMA_HEAD2=512" -ctk q8_0 -ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 3) \
         || { bad "spec+q8_0 run failed"; return; }
     log=$(echo "$out" | awk '{print $4}')
     if grep -q "NOT bit-exact" "$log"; then

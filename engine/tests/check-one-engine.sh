@@ -240,7 +240,7 @@ check_spec_exactness() {
     local out; out=$(run_engine spec_q4 "LLAMA_HEAD2=512" -ctk q4_0 -ctv q4_0 --spec-type draft-mtp --spec-draft-n-max 3) \
         || { bad "spec+q4_0 run failed"; return; }
     local log; log=$(echo "$out" | awk '{print $4}')
-    if grep -q "NOT bit-exact" "$log"; then
+    if grep -q "not bit-exact" "$log"; then
         ok "spec + q4_0 V warns that output is not bit-exact"
     else
         bad "spec + q4_0 V ran without the exactness warning"
@@ -249,10 +249,20 @@ check_spec_exactness() {
     out=$(run_engine spec_q8 "LLAMA_HEAD2=512" -ctk q8_0 -ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 3) \
         || { bad "spec+q8_0 run failed"; return; }
     log=$(echo "$out" | awk '{print $4}')
-    if grep -q "NOT bit-exact" "$log"; then
-        bad "spec + q8_0 V warned although it is the exact configuration"
+    # the warning is about the GDN kernel split, not the KV quantisation: q8_0 must warn too
+    if grep -q "not bit-exact" "$log"; then
+        ok "spec + q8_0 V also warns (the cause is the architecture, not the KV quant)"
     else
-        ok "spec + q8_0 V is silent (exact configuration)"
+        bad "spec + q8_0 V ran silently; the warning is mis-gated"
+    fi
+    # and without speculation there must be no warning at all
+    out=$(run_engine nospec_q8 "LLAMA_HEAD2=512" -ctk q8_0 -ctv q8_0) \
+        || { bad "no-spec run failed"; return; }
+    log=$(echo "$out" | awk '{print $4}')
+    if grep -q "not bit-exact" "$log"; then
+        bad "exactness warning fired without speculation"
+    else
+        ok "no warning without speculation"
     fi
 }
 

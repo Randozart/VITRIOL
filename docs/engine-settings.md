@@ -110,6 +110,15 @@ A PLE-only shard replaces the model's table; the backbone split that held it
 may then be absent from disk. Rides the fingerprint as `shard=<value>`
 because it changes the tensor set.
 
+### E-model.spec — see the exactness caveat
+On gated-delta-net models (`qwen35`, `inkling2`) speculative decoding is **not bit-exact**: the
+recurrent layers use a chunked kernel for n>1 tokens and a per-token kernel for n=1, and they do not
+give the same bits. Greedy output can therefore differ from a no-draft run (measured 1/8 prompts on
+Kintsugi-27B). The engine warns at load. `GGML_CUDA_BATCH_INVARIANT=1` fixes the mat-vec half only.
+Use speculation for speed (~2.2x), disable it when you need reproducibility.
+[Details](../engine/docs/models.md#speculative-decoding-exactness-gated-delta-net-models) ·
+[BUGS.md](../BUGS.md) entry 2.
+
 ### E-model.n_cpu_moe — `0`
 CPU-MoE: the first N layers' expert tensors live in host RAM. This is BOTH a
 placement knob and **the switch for the sparse expert upload**: the scheduler's

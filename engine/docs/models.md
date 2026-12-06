@@ -57,3 +57,32 @@ copy. Experts in a backend-specific or lazy buffer (for example a store-backed
 VITRIOL buffer) fall through to whole-tensor copies, which is correct but slower.
 
 Extra shards are not a dumping ground: the model must create every tensor the loader registers. A shard that adds a tensor the architecture does not ask for fails the load with `done_getting_tensors: wrong number of tensors; expected N, got N-1`. In practice an extra shard either carries the PLE table (the override case above) or a tensor the backbone was exported without (for example a backbone built with `--no-ple` plus a table shard).
+
+## Speculative decoding exactness (gated-delta-net models)
+
+On recurrent/linear-attention architectures (`qwen35`, `inkling2`, `inkling2_loop`) greedy speculative
+decoding is **not bit-exact** against the same prompt run without speculation. The engine says so at
+load time when you combine `--spec-type draft-mtp` (or any drafter) with such a model.
+
+Cause, measured rather than inferred: the recurrent layers run a **chunked MMA kernel for n>1 tokens**
+and a **per-token recurrent kernel for n=1**. A verify batch of 2-4 tokens therefore uses different
+arithmetic than the same tokens decoded one at a time, and the two do not produce the same bits — the
+imported kernel says so itself in `ggml/src/ggml-cuda/gated_delta_net.cu:459-466`. On a near-tie that
+flips the argmax, so one draft is accepted or rejected differently and the sequences diverge from there.
+Measured on Kintsugi-27B-12G.gguf: 1 of 8 greedy prompts, at an accepted margin of 0.0066 logits.
+
+Two things that do **not** fix it, both checked:
+
+- **KV quantisation.** `-ctv q8_0` reproducing the no-draft baseline on 8 prompts was eight samples,
+  not a property. The warning is about the architecture, not the cache type.
+- **`GGML_CUDA_BATCH_INVARIANT=1`.** It makes the mat-vec paths bit-identical across column counts
+  (verified with `engine/tests/test-matvec-batch-invariance.cpp`: f32/f16/q8_0/q4_0, including this
+  model's own GDN shapes), and it equalises the GDN *kernel split* between speculative and
+  non-speculative runs — but it does not make the chunked and per-token GDN kernels numerically equal.
+
+What does fix it is the reference engine's replay/rollback design, which accepts drafts without
+re-running the GDN path. Until that is ported, use speculation when you want the speed (~2.2x on
+Kintsugi-27B: 29-32 t/s versus 13 t/s) and disable it when you need a reproducible token sequence.
+
+`GGML_CUDA_BATCH_INVARIANT=1` is still worth setting when you want the mat-vec half exact: it costs a
+little throughput and makes `MUL_MAT` independent of the batch width.

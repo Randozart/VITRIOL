@@ -1326,31 +1326,43 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     }
 
-    // One-engine (2026-12-05): speculative decoding is only bit-exact when the V cache does not
-    // take the q4_0-family flash-attention dequant path. Measured on Kintsugi-27B-12G.gguf: with
-    // -ctv q4_0 greedy output diverges from the no-draft baseline on 1 of 8 prompts (single token
-    // flip), while -ctv f16 and -ctv q8_0 reproduce it 8/8. Root cause: that kernel's per-column
-    // arithmetic depends on the query-batch width; the reference engine fixes it by padding query
-    // rows to fixed groups of 8 under GGML_CUDA_BATCH_INVARIANT (fattn.cu:21,521,1568-1571), which
-    // this fork has not ported yet. Warn rather than silently change the operator's sampling.
-    const bool spec_active = params.speculative.has_dft() ||
-        std::any_of(params.speculative.types.begin(), params.speculative.types.end(),
-                    [](enum common_speculative_type t) { return t != COMMON_SPECULATIVE_TYPE_NONE; });
-    if (spec_active &&
-        (params.cache_type_v == GGML_TYPE_Q4_0 || params.cache_type_v == GGML_TYPE_Q4_1 ||
-         params.cache_type_v == GGML_TYPE_IQ4_NL)) {
-        LOG_WRN("%s: speculative decoding with -ctv %s is NOT bit-exact in this engine: greedy output "
-                "can differ from a no-draft run (measured 1/8 prompts on qwen35). Use -ctv f16 or q8_0 "
-                "for exact parity, or disable speculation.\n", __func__,
-                ggml_type_name(params.cache_type_v));
-    }
-
     llama_model * model = common_model_load(params.model.get_paths(), mparams);
     if (model == NULL) {
         return;
     }
 
     pimpl->model.reset(model);
+
+    // One-engine (2026-12-05): greedy speculative decoding is not bit-exact on gated-delta-net
+    // architectures. Cause, measured: the recurrent layers take a chunked MMA kernel for n>1 tokens
+    // and a per-token recurrent kernel for n=1, and the two do not produce the same bits -- our own
+    // imported kernel says so (ggml-cuda/gated_delta_net.cu:459-466). A verify batch of 2-4 tokens
+    // therefore lands on different arithmetic than the same tokens decoded one at a time; on a
+    // 0.0066-logit near-tie that flips the argmax and one draft is accepted or rejected differently.
+    //
+    // What does NOT fix it: the V-cache quantisation (that was a red herring -- -ctv q8_0 reproducing
+    // 8/8 was eight samples, not a property), and GGML_CUDA_BATCH_INVARIANT, which equalises the
+    // *kernel split* between speculative and non-speculative runs but not the numerics of the two
+    // GDN kernels. What DOES fix it is the reference engine's replay/rollback design, which never
+    // re-runs the GDN path for rejected drafts.
+    //
+    // Warn rather than silently change the operator's sampling: the tokens are valid, the sequence is
+    // just not reproducible against a no-draft run.
+    {
+        const bool spec_active = params.speculative.has_dft() ||
+            std::any_of(params.speculative.types.begin(), params.speculative.types.end(),
+                        [](enum common_speculative_type t) { return t != COMMON_SPECULATIVE_TYPE_NONE; });
+        char arch[64] = {0};
+        const bool have_arch = llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) > 0;
+        const bool gdn_arch = have_arch && (strncmp(arch, "qwen35", 6) == 0 || strncmp(arch, "inkling2", 8) == 0);
+        if (spec_active && gdn_arch) {
+            LOG_WRN("%s: speculative decoding on '%s' is not bit-exact: the recurrent layers use a "
+                    "chunked kernel for n>1 tokens and a per-token kernel for n=1, which do not give "
+                    "the same bits. Greedy output can differ from a no-draft run (measured 1/8 prompts "
+                    "on qwen35). Disable speculation if you need reproducibility; GGML_CUDA_BATCH_INVARIANT "
+                    "does not remove this (see BUGS.md).\n", __func__, arch);
+        }
+    }
 
     if (model_only) {
         return;

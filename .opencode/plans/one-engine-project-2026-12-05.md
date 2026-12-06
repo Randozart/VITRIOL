@@ -570,3 +570,24 @@ left are the ones that have separate code paths for 1 token versus 4:
 That reframes the remaining work: "make speculation bit-exact" is not a dispatch-pinning job; it is the
 replay/rollback design (S3's original subject) or an explicit statement that chunked GDN at n>1 is
 numerically distinct from n=1 and the exactness warning is permanent for this architecture.
+
+#### S3 — DECISION (owner, 2026-12-05): option A, accept and record
+
+Recorded rather than pursued:
+
+- **What is fixed and proven:** the mat-vec half. `GGML_CUDA_BATCH_INVARIANT=1` makes `MUL_MAT`
+  bit-identical across column counts for f32/f16/q8_0/q4_0, verified on the synthetic shape *and* this
+  model's real GDN tensors (`5120x48` F16 gate projections, `10240x4` F32 conv) by
+  `engine/tests/test-matvec-batch-invariance.cpp`.
+- **What is not, and cannot be by dispatch pinning:** the GDN kernel split. Chunked MMA at n>1 and the
+  per-token recurrent kernel at n=1 "do not give the same bits" — our own imported kernel says so
+  (`gated_delta_net.cu:459-466`), and `GGML_CUDA_BATCH_INVARIANT` equalises the *split* between
+  speculative and non-speculative runs, not the numerics of the two kernels.
+- **So:** greedy speculation on qwen35/inkling2 is faster and valid but not reproducible against a
+  no-draft run. The engine now warns at load, gated on the model's architecture (not on the KV cache
+  type — the q4_0 attribution was a red herring, and `-ctv q8_0` was never actually safe either).
+- **Documented for operators:** `engine/docs/models.md` ("Speculative decoding exactness") and
+  `docs/engine-settings.md` (E-model.spec). `BUGS.md` entry 2 carries the full evidence chain and the
+  list of refuted hypotheses.
+- **If we ever want it exact:** the reference's replay/rollback design, which accepts drafts without
+  re-running the GDN path. That remains the one unit that would close it, and it is S3's original scope.

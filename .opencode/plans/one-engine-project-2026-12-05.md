@@ -254,3 +254,26 @@ the FA geometry is ported.
 **Remaining S3 work (unchanged in kind, now precisely targeted):** port the query-group padding so the
 q4_0 V path is batch-invariant; then the warning can be narrowed to nothing. Test: 8/8 with
 `-ctv q4_0 --spec-draft-n-max 3`.
+
+#### S3 follow-up experiment (negative result, knob reverted)
+
+Hypothesis: our VITRIOL dispatch rule sends quantized-KV batches of <= 4 rows to the VEC kernel
+(`fattn.cu:628-635`, `VITRIOL_QUANT_KV_VEC_MAX_ROWS = 4`) and the MMA path above 4 rows, so the kernel
+choice itself might be the row-dependence. Tested by making the cutoff tunable
+(`VITRIOL_KV_VEC_MAX_ROWS`) and running verify batches on the MMA path instead:
+
+| run | tg | spec vs no-spec (same config) |
+|---|---:|---|
+| cutoff 4 (default), spec | 28.50 t/s | 7/8 |
+| cutoff 1 (MMA verify), spec | 28.19 t/s | **7/8** |
+| cutoff 4 vs cutoff 1, no-spec | 13.48 / 13.31 t/s | 8/8 (knob does not touch decode) |
+
+**Both quantized-KV paths are row-dependent**, and the knob changes neither exactness nor speed, so it
+was reverted rather than left in the tree. This matches the reference implementation, which fixes the
+problem for *both* families by padding query rows into fixed groups of 8
+(`fattn.cu:21` sets `n_q = 8` when `Q->ne[1] <= 8`; `:521`; `:1568-1571` group 9..48 queries into
+groups of 8; `fattn-common.cuh:1364,1376,1426,1434` adjust launch geometry).
+
+**Therefore S3's remaining work is exactly one thing:** pad/group the query rows for quantized-V
+attention so a 1-row decode and a 2-4 row verify run identical arithmetic. Gate unchanged: 8/8 with
+`-ctv q4_0 --spec-draft-n-max 3`, and the current warning then narrows to nothing.

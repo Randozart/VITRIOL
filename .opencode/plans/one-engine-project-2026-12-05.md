@@ -713,3 +713,43 @@ every reservation is sized for the largest), and make the stop condition `dp.n_m
 params.n_max`. Two edits, one of which is buffer sizing — which is why I am not doing it at the end of a
 long session with an overflow as the failure mode. The next attempt starts from these two lines instead
 of the clamp audit.
+
+#### S5 — FLIP ATTEMPTED (2026-12-06, authorised window) — blocked on memory parity
+
+Three flip attempts on the live lane, each rolled back within ~10 s. The lane is currently served by
+the reference engine again (`alias Lapis Occultus`, `n_ctx 229376`, `/health ok`).
+
+| attempt | profile | result |
+|---|---|---|
+| 1 | `c=229376 ub=512 kvc=112640` (their settings, no HEAD2) | fail: tiered-KV VRAM `62.0 MiB` short |
+| 2 | + `head2=512` (key did not parse — see below) | fail: tiered-KV `36.0 MiB` short |
+| 3 | + HEAD2 actually applied, `ub=128 kvc=65536` | fail: **recurrent-state cache 598.5 MiB** |
+
+**Root cause of the block: our engine's memory per context token is much larger than theirs.**
+Measured ceiling on GPU0 (10.2 GiB free) with the full flip profile (spec, tier, HEAD2, q4_0 KV):
+
+| ctx | tier | result |
+|---|---|---|
+| 32768 | 16384 | loads |
+| 49152 | 16384 | loads |
+| 65536 | 32768 | **fails (out of memory)** |
+| 98304 / 131072 / 229376 | 32768 / 65536 | fail |
+
+The live window is 229376. Our ceiling on a comparable card is ~49k, so a flip would cut Lapis's
+context by ~4x — a product regression, not a configuration detail. The blocker is structural:
+`llama-memory-recurrent.cpp` sizes the rs cache as `mem_size * (1 + n_rs_seq)` rows, i.e. **proportional
+to the window** (598.5 MiB at 229376), on top of the draft context's KV and the pp buffers. The
+reference engine serves the same model at 229376 in ~11.9 GiB.
+
+**Two launcher bugs found and fixed by the attempt** (both real, both committed):
+1. `model.head2` never parsed: the config key regex was `^([a-zA-Z_]+)`, which cannot match a digit.
+   Widened to `[a-zA-Z0-9_]+`. Without this the HEAD2 env var was silently never set.
+2. There was no way to express HEAD2 in a VITRIOL profile at all, even though the reference launcher
+   sets it by default and it frees ~600 MiB. Added `[model] head2 = N` (exported as `LLAMA_HEAD2`) and
+   `h2=` in the fingerprint.
+
+**Next unit before S5 can be retried:** close the memory gap. In order of expected value: (a) size the
+recurrent-state cache from the rollback depth rather than the whole window (the reference's
+`LLAMA_RS_REPLAY` work, partly landed here as groundwork in `38301ae`); (b) shrink the draft context's KV
+(would also implement `--spec-draft-window`); (c) reduce the pp-buffer floor. Until then the lane stays
+on the reference engine, which is the honest place for it.

@@ -419,6 +419,7 @@ CFG_SPEC_DRAFT_TYPE_V="$DEFAULT_SPEC_DRAFT_TYPE_V"
 CFG_EXPERT_COUNT="$DEFAULT_EXPERT_COUNT"
 CFG_MODEL_ALIAS="$DEFAULT_MODEL_ALIAS"
 CFG_MMPROJ="$DEFAULT_MMPROJ"
+CFG_HEAD2=""
 CFG_SHARD=""
 SHARD_ARGS=()
 CFG_CKPT_EVERY="$DEFAULT_CKPT_EVERY"
@@ -451,7 +452,9 @@ parse_config() {
             section="${BASH_REMATCH[1]}"
             continue
         fi
-        if [[ "$line" =~ ^([a-zA-Z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        # digits allowed: keys such as model.head2 would otherwise never match and would be
+        # silently ignored (2026-12-06: that made a head2 = 512 line a no-op).
+        if [[ "$line" =~ ^([a-zA-Z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
             local key="${BASH_REMATCH[1]}"
             local val="${BASH_REMATCH[2]}"
             # strip quotes
@@ -466,6 +469,7 @@ parse_config() {
                 gpu.rpc_servers)       CFG_RPC_SERVERS="$val" ;;
                 model.path)            CFG_MODEL="$val" ;;
                 model.mmproj)          CFG_MMPROJ="$val" ;;
+                model.head2)           CFG_HEAD2="$val" ;;
                 model.shard)           CFG_SHARD="$val" ;;
                 model.context)         CFG_CTX="$val" ;;
                 model.threads)         CFG_THREADS="$val" ;;
@@ -573,6 +577,10 @@ expert_count = $CFG_EXPERT_COUNT
 alias = $CFG_MODEL_ALIAS
 # Vision projector GGUF (empty = text-only) — LOAD-BEARING
 mmproj = $CFG_MMPROJ
+# Two-stage output head: keep N exact candidates in host RAM, a small copy in VRAM
+# (LLAMA_HEAD2). Frees ~600 MiB at 27B; the reference launcher sets this by default.
+# Empty = off (full-precision head entirely in VRAM).
+head2 = $CFG_HEAD2
 # Extra GGUF shard(s) loaded with the model, comma separated (--shard).
 # For Qwen4-class models this is the separate-precision PLE engram table;
 # a PLE-only shard replaces the table and may be the only file present.
@@ -815,6 +823,7 @@ config_reset() {
     CFG_REASONING_BUDGET="$DEFAULT_REASONING_BUDGET"
     CFG_MODEL="$DEFAULT_MODEL"
     CFG_MMPROJ="$DEFAULT_MMPROJ"
+    CFG_HEAD2=""
     CFG_SHARD=""
     CFG_CTX="$DEFAULT_CTX"
     CFG_THREADS="$DEFAULT_THREADS"
@@ -855,6 +864,7 @@ config_set() {
         gpu.rpc_servers)       CFG_RPC_SERVERS="$val" ;;
         model.path)            CFG_MODEL="$val" ;;
                 model.mmproj)          CFG_MMPROJ="$val" ;;
+                model.head2)           CFG_HEAD2="$val" ;;
                 model.shard)           CFG_SHARD="$val" ;;
         model.alias)           CFG_MODEL_ALIAS="$val" ;;
         model.context)         CFG_CTX="$val" ;;
@@ -2480,6 +2490,8 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
         # A shard changes the tensor set (engram precision, extra tensors), so it
         # is provenance-bearing like any other flag.
         [[ -n "${CFG_SHARD:-}" ]] && FINGERPRINT="$FINGERPRINT shard=$CFG_SHARD"
+        # Head2 frees ~600 MiB of VRAM; provenance-bearing like any other memory knob.
+        [[ -n "${CFG_HEAD2:-}" ]] && FINGERPRINT="$FINGERPRINT h2=$CFG_HEAD2"
         # Thinking state is provenance-bearing: rea=on / rb=N change the token stream.
         [[ "${REASONING:-off}" != "off" ]] && FINGERPRINT="$FINGERPRINT rea=${REASONING}"
         [[ "${REASONING_BUDGET:--1}" != "-1" ]] && FINGERPRINT="$FINGERPRINT rb=${REASONING_BUDGET}"
@@ -2585,6 +2597,8 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
 
         ENV_VERBOSE=""
         [[ "$VERBOSE" == "true" ]] && ENV_VERBOSE="VITRIOL_VERBOSE=1"
+        ENV_HEAD2=""
+        [[ -n "${CFG_HEAD2:-}" ]] && ENV_HEAD2="LLAMA_HEAD2=$CFG_HEAD2"
         ENV_PREDICTIVE_PREFETCH=""
         [[ "$PREDICTIVE_PREFETCH" == "on" ]] && ENV_PREDICTIVE_PREFETCH="VITRIOL_PREDICTIVE_PREFETCH=1"
 
@@ -2621,6 +2635,7 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
             VITRIOL_CHIMERA_MODE="$CHIMERA_MODE" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             $ENV_VERBOSE \
+$ENV_HEAD2 \
             $ENV_PREDICTIVE_PREFETCH \
             "$BINARY" \
             -m "$MODEL" \
@@ -2828,6 +2843,8 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
         # A shard changes the tensor set (engram precision, extra tensors), so it
         # is provenance-bearing like any other flag.
         [[ -n "${CFG_SHARD:-}" ]] && FINGERPRINT="$FINGERPRINT shard=$CFG_SHARD"
+        # Head2 frees ~600 MiB of VRAM; provenance-bearing like any other memory knob.
+        [[ -n "${CFG_HEAD2:-}" ]] && FINGERPRINT="$FINGERPRINT h2=$CFG_HEAD2"
         fingerprint_journal
         PREDICTIVE_PREFETCH="${CFG_PREDICTIVE_PREFETCH}"
         PIN_FIRST_N_LAYERS="${CLI_PIN_LAYERS:-${CFG_PIN_FIRST_N_LAYERS}}"
@@ -2999,6 +3016,8 @@ PLANPY
 
         ENV_VERBOSE=""
         [[ "$VERBOSE" == "true" ]] && ENV_VERBOSE="VITRIOL_VERBOSE=1"
+        ENV_HEAD2=""
+        [[ -n "${CFG_HEAD2:-}" ]] && ENV_HEAD2="LLAMA_HEAD2=$CFG_HEAD2"
         ENV_PREDICTIVE_PREFETCH=""
         [[ "$PREDICTIVE_PREFETCH" == "on" ]] && ENV_PREDICTIVE_PREFETCH="VITRIOL_PREDICTIVE_PREFETCH=1"
 
@@ -3150,6 +3169,7 @@ PLANPY
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
+$ENV_HEAD2 \
                     $ENV_PREDICTIVE_PREFETCH \
                     nohup "$SERVER_BINARY" \
                         -m "$MODEL" \
@@ -3228,6 +3248,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
+$ENV_HEAD2 \
                     $ENV_PREDICTIVE_PREFETCH \
                     nohup "$SERVER_BINARY" \
                         -m "$MODEL" \
@@ -3315,6 +3336,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
+$ENV_HEAD2 \
                     $ENV_PREDICTIVE_PREFETCH \
                     "$SERVER_BINARY" \
                         -m "$MODEL" \
@@ -3388,6 +3410,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
+$ENV_HEAD2 \
                     $ENV_PREDICTIVE_PREFETCH \
                     "$SERVER_BINARY" \
                     -m "$MODEL" \
@@ -3621,6 +3644,8 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
 
         ENV_VERBOSE=""
         [[ "$VERBOSE" == "true" ]] && ENV_VERBOSE="VITRIOL_VERBOSE=1"
+        ENV_HEAD2=""
+        [[ -n "${CFG_HEAD2:-}" ]] && ENV_HEAD2="LLAMA_HEAD2=$CFG_HEAD2"
         ENV_PREDICTIVE_PREFETCH=""
         [[ "$PREDICTIVE_PREFETCH" == "on" ]] && ENV_PREDICTIVE_PREFETCH="VITRIOL_PREDICTIVE_PREFETCH=1"
 
@@ -3642,6 +3667,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
             VITRIOL_PREDICTIVE_PREFETCH="$PREDICTIVE_PREFETCH" \
             LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             $ENV_VERBOSE \
+$ENV_HEAD2 \
             "$BENCH_BINARY" \
             -m "$MODEL" \
             "${SHARD_ARGS[@]}" \

@@ -2635,7 +2635,7 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
             VITRIOL_CHIMERA_MODE="$CHIMERA_MODE" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             $ENV_VERBOSE \
-$ENV_HEAD2 \
+${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
             $ENV_PREDICTIVE_PREFETCH \
             "$BINARY" \
             -m "$MODEL" \
@@ -3169,7 +3169,7 @@ PLANPY
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
-$ENV_HEAD2 \
+${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
                     $ENV_PREDICTIVE_PREFETCH \
                     nohup "$SERVER_BINARY" \
                         -m "$MODEL" \
@@ -3248,7 +3248,7 @@ $KV_CACHE_ARGS $FA_ARGS $SPEC_ARGS $TS_ARGS $RPC_ARGS "${ALIAS_ARGS[@]}" $REASON
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
-$ENV_HEAD2 \
+${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
                     $ENV_PREDICTIVE_PREFETCH \
                     nohup "$SERVER_BINARY" \
                         -m "$MODEL" \
@@ -3336,7 +3336,7 @@ $ENV_HEAD2 \
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
-$ENV_HEAD2 \
+${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
                     $ENV_PREDICTIVE_PREFETCH \
                     "$SERVER_BINARY" \
                         -m "$MODEL" \
@@ -3410,7 +3410,7 @@ $ENV_HEAD2 \
                     VITRIOL_MODEL_PATH="$MODEL" \
                     LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                     $ENV_VERBOSE \
-$ENV_HEAD2 \
+${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
                     $ENV_PREDICTIVE_PREFETCH \
                     "$SERVER_BINARY" \
                     -m "$MODEL" \
@@ -3667,7 +3667,7 @@ $ENV_HEAD2 \
             VITRIOL_PREDICTIVE_PREFETCH="$PREDICTIVE_PREFETCH" \
             LD_LIBRARY_PATH="${LLAMA_DIR}/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             $ENV_VERBOSE \
-$ENV_HEAD2 \
+${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
             "$BENCH_BINARY" \
             -m "$MODEL" \
             "${SHARD_ARGS[@]}" \

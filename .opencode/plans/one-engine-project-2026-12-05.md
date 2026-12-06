@@ -753,3 +753,32 @@ recurrent-state cache from the rollback depth rather than the whole window (the 
 `LLAMA_RS_REPLAY` work, partly landed here as groundwork in `38301ae`); (b) shrink the draft context's KV
 (would also implement `--spec-draft-window`); (c) reduce the pp-buffer floor. Until then the lane stays
 on the reference engine, which is the honest place for it.
+
+#### S5 — attempts 3 and 4, and the env-ordering bug (2026-12-06, same window)
+
+| attempt | profile | result |
+|---|---|---|
+| 4a | their exact profile (`c 229376 ub 512 kvc 112640`) + `head2=512` | fail: tiered-KV **62.0 MiB** short — byte-identical to attempt 1 |
+| 4b | same, after making the head2 env inline | fail again; the lane was restored within ~12 s each time |
+
+The byte-identical shortfall was the clue: **HEAD2 was never reaching the engine**. Reading
+`/proc/<pid>/environ` during a restart showed no `LLAMA_HEAD2` at all, while the same run's
+`VITRIOL-FINGERPRINT` showed `h2=512`. Cause: `ENV_HEAD2` is assigned early in the serve block, before
+the config is parsed in that scope, so it captured an empty value; the fingerprint is built later and
+sees the parsed 512. Fixed by computing the variable inline at every launch site
+(`${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2}`). **Not yet verified end-to-end** — attempts 4b still failed and
+the log cannot confirm engagement because the `two-stage head` line is INFO (suppressed without `-lv 5`),
+which is the same trap recorded in BUGS.md #6, hit for the third time today.
+
+**State:** the lane is back on the reference engine (`alias Lapis Occultus`, `n_ctx 229376`,
+`/health ok`, `launcher = kintsugi-reference`), restored in ~12 s after every attempt. I stopped at four
+attempts: the window should not absorb more outages while the verification of the env plumbing is still
+missing.
+
+**Next session, in order — no flipping until (1) and (2) pass:**
+1. Verify the env plumbing *without* touching the lane: sandbox `HOME` with the same profile at a small
+   context, `serve --detach`, then read `LLAMA_HEAD2` from `/proc/<pid>/environ`.
+2. Re-measure the ceiling with HEAD2 actually applied (attempt 1 + 602 MiB ⇒ ~540 MiB of headroom).
+3. Only then one flip attempt with their exact profile; if the rs-cache/tier allocation still fails, the
+   remaining gap is the engine's memory model (rs cache proportional to the window) and the flip waits
+   for that work.

@@ -1697,15 +1697,25 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_N_PREDICT"));
     add_opt(common_arg(
         {"-b", "--batch-size"}, "N",
-        string_format("logical maximum batch size (default: %d)", params.n_batch),
+        string_format("logical maximum batch size (default: %d, must be >= 32)", params.n_batch),
         [](common_params & params, int value) {
+            // A batch smaller than a prompt chunk makes llama_decode abort on
+            // `GGML_ASSERT(n_tokens_all <= cparams.n_batch)` (llama-context.cpp:1786) -- a hard abort
+            // with a core dump and no explanation. Reject it here instead: the server submits whole
+            // chunks, and BLAS paths assume >= 32 anyway.
+            if (value < 32) {
+                throw std::invalid_argument("batch size must be >= 32");
+            }
             params.n_batch = value;
         }
     ).set_env("LLAMA_ARG_BATCH"));
     add_opt(common_arg(
         {"-ub", "--ubatch-size"}, "N",
-        string_format("physical maximum batch size (default: %d)", params.n_ubatch),
+        string_format("physical maximum batch size (default: %d, must be <= the batch size)", params.n_ubatch),
         [](common_params & params, int value) {
+            if (value < 1) {
+                throw std::invalid_argument("ubatch size must be >= 1");
+            }
             params.n_ubatch = value;
         }
     ).set_env("LLAMA_ARG_UBATCH"));

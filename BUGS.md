@@ -85,3 +85,69 @@ are historical — reference them, never edit retroactively. Companion to
   and always returns 0; hardening polls **process liveness** (`kill -0`), not binding;
   `log_err` uses fatal-marker patterns only; launch treats a healthy port as
   already-running; `stop` kills by pid (or socket as last resort).
+
+## 2026-12-06 — one-engine work (Kintsugi lane on `vitriol-server`)
+
+Context: `.opencode/plans/one-engine-project-2026-12-05.md`. Records kept so the next session does not
+re-derive them.
+
+### 1. `-b < 32` hard-aborts the engine (core dump) — FIXED
+- **Where**: `engine/common/arg.cpp` `-b/--batch-size` had no validation;
+  `engine/src/llama-context.cpp:1786` asserts `n_tokens_all <= cparams.n_batch`.
+- **Symptom**: `vitriol-server -b 1 …` loads the model, then `Aborted (core dumped)` with
+  `GGML_ASSERT(n_tokens_all <= cparams.n_batch) failed` on the first request. The server submits whole
+  prompt chunks, so a 1-token logical batch can never satisfy the assert.
+- **Fix**: the flag now rejects `value < 32` with `error while handling argument "-b": batch size must
+  be >= 32`; `-ub` rejects `< 1` and its help text states it must be <= the batch size. Verified:
+  `-b 1` and `-b 31` error cleanly, `-b 32` parses.
+- **Not fixed**: the assert itself is still an abort rather than a returned error. Any future path that
+  submits more tokens than `n_batch` still crashes; the CLI guard only closes the user-reachable door.
+
+### 2. MTP speculative decoding is not bit-exact on near-ties — OPEN
+- **Where**: `engine/common/sampling.cpp` (`common_sampler_sample_and_accept_n`) and whatever makes a
+  4-row verify evaluation differ numerically from a 1-row decode.
+- **Symptom**: with `--spec-type draft-mtp --spec-draft-n-max 3`, greedy output diverges from a
+  no-draft run on 1 of 8 golden prompts: one token differs, then both continuations stay fluent.
+- **Evidence** (`VITRIOL_SPEC_TRACE=1`): the acceptance predicate is **correct** — every accept has
+  `draft == target`, every rejection has `target == its own argmax`, and the sampled token equals the
+  logged argmax. The accepted margins sort to `0.0066, 0.8070, 0.8790, 2.2802, 2.8569`: the drift
+  happens on a **0.0066-logit near-tie**, where any numeric difference between a 4-row verify and a
+  1-row decode flips argmax.
+- **Refuted along the way** (do not re-chase): attention/quantized-V as the site
+  (`VITRIOL_FATTN_TRACE=1` shows the main model's attention always runs 1 row at the real KV length);
+  `parallel_blocks` sizing; VEC `cols_per_block`; VEC-vs-MMA dispatch; row-dependent matmul accumulation
+  for prompt shapes (`-ub 2`, `-ub 4`, `-ub 128` give identical 32-token generations).
+- **Status**: this is the class the reference engine solves by shipping batch-invariant kernels as an
+  opt-in mode (`GGML_CUDA_BATCH_INVARIANT`, 19 sites there, 2 here). Mitigation in place: the engine
+  warns when speculation meets a q4_0-family V cache. `-ctv q8_0` reproduced 8/8 — **eight samples, not
+  a property**; on a 0.0066 margin it can still drift.
+
+### 3. `-fa off` with a quantized V cache fails with an unhelpful message — OPEN (low)
+- **Symptom**: `-fa off -ctv q4_0` loads the model then dies with
+  `failed to create_context with model …` and no cause.
+- **Cause**: V-cache quantisation requires flash attention. The requirement is real; the message is
+  not. It should be a CLI-level rejection naming the conflict.
+
+### 4. A measurement script leaked a 6.9 GiB engine and poisoned three runs — FIXED (test infra)
+- **Where**: `/tmp` harnesses used during S3, and `engine/tests/check-one-engine.sh`.
+- **Symptom**: when a run was interrupted (tool timeout), the child server survived; every later run
+  then failed with `failed to create MTP context` — indistinguishable from a code regression, and it
+  cost ~20 minutes of misattributed OOMs.
+- **Fix**: `check-one-engine.sh` keeps a `LAUNCHED_PIDS` list with an `EXIT/INT/TERM` trap and calls
+  `require_vram` before every GPU check, so an OOM is attributed to the environment. Verified: a run
+  leaves no process and the card returns to baseline.
+
+### 5. `-ngl` on a looped arch silently left the replay pass on the CPU — FIXED
+- **Where**: `engine/src/llama-model.cpp` offload reporting.
+- **Symptom**: `inkling2_loop` has 24 physical layers but 48 execution slots; `-ngl 24` put the first
+  pass on the GPU and the whole replay pass on the CPU (0.1-0.8 t/s vs ~16) with no message.
+- **Fix**: the loader now warns `looped architecture: 24 physical layers serve 48 execution slots` and
+  `-ngl 24 leaves the replay pass on the CPU; use -ngl 49 to cover every slot` (`2455392`).
+
+### 6. Non-bugs recorded to prevent re-chasing
+- **HEAD2 is not inert.** `LLAMA_HEAD2=512` engages: VRAM 9016 -> 8414 MiB, decode 13.35 -> 13.79 t/s,
+  logged as `two-stage head: stage 1 q4_0 682.0 MiB in VRAM, exact q8_0 1288.3 MiB in system RAM`. An
+  earlier note claiming it was inert was wrong twice: it grepped `head2` where the log says
+  `two-stage head`, and it inferred from a missing log line instead of a resource counter.
+- **This engine suppresses INFO unless `-lv 5`.** Absence of output is not absence of engagement —
+  always confirm with `-lv 5`, a VRAM/RSS delta, or an explicit trace.

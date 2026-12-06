@@ -290,6 +290,11 @@ set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-downlo
 
 llama_build_and_test(test-arg-parser.cpp)
 llama_build_and_test(test-shard-loader.cpp)
+# Probe, not a gate: reports whether MUL_MAT is bit-identical for n=1 vs n=4 on the selected device.
+# It currently FAILS on CUDA (and differs on CPU), which is the documented state of bug 2 in BUGS.md;
+# making it a ctest test would turn that known gap into permanent red. Run it by hand:
+#   build/bin/test-matvec-batch-invariance CUDA0
+llama_build(test-matvec-batch-invariance.cpp)
 llama_build_and_test(test-model-resolution.cpp)
 # the test serves its repos from an httplib server, and the library links it privately
 target_link_libraries(test-model-resolution PRIVATE cpp-httplib)

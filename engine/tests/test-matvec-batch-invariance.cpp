@@ -1,0 +1,169 @@
+// Bitwise batch-invariance test for MUL_MAT (one row vs four rows).
+//
+// Motivation: greedy MTP speculation on Kintsugi-27B diverges from a no-draft run on a 0.0066-logit
+// near-tie. The acceptance predicate is already proven exact, so the question is whether evaluating the
+// SAME row inside a 4-row batch yields bit-identical logits to evaluating it alone. test-backend-ops
+// compares against the CPU within a tolerance and therefore cannot answer it.
+//
+// This test computes r1 = A * b[0] (1 column) and r4 = A * B (4 columns, whose first column is the
+// same b[0]) on the same device and compares r1 against r4's first column BIT FOR BIT.
+//
+// Usage: test-matvec-batch-invariance [backend-name]   (default: the first GPU device)
+// Exit 0 = bit-identical, 1 = differs (prints the first differing element), 2 = setup problem.
+
+#include "ggml-alloc.h"
+#include "ggml-backend.h"
+#include "ggml.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#ifdef NDEBUG
+#    undef NDEBUG
+#endif
+#include <cassert>
+
+static const int K = 4096;  // inner dimension
+static const int N = 256;   // rows of the weight matrix
+
+static uint32_t lcg_state = 12345;
+
+static float frand() {
+    lcg_state = lcg_state * 1664525u + 1013904223u;
+    return (float) ((lcg_state >> 8) & 0xFFFF) / 65535.0f - 0.5f;
+}
+
+// run A*B on the device and return the result as float [N * n_cols]
+static bool run_mul_mat(ggml_backend_t             backend,
+                        ggml_backend_buffer_type_t buft,
+                        const std::vector<float> & a,
+                        const std::vector<float> & b,
+                        int                        n_cols,
+                        std::vector<float> &       out) {
+    struct ggml_init_params ip  = { 64 * 1024 * 1024, nullptr, /*.no_alloc =*/ true };
+    ggml_context *          ctx = ggml_init(ip);
+    if (!ctx) {
+        printf("ggml_init failed\n");
+        return false;
+    }
+
+    ggml_tensor * t_a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, N);
+    ggml_tensor * t_b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, n_cols);
+    ggml_set_name(t_a, "a");
+    ggml_set_name(t_b, "b");
+
+    ggml_tensor * t_r = ggml_mul_mat(ctx, t_a, t_b);
+    ggml_set_name(t_r, "r");
+
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, t_r);
+
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+    if (!buf) {
+        printf("alloc failed\n");
+        ggml_free(ctx);
+        return false;
+    }
+
+    ggml_backend_tensor_set(t_a, a.data(), 0, ggml_nbytes(t_a));
+    ggml_backend_tensor_set(t_b, b.data(), 0, ggml_nbytes(t_b));
+
+    if (ggml_backend_graph_compute(backend, gf) != GGML_STATUS_SUCCESS) {
+        printf("graph compute failed\n");
+        ggml_backend_buffer_free(buf);
+        ggml_free(ctx);
+        return false;
+    }
+
+    out.resize((size_t) N * n_cols);
+    ggml_backend_tensor_get(t_r, out.data(), 0, out.size() * sizeof(float));
+
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    return true;
+}
+
+int main(int argc, char ** argv) {
+    ggml_backend_load_all();
+
+    ggml_backend_dev_t dev = nullptr;
+    if (argc > 1) {
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            if (strstr(ggml_backend_dev_name(d), argv[1]) != nullptr) {
+                dev = d;
+                break;
+            }
+        }
+    }
+    if (!dev) {
+        dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    }
+    if (!dev) {
+        dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    }
+    assert(dev != nullptr);
+
+    printf("%s: device = %s\n", __func__, ggml_backend_dev_name(dev));
+
+    ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
+    assert(backend != nullptr);
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    assert(buft != nullptr);
+
+    std::vector<float> a((size_t) K * N), b4((size_t) K * 4), b1((size_t) K);
+    for (auto & v : a) {
+        v = frand();
+    }
+    for (auto & v : b4) {
+        v = frand();
+    }
+    memcpy(b1.data(), b4.data(), (size_t) K * sizeof(float));  // row 0 identical in both inputs
+
+    std::vector<float> r1, r4;
+    if (!run_mul_mat(backend, buft, a, b1, 1, r1)) {
+        return 2;
+    }
+    if (!run_mul_mat(backend, buft, a, b4, 4, r4)) {
+        return 2;
+    }
+
+    size_t n_diff = 0, first = SIZE_MAX, n_big = 0;
+    double max_abs = 0.0, max_mag = 0.0;
+    for (int i = 0; i < N; i++) {
+        const float x = r1[i];
+        const float y = r4[i];  // first column of the 4-column result
+        if (memcmp(&x, &y, sizeof(float)) != 0) {
+            if (n_diff == 0) {
+                first = (size_t) i;
+            }
+            n_diff++;
+            const double d = fabs((double) x - (double) y);
+            if (d > max_abs) {
+                max_abs = d;
+            }
+        }
+        if (fabs((double) x) > max_mag) {
+            max_mag = fabs((double) x);
+        }
+    }
+    // "materially different" = absolute error above 1e-4 of the largest |result|
+    for (int i = 0; i < N; i++) {
+        if (fabs((double) r1[i] - (double) r4[i]) > 1e-4*max_mag) {
+            n_big++;
+        }
+    }
+
+    ggml_backend_free(backend);
+
+    if (n_diff == 0) {
+        printf("%s: BIT-IDENTICAL (%d rows, n=1 vs n=4)\n", __func__, N);
+        return 0;
+    }
+    printf("%s: DIFFERS on %zu/%d rows (first at %zu: %.9g vs %.9g; max |diff| %.3g, max |r| %.3g, "
+           "%zu rows exceed 1e-4*max|r|)\n",
+           __func__, n_diff, N, first, r1[first], r4[first], max_abs, max_mag, n_big);
+    return 1;
+}

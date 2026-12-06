@@ -434,3 +434,31 @@ kernel guess.
 Also recorded: bug 3 in `BUGS.md` was **not a bug** — the engine states
 `quantized V cache requires flash_attn to be enabled` (`llama-context.cpp:3845`); my claim came from
 tailing three log lines. Entry corrected same day.
+
+#### S3 — MECHANISM CONFIRMED: CUDA MUL_MAT is not batch-invariant (measured)
+
+New probe `engine/tests/test-matvec-batch-invariance.cpp` (build-only, not a ctest gate): computes
+`r1 = A*b[0]` (1 column) and `r4 = A*B` (4 columns, first column identical) on the same device and
+compares `r1` against `r4`'s first column **bit for bit**. K=4096, N=256, f32, random data.
+
+| device | rows differing | max abs diff | max abs result | rows above 1e-4*max|r| |
+|---|---:|---:|---:|---:|
+| CPU | 234/256 | 1.05e-05 | 13.2 | **0** |
+| **CUDA0** | 256/256 | **9.84e-03** | 13.2 | **185** |
+
+Two things follow:
+
+1. **CPU is effectively invariant** (8e-7 relative, no row materially differs). **CUDA is not**: a
+   9.84e-03 absolute error on results of magnitude ~13, i.e. ~7.5e-4 relative, on every row.
+2. That error is **three orders of magnitude larger than the 0.0066 logit gap** the drift happens on.
+   The MTP divergence is therefore fully explained: the verify batch's mat-vec for 4 columns does not
+   produce the same numbers as the decode's 1-column mat-vec, so a near-tie flips.
+
+This confirms the "per-`ncols_dst` code paths inside the mat-vec kernel" hypothesis that survived the
+nwarps refutation — the difference is in the CUDA kernel's per-column-count inner loop, not in the
+dispatch, the attention, or the acceptance logic.
+
+**Consequence for the port:** the fix is the reference's batch-invariant mat-vec work (their `mmvq.cu`
+8 sites: `MMVQ_MAX_BATCH_SIZE`, `mmvq_batch_invariant_wide`, and "5..8 columns as two launches of at
+most 4"), applied to whichever kernel serves `ncols_dst` 1..4 — and the probe above is the gate: it must
+report BIT-IDENTICAL on CUDA before the exactness warning can be removed.

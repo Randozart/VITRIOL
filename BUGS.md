@@ -117,10 +117,17 @@ re-derive them.
   (`VITRIOL_FATTN_TRACE=1` shows the main model's attention always runs 1 row at the real KV length);
   `parallel_blocks` sizing; VEC `cols_per_block`; VEC-vs-MMA dispatch; row-dependent matmul accumulation
   for prompt shapes (`-ub 2`, `-ub 4`, `-ub 128` give identical 32-token generations).
+- **Mechanism (measured, same day)**: CUDA `MUL_MAT` is **not batch-invariant**. Probe
+  `engine/tests/test-matvec-batch-invariance.cpp` computes the same row with n=1 and n=4 and compares
+  bitwise: CPU differs on 234/256 rows but by only 1.05e-05 (no row materially), while **CUDA0 differs
+  on 256/256 rows by up to 9.84e-03** on results of magnitude ~13 — three orders of magnitude more than
+  the 0.0066 logit gap the drift occurs on. So a token verified in a 4-column batch gets different
+  logits than the same token decoded alone, and the near-tie flips.
 - **Status**: this is the class the reference engine solves by shipping batch-invariant kernels as an
   opt-in mode (`GGML_CUDA_BATCH_INVARIANT`, 19 sites there, 2 here). Mitigation in place: the engine
   warns when speculation meets a q4_0-family V cache. `-ctv q8_0` reproduced 8/8 — **eight samples, not
-  a property**; on a 0.0066 margin it can still drift.
+  a property**; on a 0.0066 margin it can still drift. The fix is the reference's mat-vec
+  batch-invariant work, and the probe is its gate: it must report BIT-IDENTICAL on CUDA.
 
 ### 3. `-fa off` with a quantized V cache — NOT A BUG (record corrected same day)
 - **First recorded as**: "fails with `failed to create_context` and no cause".

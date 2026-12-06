@@ -25,6 +25,25 @@ fail=0
 ok()  { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n' "$1"; fail=1; }
 
+# Never leak an engine: a check that is interrupted (tool timeout, Ctrl-C) used to leave a
+# multi-GiB server holding the card, and every later run then failed with an OOM that looked
+# like a regression. 2026-12-05 incident: a leaked server held 6.9 GiB of GPU0.
+LAUNCHED_PIDS=()
+cleanup_engines() { for p in "${LAUNCHED_PIDS[@]:-}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; }
+trap cleanup_engines EXIT INT TERM
+
+# Refuse to measure on a card that cannot hold the run: an OOM must be attributed to the
+# environment (desktop tenants, a leaked process) rather than to the change under test.
+require_vram() { # $1 mib needed, $2 label
+    local need=${1:-9500} free
+    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i "${ONE_ENGINE_GPU:-0}" 2>/dev/null || echo 0)
+    if (( free < need )); then
+        bad "$2: only ${free} MiB free on GPU${ONE_ENGINE_GPU:-0}, need ${need} (close tenants or a leaked server)"
+        return 1
+    fi
+    return 0
+}
+
 # run one server, echo "<vram_mib> <tg> <ids-file>"; never leaves a process behind
 run_engine() { # $1 label, $2 env string, rest: extra args
     local label="$1" envs="$2"; shift 2
@@ -36,6 +55,7 @@ run_engine() { # $1 label, $2 env string, rest: extra args
         -c 8192 -b 1024 -ub 128 -t 6 -ngl 99 -fa on -ctk q4_0 -ctv q4_0 -np 1 \
         --no-warmup -lv 5 "$@" > "$log" 2>&1 &
     local pid=$!
+    LAUNCHED_PIDS+=("$pid")
     for _ in $(seq 1 300); do
         curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
         kill -0 $pid 2>/dev/null || { echo "died: $(tail -3 "$log" | tr '\n' ' ')"; return 1; }
@@ -145,6 +165,7 @@ PYARGV
 check_kv_tier() {
     echo "kv_tier (I4)"
     [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
+    require_vram 9500 check_kintsugi_loads || return
     local out; out=$(run_engine tier "X=1" --kv-vram-cells 4096) || { bad "engine did not start"; return; }
     local log; log=$(echo "$out" | awk '{print $4}')
     if grep -q "tiered KV: cells \[0, 4096) VRAM" "$log"; then
@@ -166,6 +187,7 @@ check_golden_corpus() {
         --host 127.0.0.1 --port "$PORT" -c 8192 -b 1024 -ub 128 -t 6 -ngl 99 -fa on \
         -ctk q4_0 -ctv q4_0 -np 1 --no-warmup > "$log" 2>&1 &
     local pid=$!
+    LAUNCHED_PIDS+=("$pid")
     for _ in $(seq 1 300); do
         curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
         kill -0 $pid 2>/dev/null || { bad "engine died"; return; }
@@ -198,6 +220,7 @@ PYGOLD
 check_gdn_raw() {
     echo "gdn_raw (I4)"
     [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
+    require_vram 9500 check_kintsugi_loads || return
     local out; out=$(run_engine gdnraw "X=1") || { bad "engine did not start"; return; }
     local log; log=$(echo "$out" | awk '{print $4}')
     if grep -q "GDN gates: raw (activations folded into the kernel)" "$log"; then

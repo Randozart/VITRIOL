@@ -277,3 +277,37 @@ groups of 8; `fattn-common.cuh:1364,1376,1426,1434` adjust launch geometry).
 **Therefore S3's remaining work is exactly one thing:** pad/group the query rows for quantized-V
 attention so a 1-row decode and a 2-4 row verify run identical arithmetic. Gate unchanged: 8/8 with
 `-ctv q4_0 --spec-draft-n-max 3`, and the current warning then narrows to nothing.
+
+#### S3 attempt log — 2026-12-05 (four hypotheses, one instrument, three refutations)
+
+Added `VITRIOL_FATTN_TRACE=1` to `ggml/src/ggml-cuda/fattn.cu`: one env-gated WARN line per distinct
+(kernel, rows, KV heads, KV length, K/V type, mask) so the geometry chosen for a 1-row decode can be
+compared with a verify batch. Inert unless the env var is set. **This is the durable output of the
+session** — it turned a guess into a measurement:
+
+```
+no speculation : FATTN kernel=100 rows=1 nkv=8192 K=q4_0 V=q4_0     (decode)
+with MTP n=3   : FATTN kernel=400 rows=2 nkv=256  K=q4_0 V=q4_0     (verify)
+                 FATTN kernel=400 rows=4 nkv=256  K=q4_0 V=q4_0
+enum: 100 = VEC, 200 = TILE, 400 = MMA_F16
+```
+
+So a token decoded alone runs the **VEC** kernel and the same token verified in a speculative batch
+runs **MMA_F16**. That is the difference the drift comes from.
+
+| hypothesis | test | result |
+|---|---|---|
+| parallel-block sizing (their `fattn-common.cuh:1426-1450`) | ported, 4-arm run with `GGML_CUDA_BATCH_INVARIANT=1` | **refuted**: spec still 7/8; inert for decode (8/8) — reverted |
+| VEC column pinning (`cols_per_block=1` for all rows) | ported | **refuted** on its own — reverted |
+| VEC-vs-MMA dispatch (their `fattn.cu:519-523`: force VEC for ≤8 rows) | ported; trace confirms `kernel=100` for rows 1/2/4/8 | **dispatch fixed, drift remains** — reverted, because it changed decode output (BI 7/8 vs non-BI) without fixing spec |
+| the drift is inside the attention kernel's own math | — | **still open**: with the dispatch unified the output still drifts, so the remaining difference is `launch_fattn` geometry (nbatch_fa / nthreads / ntiles) for multi-row batches, or the q4_0 dequant path |
+
+Next step (precise): extend the trace to print `nbatch_fa`, `nthreads`, `ntiles_x`, `ntiles_KV`,
+`parallel_blocks` and diff the 1-row against the 4-row call. Only then choose the knob. The trace
+already prints the decisive field (kernel id); the geometry fields are the missing half.
+
+**Test-infrastructure defect fixed this session** (it cost ~20 min of misattributed OOMs): a check that
+was interrupted left a 6.9 GiB `vitriol-server` running, and every later run then failed with
+`failed to create MTP context` — which reads exactly like a code regression. `check-one-engine.sh` now
+keeps a `LAUNCHED_PIDS` list with an `EXIT INT TERM` trap, and every GPU check calls `require_vram`
+so an OOM is attributed to the environment (desktop tenants, leaked server) rather than to the change.

@@ -5,6 +5,8 @@
 #include "fattn-vec.cuh"
 #include "fattn.cuh"
 
+#include <set>
+
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 __launch_bounds__(256, 1)
 static __global__ void flash_attn_mask_to_sparse_indices(
@@ -720,6 +722,27 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
     GGML_ASSERT(V != nullptr);
 
     const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(device, dst);
+
+    // VITRIOL_FATTN_TRACE=1: one line per distinct (kernel, rows, kv type) so the geometry chosen for
+    // a 1-row decode can be compared with the geometry chosen for a speculative verify batch. This is
+    // the diagnostic for the exactness work: identical geometry means any drift is inside the kernel
+    // math, different geometry names the knob to fix. Inert unless the env var is set.
+    {
+        static const bool trace = getenv("VITRIOL_FATTN_TRACE") != nullptr;
+        if (trace) {
+            static std::set<std::string> seen;
+            const ggml_tensor * Q = dst->src[0];
+            const ggml_tensor * K = dst->src[1];
+            const ggml_tensor * V = dst->src[2];
+            char buf[256];
+            snprintf(buf, sizeof(buf), "kernel=%d rows=%lld kvh=%lld nkv=%lld K=%s V=%s mask=%d",
+                     (int) kernel, (long long) Q->ne[1], (long long) K->ne[2], (long long) K->ne[1],
+                     ggml_type_name(K->type), ggml_type_name(V->type), dst->src[3] != nullptr);
+            if (seen.insert(buf).second) {
+                GGML_LOG_WARN("%s: FATTN %s\n", __func__, buf);
+            }
+        }
+    }
 
     bool need_f16_K = false;
     bool need_f16_V = false;

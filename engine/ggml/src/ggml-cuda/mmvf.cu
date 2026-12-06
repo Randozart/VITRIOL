@@ -810,6 +810,13 @@ bool ggml_cuda_should_use_mmvf(enum ggml_type type, int cc, const int64_t * src0
         case GGML_TYPE_F32:
             if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
                 if (ampere_mma_available(cc)) {
+                    // PROVENANCE: kintsugi-engine 8f12baacf (MIT), mmvf.cu batch-invariant selection.
+                    // Batch-invariant mode keeps every 2-D matrix on the same kernel for 1..8 columns;
+                    // otherwise n=1 takes MMVF and n>3 falls through to cuBLAS, whose accumulation
+                    // differs by ~1e-2 (measured: test-matvec-batch-invariance).
+                    if (ggml_cuda_batch_invariant()) {
+                        return ne11 <= MMVF_MAX_BATCH_SIZE;
+                    }
                     return ne11 <= 3;
                 }
                 if (cc >= GGML_CUDA_CC_TURING) {
@@ -827,6 +834,10 @@ bool ggml_cuda_should_use_mmvf(enum ggml_type type, int cc, const int64_t * src0
             if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
                 const bool src0_small = (src0_ne[1] <= 512 || src0_ne[2]*src0_ne[3] == 1);
                 if (ampere_mma_available(cc)) {
+                    // batch-invariant: the same kernel for 1..8 columns (see the F32 note above)
+                    if (ggml_cuda_batch_invariant()) {
+                        return src0_small && ne11 <= MMVF_MAX_BATCH_SIZE;
+                    }
                     return src0_small && ne11 == 1;
                 }
                 if (cc >= GGML_CUDA_CC_ADA_LOVELACE) {
@@ -853,6 +864,10 @@ bool ggml_cuda_should_use_mmvf(enum ggml_type type, int cc, const int64_t * src0
             if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
                 const bool src0_small = (src0_ne[1] <= 512 || src0_ne[2]*src0_ne[3] == 1);
                 if (ampere_mma_available(cc)) {
+                    // batch-invariant: the same kernel for 1..8 columns (see the F32 note above)
+                    if (ggml_cuda_batch_invariant()) {
+                        return src0_small && ne11 <= MMVF_MAX_BATCH_SIZE;
+                    }
                     return src0_small && ne11 == 1;
                 }
                 if (cc >= GGML_CUDA_CC_ADA_LOVELACE) {

@@ -511,3 +511,32 @@ That closes the chain:
 **Concrete fix target:** make the **non-quantized** mat-vec batch-invariant — the `mmvf`/cuBLAS path
 (the reference's `mmvf.cu` has 4 batch-invariant sites and `ggml-cuda.cu` 3). The quantized `mmvq`
 work is not needed. Gate: the probe must print `BIT-IDENTICAL` for **f16 and f32** on CUDA.
+
+#### S3 — MMVF batch-invariant selection ported (probe passes, end-to-end drift persists)
+
+Ported the reference's batch-invariant mat-vec selection into `ggml/src/ggml-cuda/mmvf.cu`: in
+`ggml_cuda_batch_invariant()` mode the F32/F16/BF16 NVIDIA-Ampere branches keep every 2-D matrix on
+MMVF for up to `MMVF_MAX_BATCH_SIZE` (8) columns, instead of `ne11 <= 3` (f32) / `ne11 == 1` (f16/bf16).
+That is the reference's own rule (`mmvf.cu:826-861`), whose comment names our case: *"a few dozen rows
+(the qwen35 gated-delta-net gate projections) run faster as a mat-vec than through the tensor-core path
+at 2 to 8 columns"*.
+
+**Probe gate: PASSES.** With `GGML_CUDA_BATCH_INVARIANT=1` all four weight types are BIT-IDENTICAL for
+n=1 vs n=4. Without it f32/f16 still differ, so the default path is unchanged.
+
+**End-to-end gate: FAILS.** Fresh 4-arm run (all arms completed, stale results deleted):
+
+| comparison | result |
+|---|---|
+| BI no-spec vs BI spec | 7/8 |
+| noBI no-spec vs noBI spec | 7/8 |
+| BI no-spec vs noBI no-spec | 7/8 (mode changes decode output, as expected) |
+
+So pinning MMVF fixes *a* batch-variant path (measured at kernel level) but **at least one more
+batch-variant site remains on the MTP path**. Two candidates worth testing next, both cheap:
+1. the GDN gate projections may not reach `should_use_mmvf` at all — check whether they are MUL_MAT
+   with the weight as `src0` (our patch) or arrive via `src1` / the MMA path;
+2. `ssm_conv1d` (F32, [4, 10240]) and the recurrent state update at 4 tokens.
+
+Honest position: this is progress with a verified kernel-level improvement and a clearly-stated
+non-result end to end. No default behaviour changed; the exactness warning stays.

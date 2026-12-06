@@ -591,3 +591,31 @@ Recorded rather than pursued:
   list of refuted hypotheses.
 - **If we ever want it exact:** the reference's replay/rollback design, which accepts drafts without
   re-running the GDN path. That remains the one unit that would close it, and it is S3's original scope.
+
+#### S4 — like-for-like draft measurement (2026-12-05)
+
+Same model, same engine (ours), same card, same corpus, greedy, HEAD2 on, `-c 8192 -ub 128 -ngl 99
+-fa on -ctk/ctv q4_0`:
+
+| configuration | tg (median of 8 prompts) | vs no-spec |
+|---|---:|---:|
+| no speculation | 13.19 t/s | 1.0x |
+| **`--spec-type draft-mtp --spec-draft-n-max 3`** | **29.99 t/s** | **2.27x** |
+| `--spec-type draft-dspark` + their `dflash-Qwen3.8-27B-Q4_0.gguf`, `n_max 2`, draft KV q4_0 | 19.21 t/s | 1.46x |
+| same drafter, `n_max 4` / `n_max 7` | **cannot load** | — |
+
+The depth-4/7 arms fail in the drafter's own allocation (`llama_model_load: error loading model:
+unable to allocate CUDA0 buffer` for `dflash-...gguf`), even at `-c 4096`: the 1.04 GiB drafter plus its
+context does not fit next to the main model on a 12 GB card with the desktop resident. Their published
+**37.7 t/s @4k** is a 4070 running draft depth 7 with their replay path — not reproducible here.
+
+What this says:
+1. **Our MTP path is the better drafter on this hardware**: 29.99 t/s versus 19.21 for the DFlash2
+   drafter we have, at 2.27x over no-draft.
+2. Their headline number is out of reach for a **configuration** reason (draft depth needs VRAM we do
+   not have with the desktop resident), not because our engine is slower.
+3. Both speculators show the same 7/8 near-tie drift, which is consistent with the GDN cause — it is
+   the architecture, not the drafter.
+
+Conclusion for the lane decision: flipping the live lane to `vitriol-server` does not cost decode. With
+the drafter we actually have, MTP on our engine is the fastest configuration measured here.

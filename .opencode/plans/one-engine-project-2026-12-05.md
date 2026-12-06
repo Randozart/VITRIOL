@@ -462,3 +462,18 @@ dispatch, the attention, or the acceptance logic.
 8 sites: `MMVQ_MAX_BATCH_SIZE`, `mmvq_batch_invariant_wide`, and "5..8 columns as two launches of at
 most 4"), applied to whichever kernel serves `ncols_dst` 1..4 — and the probe above is the gate: it must
 report BIT-IDENTICAL on CUDA before the exactness warning can be removed.
+
+#### S3 probe caveat + next refinement (recorded, not yet done)
+
+The committed probe uses **f32 weights**, which on CUDA may be served by a different kernel family
+(cuBLAS/SGEMM or `mmvf`) than the model's **quantized** weights (`mmvq`). So the 9.84e-03 figure proves
+that *a* matmul path is not batch-invariant, not yet that the quantized one the model uses is.
+
+Attempted extension to Q8_0/Q4_0 weights (quantise the f32 source with `ggml_quantize_chunk` into the
+tensor's own layout) **segfaults before its output flushes** — location unknown, and it was reverted
+rather than shipped crashing. Next step: bisect that (likely the `ggml_quantize_chunk` call signature or
+a `ggml_nbytes`/row-size mismatch for quantized tensors) and then re-run the probe for
+`Q8_0`/`Q4_0`, because that is the case the model actually exercises.
+
+Until then the mechanism stands as: **CPU is effectively batch-invariant (8e-7 relative), CUDA is not
+(7.5e-4 relative, every row)** — measured on f32.

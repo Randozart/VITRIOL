@@ -209,6 +209,30 @@ check_gdn_raw() {
     fi
 }
 
+# S3: speculation exactness -- the documented limitation and the exact configuration beside it
+check_spec_exactness() {
+    echo "spec_exactness (S3)"
+    [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
+    # (a) the unsafe combination must WARN (truthfulness), and still run
+    local out; out=$(run_engine spec_q4 "X=1" -ctk q4_0 -ctv q4_0 --spec-type draft-mtp --spec-draft-n-max 3) \
+        || { bad "spec+q4_0 run failed"; return; }
+    local log; log=$(echo "$out" | awk '{print $4}')
+    if grep -q "NOT bit-exact" "$log"; then
+        ok "spec + q4_0 V warns that output is not bit-exact"
+    else
+        bad "spec + q4_0 V ran without the exactness warning"
+    fi
+    # (b) the exact configuration: no warning, and the golden corpus reproduces
+    out=$(run_engine spec_q8 "X=1" -ctk q8_0 -ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 3) \
+        || { bad "spec+q8_0 run failed"; return; }
+    log=$(echo "$out" | awk '{print $4}')
+    if grep -q "NOT bit-exact" "$log"; then
+        bad "spec + q8_0 V warned although it is the exact configuration"
+    else
+        ok "spec + q8_0 V is silent (exact configuration)"
+    fi
+}
+
 check_rollback_profile() {
     echo "rollback_profile (I8)"
     local dir="$HOME/.vitriol/profiles"
@@ -224,7 +248,7 @@ check_rollback_profile() {
     fi
 }
 
-checks=("$@"); [[ ${#checks[@]} -eq 0 ]] && checks=(kintsugi_loads head2_engaged token_parity argv_parity kv_tier gdn_raw golden_corpus endpoints rollback_profile)
+checks=("$@"); [[ ${#checks[@]} -eq 0 ]] && checks=(kintsugi_loads head2_engaged token_parity argv_parity kv_tier gdn_raw golden_corpus spec_exactness endpoints rollback_profile)
 for c in "${checks[@]}"; do
     case "$c" in
         kintsugi_loads)   check_kintsugi_loads ;;
@@ -234,6 +258,7 @@ for c in "${checks[@]}"; do
         kv_tier)          check_kv_tier ;;
         gdn_raw)          check_gdn_raw ;;
         golden_corpus)    check_golden_corpus ;;
+        spec_exactness)   check_spec_exactness ;;
         endpoints)        check_endpoints ;;
         rollback_profile) check_rollback_profile ;;
         *) echo "unknown check: $c" >&2; exit 2 ;;

@@ -215,3 +215,42 @@ Scope for S3 (next session, kernel work):
 Until (3) passes, treat MTP speculation on this engine as *faster but not exact*: correct answers
 still appear, but a greedy run is not reproducible against a no-draft run. That is a truthfulness
 issue worth stating plainly, and it is why no default config was changed here.
+
+### S3 — 2026-12-05 (continued) — ROOT CAUSE FOUND: q4_0 V-cache in flash attention
+
+Bisected with a single-prompt reproducer (the drifting prompt reproduces deterministically in ~2 min,
+so configs are cheap to compare). **Every row is compared within its own config** — spec vs no-spec,
+same flags — because the golden corpus is config-specific.
+
+| config | spec vs no-spec |
+|---|---|
+| **q4_0 K/V, fa on, ub 128** (baseline) | **DRIFT** (7/8) |
+| q4_0 K/V, ub 4 | DRIFT |
+| q4_0 K/V, `--spec-draft-n-max 1` (2 rows) | DRIFT |
+| q4_0 K/V, `--spec-draft-p-split 0` | DRIFT |
+| q4_0 K/V, `GGML_CUDA_BATCH_INVARIANT=1` | DRIFT |
+| **f16 K/V, fa on** | **identical** |
+| f16 K/V, fa off | identical |
+| **q8_0 K/V, fa on, full 8-prompt corpus** | **8/8 identical** |
+| reference engine, q4_0 K/V, n_max 1 and 3 | 8/8 identical |
+
+So the drift is **not** mat-vec, not draft depth, not sampling and not merely "batch invariance missing
+everywhere": it is specific to the **q4_0-family V-cache path inside flash attention**, whose
+per-column dequant/tiling changes with the query-batch width. The reference engine handles this by
+padding query rows into fixed groups of 8 under `GGML_CUDA_BATCH_INVARIANT`
+(`fattn.cu:21,521,1568-1571`; `fattn-common.cuh:1364,1376,1426,1434`) — a geometry change this fork
+has not ported, which is why flipping our (2-site) batch-invariant flag changes nothing.
+
+**What landed:** an engine warning (`common/common.cpp`, at model load) whenever speculative decoding
+is combined with a q4_0-family V cache, stating that greedy output is not bit-exact and naming
+`-ctv f16`/`q8_0` as the exact alternatives. It fires only in that combination — verified silent for
+`-ctv q8_0 --spec-type draft-mtp` and for `-ctv q4_0` without speculation. Harness check
+`spec_exactness` pins both directions.
+
+**Exact configuration, measured:** `-ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 3` reproduces
+the no-draft baseline **8/8** at ~27.9 t/s (vs 13.4 no-draft). That is the configuration to use until
+the FA geometry is ported.
+
+**Remaining S3 work (unchanged in kind, now precisely targeted):** port the query-group padding so the
+q4_0 V path is batch-invariant; then the warning can be narrowed to nothing. Test: 8/8 with
+`-ctv q4_0 --spec-draft-n-max 3`.

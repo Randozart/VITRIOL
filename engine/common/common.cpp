@@ -1326,6 +1326,25 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     }
 
+    // One-engine (2026-12-05): speculative decoding is only bit-exact when the V cache does not
+    // take the q4_0-family flash-attention dequant path. Measured on Kintsugi-27B-12G.gguf: with
+    // -ctv q4_0 greedy output diverges from the no-draft baseline on 1 of 8 prompts (single token
+    // flip), while -ctv f16 and -ctv q8_0 reproduce it 8/8. Root cause: that kernel's per-column
+    // arithmetic depends on the query-batch width; the reference engine fixes it by padding query
+    // rows to fixed groups of 8 under GGML_CUDA_BATCH_INVARIANT (fattn.cu:21,521,1568-1571), which
+    // this fork has not ported yet. Warn rather than silently change the operator's sampling.
+    const bool spec_active = params.speculative.has_dft() ||
+        std::any_of(params.speculative.types.begin(), params.speculative.types.end(),
+                    [](enum common_speculative_type t) { return t != COMMON_SPECULATIVE_TYPE_NONE; });
+    if (spec_active &&
+        (params.cache_type_v == GGML_TYPE_Q4_0 || params.cache_type_v == GGML_TYPE_Q4_1 ||
+         params.cache_type_v == GGML_TYPE_IQ4_NL)) {
+        LOG_WRN("%s: speculative decoding with -ctv %s is NOT bit-exact in this engine: greedy output "
+                "can differ from a no-draft run (measured 1/8 prompts on qwen35). Use -ctv f16 or q8_0 "
+                "for exact parity, or disable speculation.\n", __func__,
+                ggml_type_name(params.cache_type_v));
+    }
+
     llama_model * model = common_model_load(params.model.get_paths(), mparams);
     if (model == NULL) {
         return;

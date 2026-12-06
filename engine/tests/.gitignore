@@ -1,6 +1,8 @@
 *
 !*.*
 !snapshots/
+!golden/
+!golden/*.json
 *.o
 ggml-common.h
 **/*.swp

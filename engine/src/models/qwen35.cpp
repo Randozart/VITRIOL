@@ -6,6 +6,8 @@ static llm_escha_tables escha_tables_of(const llama_model & model) {
 }
 #include "llama-memory-recurrent.h"
 
+#include <mutex>
+
 void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
     // Present only in trellis-coded checkpoints. Absent -> 0 -> every projection is
     // loaded and built exactly as before, which is what keeps the 27B byte-identical.
@@ -466,6 +468,17 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
         const bool raw = !raw_gates_disable && on_gpu &&
             model.layers[il].ssm_dt && model.layers[il].ssm_dt->type == GGML_TYPE_F32 &&
             model.layers[il].ssm_a  && model.layers[il].ssm_a->type  == GGML_TYPE_F32;
+        {   // I4 (one-engine): say which GDN path this layer takes, once per process.
+            static std::once_flag once;
+            std::call_once(once, [&] {
+                LLAMA_LOG_INFO("%s: GDN gates: %s (layer %d, dt=%s, a=%s, dev=%s)\n", __func__,
+                    raw ? "raw (activations folded into the kernel)" : "activated (elementwise ops in the graph)",
+                    il,
+                    model.layers[il].ssm_dt ? ggml_type_name(model.layers[il].ssm_dt->type) : "none",
+                    model.layers[il].ssm_a  ? ggml_type_name(model.layers[il].ssm_a->type)  : "none",
+                    gdn_dev ? ggml_backend_dev_name(gdn_dev) : "none");
+            });
+        }
         if (raw) {
             gdn_raw_beta    = beta_raw;
             gdn_raw_alpha   = ggml_reshape_4d(ctx0, alpha, 1, num_v_heads, n_seq_tokens, n_seqs);

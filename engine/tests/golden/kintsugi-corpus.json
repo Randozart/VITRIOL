@@ -1,0 +1,65 @@
+{
+  "note": "Golden corpus for the one-engine project (I7). Regenerate ONLY after an intentional output change, and record why in the plan.",
+  "captured_at": "2026-12-06T09:26:18",
+  "model": "/home/randozart/kintsugi/models/Kintsugi-27B-12G.gguf",
+  "model_bytes": 10546687168,
+  "params": {
+    "n_predict": 32,
+    "temperature": 0,
+    "ctx": 8192,
+    "ub": 128,
+    "ngl": 99,
+    "fa": true,
+    "kv": "q4_0/q4_0"
+  },
+  "items": [
+    {
+      "prompt": "Write a Python function that returns the sum of two numbers.",
+      "content_sha256": "1217cb651e20c3ad9095bd17e3f284b0d561d3a686e2090311df13981329b9a0",
+      "content": "\n\n```python\ndef add(a, b):\n    \"\"\"Return the sum of two numbers.\"\"\"\n    return a + b\n```\n\n**Usage example",
+      "predicted_n": 32
+    },
+    {
+      "prompt": "What is the capital of France? Answer in one word.",
+      "content_sha256": "b1098d691672b55e98767ac84c6d8375f7bcc0d78154c861ea70ac2ff66e0ba7",
+      "content": "\n\nParis",
+      "predicted_n": 3
+    },
+    {
+      "prompt": "Explain in one sentence what a hash table is.",
+      "content_sha256": "15324b6af6479c6f82565e9f200f2926a3ad644d9043b2e6d88b2e086499c133",
+      "content": "\n\nA hash table is a data structure that uses a hash function to map keys to indices in an array, enabling efficient insertion, deletion, and lookup operations.",
+      "predicted_n": 32
+    },
+    {
+      "prompt": "def fib(n):  # complete the function",
+      "content_sha256": "03f62da26892b56cc4e30cddf3acc1042f7dbfea2787e7c4958d91436013cc47",
+      "content": "\n    if n == 0:\n        return 0\n    elif n == 1:\n        return 1\n    else:\n       ",
+      "predicted_n": 32
+    },
+    {
+      "prompt": "List three prime numbers above 100.",
+      "content_sha256": "4a0ec92ded48f6066b4fd26aa557ea95a285d8ae9bbfcefad734724d16b6ee3d",
+      "content": "\n\nHere are three prime numbers greater than 100:\n\n1. **101**\n2. **103**\n3.",
+      "predicted_n": 32
+    },
+    {
+      "prompt": "Translate 'good morning' into German.",
+      "content_sha256": "b6f812297a6984eb6c9082bbda4e9c1c0e49adff03ae8fc2e1548a6519d1421b",
+      "content": "\n\nThe translation of \"good morning\" into German is **\"Guten Morgen.\"**\n\nThis is the standard and most common way to greet someone in the morning",
+      "predicted_n": 32
+    },
+    {
+      "prompt": "What does HTTP status 404 mean?",
+      "content_sha256": "dd4fd90307dfc0ec8df8952c3ae58410c738c40098a612bce121522549e06c73",
+      "content": "\n\nHTTP status 404 means \"Not Found.\" This status code indicates that the server cannot find the requested resource. In other words, the URL you",
+      "predicted_n": 32
+    },
+    {
+      "prompt": "Write the first line of a CSV header for name, age and city.",
+      "content_sha256": "c8025992b69b99b47eeca9fa6a5550967b343270ddb7fc2ad7afe5c030fbb6e2",
+      "content": "\n\n<think>\nThe user wants the first line of a CSV header for three columns: name, age, and city. A CSV header is simply the column names",
+      "predicted_n": 32
+    }
+  ]
+}

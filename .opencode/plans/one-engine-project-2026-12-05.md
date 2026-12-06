@@ -26,7 +26,7 @@ Also measured: `LLAMA_HEAD2=512` changes nothing and logs nothing — the port i
 |---|---|---|
 | **S0** | *DONE* — HEAD2 engagement proven (no bug existed; it was already working) | log line + VRAM 9016->8414 MiB + decode 13.35->13.79; pinned by `head2_engaged` |
 | **S1** | *DONE* — flag parity: `--kv-vram-cells`, `--spec-lookup-n-max` (both real), `--kq-mask-packed`, `--spec-draft-window`, `--spec-draft-n-max-tail` (accepted, loud NOT-IMPLEMENTED warning) | their full 63-word live argv parses; tier flag drives the real tier — pinned by `argv_parity` + `kv_tier` |
-| **S2** | GDN raw gates by whole-file adoption (`delta-net-base.cpp` + `qwen35.cpp`), chunk kernel kept | op-level unit test, then output parity on a fixed corpus vs the activated-gate path |
+| **S2** | *DONE (verified)* — GDN raw gates were already adopted in-tree (`qwen35.cpp:460-478` publishes, `delta-net-base.cpp:402-408/613-616` consume, per-layer CUDA device check); this stage proved engagement, parity and cost | `GDN gates: raw` in the log; golden corpus 8/8 both ways; A/B shows raw ON 13.68 vs OFF 13.63 t/s |
 | **S3** | Replay rollback server half completed and verified | forced mid-draft rejection ⇒ next forward byte-identical to cold re-prefill |
 | **S4** | Like-for-like draft measurement (ours MTP vs their DFlash2 on the same file) and close any real gap | same model, same drafter, same args, one table |
 | **S5** | Flip the lane: `[server] launcher` → VITRIOL path, rollback profile saved | `/health`, decode A/B, needle@200k, endpoint checklist, 24 h soak |
@@ -137,3 +137,34 @@ Entry criteria for S2 (all must be in place before the first edit):
 
 S3 (replay server half) needs a forced-rejection rig; S5 (the flip) needs a maintenance window on
 GPU1. Both are multi-hour units of the same kind.
+
+### S2 — 2026-12-05 — DONE (verified; no adoption needed)
+
+The stage was scoped as "adopt `delta-net-base.cpp` + `qwen35.cpp` whole". That work is **already in
+the tree**, guarded exactly as the plan demanded:
+
+- `src/models/qwen35.cpp:460-478` publishes `gdn_raw_beta/alpha/dt_bias/a` only when the layer is on a
+  GPU, `ssm_dt`/`ssm_a` are F32, and `GGML_GDN_RAW_GATES_DISABLE` is unset; otherwise it publishes nulls.
+- `src/models/delta-net-base.cpp:402-408` and `:613-616` consume with
+  `raw = gdn_raw_beta && gdn_raw_alpha && gdn_raw_dt_bias && gdn_raw_a`, then call
+  `ggml_gated_delta_net_set_raw_gates`. The replay site (`:559-569`) asserts raw.
+- So the prior `///////` failure (gdn-port-plan §8) has been fixed; what was missing was **proof**.
+
+Proof added this stage:
+
+| check | result |
+|---|---|
+| engagement (new `gdn_raw` harness check) | `GDN gates: raw (activations folded into the kernel) (layer 0, dt=f32, a=f32, dev=CUDA0)` |
+| correctness vs golden corpus (I7) | raw ON **8/8**, raw OFF **8/8** — identical output both ways |
+| cost on this host | raw ON **13.68 t/s** vs OFF **13.63 t/s** (median of 8 prompts, c 8192 ub 128) |
+
+Honest read: the raw-gate path is **numerically equivalent and cost-neutral here**. Their claim
+("~260 elementwise kernels removed per token") is structurally true, but at ub 128 on one 3060 those
+kernels were already hidden behind the memory-bound matmuls. It is kept on because it is the
+prerequisite for the replay path (S3), not because it buys decode.
+
+Code touched: one `LLAMA_LOG_INFO`/`std::call_once` block in `qwen35.cpp` so the chosen path is
+observable (I4) — no behavioural change.
+
+Prerequisite delivered: `engine/tests/golden/kintsugi-corpus.json` + `capture-golden.sh` +
+`golden_corpus` check (I7), plus the `.gitignore` exception so the fixture is tracked.

@@ -154,6 +154,61 @@ check_kv_tier() {
     fi
 }
 
+# I7: the golden corpus must reproduce byte-for-byte (captured by capture-golden.sh)
+check_golden_corpus() {
+    echo "golden_corpus (I7)"
+    [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
+    local fx="$here/golden/kintsugi-corpus.json"
+    [[ -f "$fx" ]] || { bad "no fixture at $fx (run capture-golden.sh)"; return; }
+    local log="/tmp/one-engine-golden.log"
+    ss -ltn 2>/dev/null | grep -q ":$PORT " && { bad "port $PORT busy"; return; }
+    env CUDA_VISIBLE_DEVICES=${ONE_ENGINE_GPU:-0} "$BIN/vitriol-server" -m "$MODEL" --device CUDA0 \
+        --host 127.0.0.1 --port "$PORT" -c 8192 -b 1024 -ub 128 -t 6 -ngl 99 -fa on \
+        -ctk q4_0 -ctv q4_0 -np 1 --no-warmup > "$log" 2>&1 &
+    local pid=$!
+    for _ in $(seq 1 300); do
+        curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
+        kill -0 $pid 2>/dev/null || { bad "engine died"; return; }
+        sleep 1
+    done
+    local out
+    out=$(python3 - "$fx" "$PORT" <<'PYGOLD'
+import hashlib, json, subprocess, sys
+fx, port = sys.argv[1], sys.argv[2]
+d = json.load(open(fx))
+bad = []
+for it in d["items"]:
+    body = json.dumps({"prompt": it["prompt"], "n_predict": d["params"]["n_predict"],
+                       "temperature": 0, "cache_prompt": False})
+    res = subprocess.run(["curl", "-s", "--max-time", "300",
+                          f"http://127.0.0.1:{port}/completion", "-H", "Content-Type: application/json",
+                          "-d", body], capture_output=True, text=True)
+    got = hashlib.sha256(json.loads(res.stdout).get("content", "").encode()).hexdigest()
+    if got != it["content_sha256"]:
+        bad.append(it["prompt"][:40])
+print("ok" if not bad else "DRIFT " + " | ".join(bad[:3]))
+PYGOLD
+)
+    kill $pid 2>/dev/null; wait $pid 2>/dev/null
+    if [[ "$out" == ok ]]; then ok "8/8 prompts reproduce the captured output"
+    else bad "golden drift: ${out#DRIFT }"; fi
+}
+
+# I4: the GDN generation must be on the raw-gate path, and the golden corpus (I7) proves it is correct
+check_gdn_raw() {
+    echo "gdn_raw (I4)"
+    [[ "${VITRIOL_CHECK_GPU:-0}" == "1" ]] || { echo "  skip  set VITRIOL_CHECK_GPU=1"; return; }
+    local out; out=$(run_engine gdnraw "X=1") || { bad "engine did not start"; return; }
+    local log; log=$(echo "$out" | awk '{print $4}')
+    if grep -q "GDN gates: raw (activations folded into the kernel)" "$log"; then
+        ok "raw gates engage on the GDN layers"
+    elif grep -q "GDN gates: activated" "$log"; then
+        bad "raw gates are NOT engaging (activated path)"
+    else
+        bad "no 'GDN gates:' line — engagement unproven (INFO needs -lv 5)"
+    fi
+}
+
 check_rollback_profile() {
     echo "rollback_profile (I8)"
     local dir="$HOME/.vitriol/profiles"
@@ -169,7 +224,7 @@ check_rollback_profile() {
     fi
 }
 
-checks=("$@"); [[ ${#checks[@]} -eq 0 ]] && checks=(kintsugi_loads head2_engaged token_parity argv_parity kv_tier endpoints rollback_profile)
+checks=("$@"); [[ ${#checks[@]} -eq 0 ]] && checks=(kintsugi_loads head2_engaged token_parity argv_parity kv_tier gdn_raw golden_corpus endpoints rollback_profile)
 for c in "${checks[@]}"; do
     case "$c" in
         kintsugi_loads)   check_kintsugi_loads ;;
@@ -177,6 +232,8 @@ for c in "${checks[@]}"; do
         token_parity)     check_token_parity ;;
         argv_parity)      check_argv_parity ;;
         kv_tier)          check_kv_tier ;;
+        gdn_raw)          check_gdn_raw ;;
+        golden_corpus)    check_golden_corpus ;;
         endpoints)        check_endpoints ;;
         rollback_profile) check_rollback_profile ;;
         *) echo "unknown check: $c" >&2; exit 2 ;;

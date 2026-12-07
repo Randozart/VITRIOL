@@ -170,3 +170,27 @@ GPU utilisation is not compute-bound; the owner caught it. Recorded here so it i
 2. Then P4: port `examples/rs-rollback/{rs-rollback,rs-rollback-multi}.cpp`, add the four harness
    checks, measure I3/I5/I7, and the decode A/B.
 3. Then P5: the lane flip with the reference profile and the endpoint checklist.
+
+## Post-commit verification (same day)
+
+The engine's own state test is the closest check to I1/I3 available without new code:
+
+- **`test-save-load-state` — 8/8 PASS** on GPU0 (Kintsugi-27B, `-ngl 99 -c 2048 -np 1`,
+  `LLAMA_HEAD2=512`). Every case exercises the rewritten `state_write_data`/`state_read_data` in its
+  plain (`s_trans = 0`) form: baseline, sequence-removal isolation, state load, host/device seq copy,
+  both scatter variants, blob round-trip. So the serialization refactor did not disturb the
+  non-replay path, and the new mismatch refusal does not reject a legitimate plain state.
+  (On CPU the same test is unusable — 27B at ~0.3 tok/s — which is why the first attempt looked
+  like a hang.)
+- **`test-recurrent-state-rollback` — cannot run on this card, by allocation.** The test hard-codes
+  `n_rs_seq = 8` (`engine/tests/test-recurrent-state-rollback.cpp:14`), i.e. nine S planes:
+  it asks for a **1346.62 MiB** RS buffer beside 9.2 GiB of weights and dies in `cudaMalloc` before
+  any assertion. Not a regression — the snapshot form has always cost that — and it is precisely
+  the case replay removes: one S plane is 144.00 MiB, so the same test should fit once replay is
+  correct. Worth wiring as the first replay-vs-snapshot equivalence test after BUGS.md #7.
+
+The `ctest` suite as a whole does not run on this host: `test-generate-models` fails on a model
+fixture (`key not found in model: inkling2.attention.qk_clip`), which blocks its dependants
+(`test-save-load-state`, `test-recurrent-state-rollback*`) as "Not Run"; the tokenizer/quant/backend
+targets fail for missing vocab/model data. None of these touch the files in `13487c6` — the fixture
+failure reproduces on model *loading*, before any memory module is constructed.

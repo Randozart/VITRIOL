@@ -307,6 +307,8 @@ public:
     virtual ~llm_graph_input_rs() = default;
 
     void set_input(const llama_ubatch * ubatch) override;
+    // fills s_copy, s_copy0 and s_pinfo for one recurrent sub-memory; every input class calls this
+    void set_input_rs(const llama_memory_recurrent_context * mctx_cur, const llama_ubatch * ubatch);
 
     bool can_reuse(const llm_graph_params & params) override;
 

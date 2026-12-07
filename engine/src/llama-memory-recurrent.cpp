@@ -84,23 +84,37 @@ llama_memory_recurrent::llama_memory_recurrent(const llama_model &     model,
     p_l.resize(n_layer);
 
     // PROVENANCE kintsugi-engine 8f12baacf (MIT): LLAMA_RS_REPLAY — decide once, before the contexts
-    // are sized, whether the pending-plane layout is used.
-    static const bool rs_replay_want = [] {
-        const char * e = getenv("LLAMA_RS_REPLAY");
-        return e != nullptr && atoi(e) != 0;
-    }();
-    // STAGE GATE: the collapsed-S layout is only valid once the replay op consumes the pending
-    // plane (stage 3b). Until then the env alone must not change the graph-visible sizes.
-    static const bool rs_replay_op_ready = [] {
-        const char * e = getenv("VITRIOL_RS_REPLAY_OP");
-        return e != nullptr && atoi(e) != 0;
-    }();
-    const bool replay_decided = rs_replay_op_ready && rs_replay_want && n_rs_seq > 0 && n_seq_max == 1 &&
-                                hparams.ssm_d_state > 0 && hparams.ssm_dt_rank > 0;
-    if (rs_replay_want && !replay_decided) {
-        LLAMA_LOG_WARN("%s: LLAMA_RS_REPLAY ignored (needs n_rs_seq > 0, one sequence, hybrid GDN hparams)\n", __func__);
+    // are sized, whether the pending-plane layout is used (research: rs-replay-port-research-2026-12-06).
+    // The decision carries the op's real preconditions, because a wrong one does not fail here: it
+    // reaches the graph and aborts in delta-net-base.cpp ("replay rollback needs the fused GDN op
+    // with raw gates"). Read the environment per construction, never cached in a static.
+    {
+        const char * env  = getenv("LLAMA_RS_REPLAY");
+        const bool   want = env != nullptr && atoi(env) != 0;
+        // VITRIOL_RS_REPLAY=0 is the kill switch for a profile that opts in.
+        const char * kill = getenv("VITRIOL_RS_REPLAY");
+        const bool   off  = kill != nullptr && atoi(kill) == 0;
+
+        // Skipping a rejected pending token needs the fused GDN op with raw gates, and that op is
+        // CUDA only: every recurrent layer has to sit on a GPU.
+        bool raw_ok = getenv("GGML_GDN_RAW_GATES_DISABLE") == nullptr;
+        for (int i = 0; raw_ok && i < n_layer; i++) {
+            if (filter && !filter(i)) {
+                continue;
+            }
+            const auto & l = model.layers[i];
+            raw_ok = l.ssm_dt && l.ssm_dt->type == GGML_TYPE_F32 && l.ssm_a && l.ssm_a->type == GGML_TYPE_F32;
+            raw_ok = raw_ok && offload && ggml_backend_dev_type(model.dev_layer(i)) == GGML_BACKEND_DEVICE_TYPE_GPU;
+        }
+
+        replay = want && !off && n_rs_seq > 0 && raw_ok && n_seq_max == 1 && hparams.ssm_d_state > 0 &&
+                 hparams.ssm_dt_rank > 0;
+        if (want && !replay) {
+            LLAMA_LOG_WARN("%s: LLAMA_RS_REPLAY ignored (%s; needs n_rs_seq > 0, one sequence, every recurrent "
+                           "layer on a GPU with raw GDN gates)\n",
+                           __func__, off ? "VITRIOL_RS_REPLAY is 0" : "preconditions unmet");
+        }
     }
-    replay = replay_decided;
 
     for (int i = 0; i < n_layer; i++) {
         if (filter && !filter(i)) {
@@ -156,10 +170,7 @@ llama_memory_recurrent::llama_memory_recurrent(const llama_model &     model,
         const uint32_t n_rows = mem_size * (1 + n_rs_seq);
         // PROVENANCE kintsugi-engine 8f12baacf (MIT): LLAMA_RS_REPLAY sizing — under replay the S
         // cache keeps only the live row (the rollback snapshots move into the pending plane), and a
-        // pending-inputs plane of pend_tok()*n_rs_seq + 1 rows is reserved per layer. The replay OP
-        // itself is stage 3b; until it lands the graph never reads the pending plane, so this only
-        // changes memory layout, never results.
-        replay = replay_decided;
+        // pending-inputs plane of pend_tok()*n_rs_seq + 1 rows is reserved per layer.
         ggml_tensor *  r = ggml_new_tensor_2d(ctx, type_r, hparams.n_embd_r(), n_rows);
         ggml_tensor *  s = ggml_new_tensor_2d(ctx, type_s, hparams.n_embd_s(), replay ? mem_size : n_rows);
         ggml_format_name(r, "cache_r_l%d", i);
@@ -537,6 +548,15 @@ llama_memory_context_ptr llama_memory_recurrent::init_batch(llama_batch_allocr &
                 break;
             }
 
+            // VITRIOL_RS_TRACE=1: how the batch was split; a rollback replay is O(pending + tokens) per split
+            {
+                static const bool rs_trace = [] { const char * e = getenv("VITRIOL_RS_TRACE"); return e != nullptr && atoi(e) != 0; }();
+                if (rs_trace) {
+                    fprintf(stderr, "[VITRIOL_RS_TRACE] ubatch n_tokens=%u n_seqs=%u replay=%d\n",
+                            (unsigned) ubatch.n_tokens, (unsigned) ubatch.n_seqs, (int) replay);
+                }
+            }
+
             ubatches.push_back(std::move(ubatch));  // NOLINT
         }
 
@@ -875,6 +895,8 @@ void llama_memory_recurrent::state_write(llama_io_write_i &    io,
 
     std::vector<std::pair<uint32_t, uint32_t>> cell_ranges;       // ranges, from inclusive, to exclusive
     std::vector<std::pair<uint32_t, uint32_t>> cell_ranges_data;  // logical source row ranges
+    std::vector<std::pair<uint32_t, uint32_t>> cell_ranges_s;     // replay: the S / pending rows (plane 0)
+    std::vector<uint32_t>                      cell_masks;        // replay: rejected pending tokens per cell
     uint32_t                                   cell_count = 0;
 
     // Count the number of cells with the specified seq_id
@@ -913,6 +935,18 @@ void llama_memory_recurrent::state_write(llama_io_write_i &    io,
             } else {
                 cell_ranges_data.back().second++;
             }
+            // PROVENANCE kintsugi-engine 8f12baacf (MIT): with replay the S plane has one row per cell and
+            // the rollback lives in the rejected count, so S is saved from the plain row and the count travels
+            // with the cell (the R planes keep their snapshot rows, so they still use cell_ranges_data).
+            if (replay) {
+                const uint32_t row = cell.src >= 0 ? cell.src : (int32_t) i;
+                if (cell_ranges_s.empty() || cell_ranges_s.back().second != row) {
+                    cell_ranges_s.emplace_back(row, row + 1);
+                } else {
+                    cell_ranges_s.back().second++;
+                }
+                cell_masks.push_back(rs_idx_cur);
+            }
 
             if (cell_range_begin == size) {
                 cell_range_begin = i;
@@ -948,7 +982,7 @@ void llama_memory_recurrent::state_write(llama_io_write_i &    io,
     io.write(&cell_count, sizeof(cell_count));
 
     state_write_meta(io, cell_ranges, seq_id);
-    state_write_data(io, cell_ranges_data);
+    state_write_data(io, cell_ranges_data, cell_ranges_s, cell_masks);
 }
 
 void llama_memory_recurrent::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
@@ -1044,8 +1078,11 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i &                
 }
 
 void llama_memory_recurrent::state_write_data(llama_io_write_i &                                 io,
-                                              const std::vector<std::pair<uint32_t, uint32_t>> & cell_ranges) const {
-    const uint32_t s_trans = 0;
+                                              const std::vector<std::pair<uint32_t, uint32_t>> & cell_ranges,
+                                              const std::vector<std::pair<uint32_t, uint32_t>> & cell_ranges_s,
+                                              const std::vector<uint32_t> &                      cell_masks) const {
+    // 2: replay rollback (one S plane + the pending inputs); an engine without replay refuses it on read
+    const uint32_t s_trans = replay ? 2 : 0;
     const uint32_t n_layer = hparams.n_layer();
 
     io.write(&s_trans, sizeof(s_trans));
@@ -1104,10 +1141,32 @@ void llama_memory_recurrent::state_write_data(llama_io_write_i &                
 
             // Write each logical cell row range. With pending recurrent rollback,
             // the logical current state may live in a rollback snapshot plane.
-            for (const auto & range : cell_ranges) {
+            // with replay, S has one plane and the rollback lives in the pending masks
+            for (const auto & range : (replay ? cell_ranges_s : cell_ranges)) {
                 const size_t range_size = range.second - range.first;
                 const size_t buf_size   = range_size * s_size_row;
                 io.write_tensor(s_l[il], range.first * s_size_row, buf_size);
+            }
+        }
+
+        if (replay) {
+            // pending inputs: n_pend, floats per token, the rejected count of each cell, then per layer the rows
+            const uint32_t n_pend = n_rs_seq;
+            const uint32_t p_tok  = pend_tok();
+            io.write(&n_pend, sizeof(n_pend));
+            io.write(&p_tok, sizeof(p_tok));
+            for (const uint32_t m : cell_masks) {
+                io.write(&m, sizeof(m));
+            }
+            for (uint32_t il = 0; il < n_layer; ++il) {
+                if (pend_l[il] == nullptr) {
+                    continue;
+                }
+                const uint64_t p_size_row = ggml_row_size(GGML_TYPE_F32, (int64_t) p_tok * n_pend + 1);
+                io.write(&p_size_row, sizeof(p_size_row));
+                for (const auto & range : cell_ranges_s) {
+                    io.write_tensor(pend_l[il], range.first * p_size_row, (range.second - range.first) * p_size_row);
+                }
             }
         }
     } else {
@@ -1256,8 +1315,9 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
         LLAMA_LOG_ERROR("%s: not enough cells in kv cache to restore state (%u > %u)\n", __func__, cell_count, size);
         return false;
     }
-    if (false != (bool) s_trans) {
-        LLAMA_LOG_ERROR("%s: incompatible s transposition\n", __func__);
+    // 0: plain S (with replay: the pending inputs start empty); 2: replay S + pending inputs (replay engines only)
+    if (s_trans != 0 && !(s_trans == 2 && replay)) {
+        LLAMA_LOG_ERROR("%s: incompatible s transposition (%u, replay=%d)\n", __func__, s_trans, (int) replay);
         return false;
     }
 
@@ -1308,7 +1368,7 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
         }
     }
 
-    if (!s_trans) {
+    if (s_trans != 1) {
         for (uint32_t il = 0; il < n_layer; ++il) {
             // skip null layers
             if (s_l[il] == nullptr) {
@@ -1338,6 +1398,62 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
             if (cell_count) {
                 // Read and set the values for the whole cell range
                 io.read_tensor(s_l[il], head * s_size_row, cell_count * s_size_row);
+            }
+        }
+
+        // PROVENANCE kintsugi-engine 8f12baacf (MIT): the pending inputs travel with the S plane; the rejected
+        // count of each cell leaves the valid count, so a restored slot continues exactly where it stopped.
+        if (replay) {
+            const uint32_t        n_pend = n_rs_seq;
+            const uint32_t        p_tok  = pend_tok();
+            std::vector<uint32_t> masks(cell_count, 0);  // rejected pending tokens per cell (the rollback at the save)
+            if (s_trans == 2) {
+                uint32_t n_pend_ref = 0;
+                uint32_t p_tok_ref  = 0;
+                io.read(&n_pend_ref, sizeof(n_pend_ref));
+                io.read(&p_tok_ref, sizeof(p_tok_ref));
+                if (n_pend_ref != n_pend || p_tok_ref != p_tok) {
+                    LLAMA_LOG_ERROR("%s: mismatched replay layout (%u x %u instead of %u x %u)\n", __func__,
+                                    n_pend_ref, p_tok_ref, n_pend, p_tok);
+                    return false;
+                }
+                for (uint32_t i = 0; i < cell_count; ++i) {
+                    io.read(&masks[i], sizeof(masks[i]));
+                    if (masks[i] > n_pend) {
+                        LLAMA_LOG_ERROR("%s: bad replay mask %u\n", __func__, masks[i]);
+                        return false;
+                    }
+                }
+            }
+            const size_t       row_floats = (size_t) p_tok * n_pend + 1;  // + the valid count
+            std::vector<float> buf(row_floats * cell_count, 0.0f);
+            for (uint32_t il = 0; il < n_layer; ++il) {
+                if (pend_l[il] == nullptr) {
+                    continue;
+                }
+                if (s_trans == 2) {
+                    uint64_t p_size_row_ref = 0;
+                    io.read(&p_size_row_ref, sizeof(p_size_row_ref));
+                    if (p_size_row_ref != row_floats * sizeof(float)) {
+                        LLAMA_LOG_ERROR("%s: mismatched p row size (%zu != %zu, layer %d)\n", __func__,
+                                        (size_t) p_size_row_ref, row_floats * sizeof(float), il);
+                        return false;
+                    }
+                    if (cell_count) {
+                        io.read(buf.data(), buf.size() * sizeof(float));
+                    }
+                } else {
+                    std::fill(buf.begin(), buf.end(), 0.0f);  // a plain S file: count 0, no pending token
+                }
+                // the rejected (last masks[i]) pending tokens of each cell leave the valid count
+                for (uint32_t i = 0; i < cell_count; ++i) {
+                    float & cnt = buf[i * row_floats + row_floats - 1];
+                    cnt         = (float) std::max(0, (int) cnt - (int) masks[i]);
+                }
+                if (cell_count) {
+                    ggml_backend_tensor_set(pend_l[il], buf.data(), head * row_floats * sizeof(float),
+                                            buf.size() * sizeof(float));
+                }
             }
         }
     } else {

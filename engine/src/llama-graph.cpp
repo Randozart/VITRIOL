@@ -354,16 +354,23 @@ void llm_graph_input_cls::set_input(const llama_ubatch * ubatch) {
 }
 
 void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
+    set_input_rs(mctx, ubatch);
+}
+
+// PROVENANCE kintsugi-engine 8f12baacf (MIT): one place fills every recurrent input plane, including the
+// replay-rollback ones (s_copy0, s_pinfo). Every hybrid input class must call this: leaking the plain
+// s_copy loop into a class that skips s_pinfo hands the fused replay op an uninitialised info tensor.
+void llm_graph_input_rs::set_input_rs(const llama_memory_recurrent_context * mctx_cur, const llama_ubatch * ubatch) {
     GGML_UNUSED(ubatch);
 
-    const int64_t n_rs = mctx->get_n_rs();
+    const int64_t n_rs = mctx_cur->get_n_rs();
 
     // replay rollback: fill before s_copy(), which consumes the rollback index
     if (s_copy0 && s_copy0->buffer) {
         GGML_ASSERT(ggml_backend_buffer_is_host(s_copy0->buffer));
         int32_t * data = (int32_t *) s_copy0->data;
         for (uint32_t i = 0; i < n_rs; ++i) {
-            data[i] = mctx->s_copy0(i);
+            data[i] = mctx_cur->s_copy0(i);
         }
     }
     if (s_pinfo && s_pinfo->buffer) {
@@ -371,7 +378,7 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
         int32_t * data = (int32_t *) s_pinfo->data;
         const int64_t n_seqs = s_pinfo->ne[0] / 3;
         for (int64_t sb = 0; sb < n_seqs; ++sb) {
-            mctx->s_pend_info(sb, data[sb], data[n_seqs + sb], data[2*n_seqs + sb]);
+            mctx_cur->s_pend_info(sb, data[sb], data[n_seqs + sb], data[2 * n_seqs + sb]);
         }
     }
 
@@ -381,7 +388,21 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
 
         // assuming copy destinations ALWAYS happen ONLY on the cells between head and head+n
         for (uint32_t i = 0; i < n_rs; ++i) {
-            data[i] = mctx->s_copy(i);
+            data[i] = mctx_cur->s_copy(i);
+        }
+
+        // VITRIOL_RS_TRACE=1: the row indices a build_rs gather will use, next to the plane heights.
+        // A row index >= the plane's rows is an out-of-bounds gather, so print both.
+        static const bool rs_trace = [] { const char * e = getenv("VITRIOL_RS_TRACE"); return e != nullptr && atoi(e) != 0; }();
+        if (rs_trace) {
+            const ggml_tensor * s0 = mctx_cur->get_s_l(0);
+            const ggml_tensor * r0 = mctx_cur->get_r_l(0);
+            fprintf(stderr, "[VITRIOL_RS_TRACE] n_rs=%u size=%u replay=%d s_rows=%lld r_rows=%lld n_pend=%u idx=%d,%d,%d,%d\n",
+                    (unsigned) n_rs, (unsigned) mctx_cur->get_size(), (int) mctx_cur->get_replay(),
+                    s0 ? (long long) s0->ne[1] : -1, r0 ? (long long) r0->ne[1] : -1,
+                    (unsigned) mctx_cur->get_n_pend(),
+                    n_rs > 0 ? data[0] : -1, n_rs > 1 ? data[1] : -1,
+                    n_rs > 2 ? data[2] : -1, n_rs > 3 ? data[3] : -1);
         }
     }
 }
@@ -1146,15 +1167,7 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
-        GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
-        int32_t * data = (int32_t *) inp_rs->s_copy->data;
-
-        // assuming copy destinations ALWAYS happen ONLY on the cells between head and head+n
-        for (uint32_t i = 0; i < n_rs; ++i) {
-            data[i] = mctx->get_recr()->s_copy(i);
-        }
-    }
+    inp_rs->set_input_rs(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
@@ -1190,15 +1203,7 @@ void llm_graph_input_mem_hybrid_k::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
-        GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
-        int32_t * data = (int32_t *) inp_rs->s_copy->data;
-
-        // assuming copy destinations ALWAYS happen ONLY on the cells between head and head+n
-        for (uint32_t i = 0; i < n_rs; ++i) {
-            data[i] = mctx->get_recr()->s_copy(i);
-        }
-    }
+    inp_rs->set_input_rs(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
@@ -1264,15 +1269,7 @@ void llm_graph_input_mem_hybrid_iswa::set_input(const llama_ubatch * ubatch) {
 
     const int64_t n_rs = mctx->get_recr()->get_n_rs();
 
-    if (inp_rs->s_copy) {
-        GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
-        int32_t * data = (int32_t *) inp_rs->s_copy->data;
-
-        // assuming copy destinations ALWAYS happen ONLY on the cells between head and head+n
-        for (uint32_t i = 0; i < n_rs; ++i) {
-            data[i] = mctx->get_recr()->s_copy(i);
-        }
-    }
+    inp_rs->set_input_rs(mctx->get_recr(), ubatch);
 }
 
 bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params) {
@@ -3792,7 +3789,18 @@ ggml_tensor * llm_graph_context::build_rs(
         const llm_graph_get_rows_fn & get_state_rows) const {
     const auto * kv_state = inp->mctx;
 
-    return build_rs(s, inp->s_copy_main, inp->s_copy_extra, state_size, n_seqs,
+    // Replay rollback gives the S plane one row per cell and keeps the rollback in the pending masks; only
+    // the R planes keep the (1 + n_rs_seq) snapshot rows. Addressing a one-row plane with the snapshot index
+    // (rs_idx*size + src0) gathers past its end, so the plane height picks the row tensor: the live rows for
+    // a one-row plane, the snapshot rows otherwise. Without replay both tensors hold the same values.
+    ggml_tensor * rows_main  = inp->s_copy_main;
+    ggml_tensor * rows_extra = inp->s_copy_extra;
+    if (kv_state->get_replay() && s->ne[1] == (int64_t) kv_state->get_size()) {
+        rows_main  = inp->s_copy0_main;
+        rows_extra = inp->s_copy0_extra;
+    }
+
+    return build_rs(s, rows_main, rows_extra, state_size, n_seqs,
                     kv_state->get_n_rs(), kv_state->get_head(), kv_state->get_size(), kv_state->get_rs_z(),
                     get_state_rows);
 }

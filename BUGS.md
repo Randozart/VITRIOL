@@ -170,3 +170,43 @@ re-derive them.
   `two-stage head`, and it inferred from a missing log line instead of a resource counter.
 - **This engine suppresses INFO unless `-lv 5`.** Absence of output is not absence of engagement —
   always confirm with `-lv 5`, a VRAM/RSS delta, or an explicit trace.
+
+### 7. RS replay runs on the CPU in the prefill graph — OPEN
+- **Where**: `engine/src/llama-graph.cpp` (`llm_graph_input_rs::set_input_rs`, `build_rs`),
+  `engine/ggml/src/ggml-cuda/gated_delta_net.cu` (replay branch).
+- **Symptom**: with `LLAMA_RS_REPLAY=1` and MTP n=3 on Kintsugi-27B, a 12-token prompt takes
+  **255,216 ms** (21,268 ms/token) against **862 ms** without replay, while decode in the same
+  process runs at **29 t/s** and `nvidia-smi` shows **1% GPU utilisation** with one host thread
+  spinning. The reference engine (`~/kintsugi/Kintsugi-27B/bin/llama-server`) does the same shape
+  in **740 ms** with `LLAMA_RS_REPLAY=1`.
+- **Reading**: the replay op is being placed on the CPU for the prefill graph only — the same
+  process decodes on the GPU. The reference warns about exactly this failure mode
+  (`qwen35.cpp:566-569`: "other GPU backends reject it in supports_op, which would silently move
+  the whole recurrent op to CPU"). A one-token prompt stays fast (894 ms total), so the placement
+  depends on the prefill ubatch shape.
+- **Do not** attribute this to kernel cost: my first reading was "the replay kernel is 296× slower",
+  which is wrong — an all-GPU path at 1% utilisation is not a compute-bound one.
+- **Next check** (in this order): `GGML_SCHED_DEBUG=2` on the prefill graph to see which node lands
+  on `CUDA_Host`; whether `s_pinfo` (a host-resident input) forces the op's split; then compare the
+  reference's assignment for the same graph. The prefill ubatch split under replay is also unproven:
+  the `ubatch n_tokens` trace never fired, so `llama_memory_recurrent::init_batch` may not be the
+  splitter the hybrid memory uses.
+
+### 8. Hybrid graph inputs never filled the replay planes — FIXED (`13487c6`)
+- **Where**: `engine/src/llama-graph.cpp`, every `llm_graph_input_mem_hybrid*::set_input`.
+- **Symptom**: qwen35 is a hybrid model, so its graphs use `llm_graph_input_mem_hybrid`, which
+  duplicated the `s_copy` fill loop and never wrote `s_pinfo` or `s_copy0`. The fused replay op read
+  an uninitialised info tensor — `[row, rejected, fresh]` per sequence, garbage.
+- **Fix**: adopted the reference's shared `llm_graph_input_rs::set_input_rs()` and deleted the three
+  duplicated loops, so every input class fills all planes through one path. Confirmed by
+  `VITRIOL_RS_TRACE=1` printing the row indices that were previously never computed.
+
+### 9. The S gather used snapshot indices on a one-row plane — FIXED (`13487c6`)
+- **Where**: `engine/src/llama-graph.cpp` `llm_graph_context::build_rs(inp, s, ...)`.
+- **Symptom**: `s_copy()` returns `rs_idx*size + src0`, correct for the R planes (they keep
+  `1 + n_rs_seq` rows) and **out of bounds** for a replayed S plane, which has one row. The trace
+  showed `idx=3` on the step before `CUDA error: an illegal memory access` in
+  `k_get_rows_float_vec`, 219 KB past the 171 MiB RS buffer.
+- **Fix**: the plane height chooses the row tensor — live rows (`s_copy0_*`) for a one-row plane,
+  snapshot rows otherwise. The reference does the same at its S call site (`qwen35.cpp:576` passes
+  `s_copy0_main` explicitly); the height rule reaches the same indices without touching every model.

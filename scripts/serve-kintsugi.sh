@@ -52,6 +52,10 @@ case "$profile" in
             --slots --metrics --kv-vram-cells 112640 --kq-mask-packed --spec-type "ngram-mod,draft-mtp"
             --spec-draft-n-max 3 --spec-draft-n-max-tail 4 --spec-draft-window 16384 --spec-lookup-n-max 32
             -ctkd q8_0 -ctvd q8_0 "${slot_args[@]}" --chat-template-file "$template")
+        projector="$model_dir/mmproj-Qwen3.8-27B-Q8_0.gguf"
+        if [[ -r "$projector" ]]; then
+            argv+=(--mmproj "$projector" --no-mmproj-offload --image-max-tokens 2048)
+        fi
         ;;
     *)
         printf 'Unsupported Kintsugi profile: %s\n' "$profile" >&2

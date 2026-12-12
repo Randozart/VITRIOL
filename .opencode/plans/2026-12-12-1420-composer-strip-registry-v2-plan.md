@@ -238,3 +238,28 @@ A live `OFFICINA_BAND_DEBUG=1 officina` session is the acceptance measurement
 (row-identity changes vs producer events, §8 of the research note). It needs a
 real terminal; the flag, the slot→row dump and `docs/composer-strip.md` are in
 place for it.
+
+### Invariant → test (as shipped)
+
+Some test names moved while writing them; the properties did not.
+
+| inv | test (file) |
+|---|---|
+| I1 parity | `telemetry_never_displaces_a_primary_row`, `keeps the indicator budget at three rows` (band-v2) |
+| I2 advisory yields | `advisory_yields_to_telemetry` (band-v2), `advisory_yields_to_status` (band_model) |
+| I3 no silent movement | `identity_swap_is_held_for_the_settle_window` (band_model), `a lower-priority slot appearing does not move an existing row` (band-v2) |
+| I4 identity settle | `identity_swap_is_held_for_the_settle_window`, `first_content_is_immediate`, `urgent_swap_bypasses_the_settle`, `a_reverted_candidate_never_lands` |
+| I5 geometry settle | `ctx_row_is_bottom_anchored`, `ctx_row_keeps_its_slot_when_an_indicator_appears` (layout) |
+| I6 one owner | `one_owner_per_slot`, `allows a takeover once the lease has expired`, `two producers leave exactly ONE route row` |
+| I7 lifecycle | `expires a slot that stops renewing`, `resetBand clears slots, leases and the cached payload`, `reset_clears_everything` |
+| I8 no holes | `hold_fills_reserved_rows_after_a_partial_shrink` (band_hold) |
+| I9 one boundary | `is the only writer of belowEditor widgets (I9)` (band.test) |
+| I10 budget | `enforces maxLines per slot`, `budget_is_three_rows_plus_context`, `no_drawn_row_exceeds_the_frame` (layout) |
+| I11 atomicity | `publishes a whole contribution in one widget write`, `never renders an intermediate assembly when a tier flips`, `telemetry_identity_ignores_content` |
+| I12 draft honesty | `draft_echo_is_per_line` (band_model), `draft_echo_removes_one_line_not_the_strip`-equivalent assertions in the layout BAND-1 test |
+| wire contract | `metadata_prefix_matches_the_registry_literal`, `parses_the_real_registry_payload` (band_model) |
+
+`content_change_of_a_primary_slot_is_held` is pinned structurally rather than by
+its own test: primary identity keys include the content hash (`candidate_rows`),
+so any content change is an identity change and lands in
+`identity_swap_is_held_for_the_settle_window`.

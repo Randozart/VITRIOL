@@ -479,6 +479,51 @@ mod tests {
         assert_eq!(store.lines, vec!["visible".to_string()]);
     }
 
+    /// The operator's report, end to end through the REAL chain
+    /// (`candidate_rows` → `settle` → `paint`): route + decode on screen,
+    /// claims arrives in decode's row (same height, different identity), and
+    /// nothing changes under the operator until the settle window elapses.
+    ///
+    /// This is the acceptance criterion the research note's §8 asks a live
+    /// `OFFICINA_BAND_DEBUG` session to measure; pinning it here means the fix
+    /// cannot regress while waiting for that session.
+    #[test]
+    fn the_reported_flicker_does_not_reproduce() {
+        let t0 = Instant::now();
+        let mut state = AppState::default();
+        let paint = |state: &mut AppState, at: Instant| {
+            let rows = candidate_rows(state);
+            let applied = state.band.settle(&rows, at);
+            state.band.paint(&applied)
+        };
+
+        state.band.set_payload(vec![
+            format!(
+                "{BAND_META_PREFIX}{}",
+                r#"[{"s":"overflow-route","z":"primary","p":0,"h":"r1","u":false},{"s":"vitriol-decode","z":"telemetry","p":1,"h":"d1","u":false}]"#
+            ),
+            "route lapis · local".to_string(),
+            "◈ VITRIOL 12.3 tok/s".to_string(),
+        ]);
+        let before = paint(&mut state, t0);
+        assert_eq!(before, vec!["route lapis · local", "◈ VITRIOL 12.3 tok/s"]);
+
+        // claims replaces decode in the second row: SAME height.
+        state.band.set_payload(vec![
+            format!(
+                "{BAND_META_PREFIX}{}",
+                r#"[{"s":"overflow-route","z":"primary","p":0,"h":"r1","u":false},{"s":"claims","z":"telemetry","p":60,"h":"c1","u":false}]"#
+            ),
+            "route lapis · local".to_string(),
+            "claims: 2 files".to_string(),
+        ]);
+        let during = paint(&mut state, t0 + BAND_SETTLE / 3);
+        assert_eq!(during, before, "the strip changed under the operator");
+
+        let after = paint(&mut state, t0 + BAND_SETTLE * 2);
+        assert_eq!(after, vec!["route lapis · local", "claims: 2 files"]);
+    }
+
     /// The payload captured from the REAL registry (probe 2026-12-12) must
     /// parse: one metadata entry per visible line, telemetry repeated for its
     /// two lines, advisory absent because status was present.

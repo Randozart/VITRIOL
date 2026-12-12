@@ -438,21 +438,11 @@ fn render_main(frame: &mut Frame, state: &mut AppState, area: Rect) {
     render_chat_and_editor(frame, state, area);
 }
 
-/// True when any of these band lines merely repeats the operator's draft, so
-/// the strip would look like a second, read-only copy of the prompt (BAND-1,
-/// 2026-11-17). A line counts as an echo when its trimmed text equals the draft
-/// or is a prefix of it (a prediction is a continuation, so mid-typing it can
-/// look identical for several keystrokes).
-fn band_echoes_draft(lines: &[String], draft: &str) -> bool {
-    let d = draft.trim();
-    if d.is_empty() {
-        return false;
-    }
-    lines.iter().any(|l| {
-        let l = l.trim();
-        !l.is_empty() && (l == d || d.starts_with(l) || l.starts_with(d))
-    })
-}
+/// BAND-1 (2026-11-17): no band row may echo the operator's draft — the strip
+/// would read as a second, read-only copy of the prompt. The rule (and its
+/// per-line form) lives in `band_model` since 2026-12-12; this alias keeps the
+/// layout-level test that pins the original report.
+use crate::tui::band_model::band_echoes_draft;
 
 fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
     // Fresh screen → the stone rises, lifted four rows clear of the editor,
@@ -470,39 +460,16 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
         // still render the editor below the watermark area
     }
 
-    // belowEditor indicators (plan/deep-research/phase-model/vitriol-decode)
-    // get a compact strip between the transcript and the prompt. agent-mode
-    // already owns the composer title; engine-fire is the flame data feed.
-    let mut indicator_blocks: Vec<&crate::tui::state::WidgetBlock> = state
-        .widgets
-        .iter()
-        .filter(|w| w.placement.as_deref() == Some("belowEditor"))
-        .filter(|w| w.key != "agent-mode" && w.key != "engine-fire")
-        // BAND-1 (2026-11-17 owner report): a belowEditor widget may carry a
-        // prediction that repeats the operator's draft, and then the band reads
-        // as if their text escaped the composer. No band row may echo what is
-        // being typed — the composer owns that text.
-        .filter(|w| !band_echoes_draft(&w.lines, &state.input))
-        .collect();
-    // Route state is the most important strip (full harness can have more
-    // belowEditor widgets than rows). Among legacy keys the order below is
-    // historical; NEW producers must not appear here at all — they register a
-    // row in `_shared/band.ts`, which assembles ONE `officina-band` widget in
-    // tier order (2026-11-18). The `match` used to name five keys and drop the
-    // rest into `_ => 9`, which is how a composer *suggestion* rendered directly
-    // under the routing *state* row.
-    indicator_blocks.sort_by_key(|w| match w.key.as_str() {
-        "officina-band" => 0,
-        // Legacy producers (pre-registry sessions still running, and the decode
-        // fallback): keep them renderable but behind the registry's strip.
-        _ => 9,
-    });
-    let indicators: Vec<String> = indicator_blocks
-        .iter()
-        .flat_map(|w| w.lines.iter().cloned())
-        .filter(|l| !l.trim().is_empty())
-        .take(3)
-        .collect();
+    // Composer strip (2026-12-12). ONE model: registry slots (carrying their
+    // identity in the metadata line) plus any legacy belowEditor widget, ordered
+    // by zone → priority → id and settled on IDENTITY, not on row count. This is
+    // the fix for "status text flickers between itself and other status text":
+    // a same-height swap used to render immediately because `Settled` only knew
+    // how many rows existed, never which.
+    // See .opencode/plans/2026-12-12-1420-composer-strip-registry-v2-plan.md.
+    let rows = crate::tui::band_model::candidate_rows(state);
+    let applied = state.band.settle(&rows, std::time::Instant::now());
+    let band_lines = state.band.paint(&applied);
 
     let input_h = composer_box_height(&state.input, area.width);
     // Status band = belowEditor indicator rows (decode/route/phase tags) +
@@ -514,7 +481,7 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
     // render, and the ctx row never moves.
     let ctx_present = state.ctx_bar_label().is_some();
     let (ind_h, ctx_h) =
-        state.stabilize_band_parts(indicators.len() as u16, u16::from(ctx_present));
+        state.stabilize_band_parts(band_lines.len() as u16, u16::from(ctx_present));
     let band_h = ind_h + ctx_h;
     let chat_area = Rect {
         height: area.height.saturating_sub(input_h + 1 + band_h),
@@ -865,7 +832,7 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
         // by up to BAND_SETTLE; without this the row showed the panel surface
         // and then the text came back ("flickering text to empty background").
         // Held lines are painted instead of a hole, capped by settled rows.
-        let held = state.band_text.paint(&indicators, ind_h);
+        let held = state.band_text.paint(&band_lines, ind_h);
         let lines: Vec<Line> = held.iter().map(|l| ansi::parse_line(l)).collect();
         // Dedicated status-band surface (owner request 2026-11-10): the
         // three below-editor lines sit on the panel tone, and the flames

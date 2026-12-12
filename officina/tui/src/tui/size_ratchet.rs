@@ -27,20 +27,27 @@ mod tests {
         // +7 (2026-12-02): the PERPETUAL fallback entry (9 modes). Data row.
         ("src/tui/mode_popup.rs", 397),
         // 113 (2026-11-21): band content hold (new module).
-        ("src/tui/band_hold.rs", 113),
+        // +21 (2026-12-12): the partial-shrink fill (fresh lines + held extras)
+        // and its test — the doc promised it and the code returned `fresh`
+        // alone, so a 3→1 line change painted two bare reserved rows.
+        ("src/tui/band_hold.rs", 134),
         // +2 (2026-11-19): aethership rename in theme help + repaint test.
         // +6 (2026-11-19): mode_popup state field.
         // +5 (2026-11-20): watchdog countdown test tolerance widened 18..=21
         // (now_ms sampled twice; wall-clock drift under loaded runner).
         // -225 (2026-12-02): composer ghost-text feature removed (field, type,
         // refresh/accept/dismiss/log, path helpers, two tests).
-        ("src/tui/state.rs", 9_400),
+        // +12 (2026-12-12): one `band: BandStore` field, its init, the
+        // officina-band payload branch and reset_band's reset. The model itself
+        // lives in band_model.rs (new module) — the field is the only growth.
+        ("src/tui/state.rs", 9_411),
         // +2 (2026-11-19): reasoning_guard registration and its one-line call in agent_end.
         // +63 (2026-11-19): TAB mode-popup dispatch (open/guard/keys/submit).
         // +1 (2026-11-20): base module registration (paint-first underlay).
         // +12 (2026-11-21): R3 RouterPolicy recovery arm (notice-only).
         // -74 (2026-12-02): ghost-text key paths, Tab guard and two tests removed.
-        ("src/tui/mod.rs", 5_785),
+        // +1 (2026-12-12): band_model module registration.
+        ("src/tui/mod.rs", 5_786),
         // +77 (2026-11-19): /-menu fill (+8) and render_mode_popup (+69) —
         // the popup widget; the popup LOGIC lives in mode_popup.rs (new file).
         // +21 (2026-11-20): per-column ignition_spans (rule gradient).
@@ -52,7 +59,10 @@ mod tests {
         // taper test covers the three regimes differentially.
         // -30 (2026-12-02): the ghost render arm is gone; the composer falls straight
         // through to the motto placeholder.
-        ("src/tui/layout.rs", 5_841),
+        // -33 (2026-12-12): the tier-blind indicator_blocks/take(3) assembly, the
+        // widget-level draft filter and the `_ => 9` sort are gone; the model and
+        // its tests live in band_model.rs.
+        ("src/tui/layout.rs", 5_808),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

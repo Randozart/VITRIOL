@@ -20,8 +20,10 @@ pub struct BandText {
 impl BandText {
     /// Lines to paint for a frame with `rows` settled rows available.
     ///
-    /// - fresh lines non-empty → adopt and return them (plus held extras when
-    ///   the settled height still reserves more rows than we have content for);
+    /// - fresh lines non-empty → adopt them, and FILL the remaining reserved
+    ///   rows from the hold (2026-12-12: the doc promised this and the code did
+    ///   not, so a 3-line → 1-line change left two rows of bare panel surface
+    ///   for up to the settle window);
     /// - fresh lines empty → return the held lines (the hold);
     /// - no held lines → empty (nothing to say, and nothing was said before).
     ///
@@ -42,8 +44,13 @@ impl BandText {
             .cloned()
             .collect();
         if !fresh.is_empty() {
-            self.lines = fresh.clone();
-            return fresh;
+            let mut out = fresh;
+            // Fill reserved rows from the hold, so a shrink never paints a hole.
+            for line in self.lines.iter().skip(out.len()).take(cap - out.len()) {
+                out.push(line.clone());
+            }
+            self.lines = out.clone();
+            return out;
         }
         // Hold: the settle window is reserving rows; show what was there.
         self.lines.iter().take(cap).cloned().collect()
@@ -109,5 +116,19 @@ mod tests {
         let mut b = BandText::default();
         b.paint(&lines(&["kept"]), 1);
         assert_eq!(b.paint(&lines(&["   "]), 1), lines(&["kept"]));
+    }
+
+    /// The 2026-12-12 defect: the settled height still reserves three rows while
+    /// the producer now has one. The doc promised held extras; the code returned
+    /// `fresh` alone, so rows 2-3 painted bare panel surface for up to 900 ms.
+    #[test]
+    fn hold_fills_reserved_rows_after_a_partial_shrink() {
+        let mut b = BandText::default();
+        b.paint(&lines(&["route", "decode", "plan"]), 3);
+        let shrunk = b.paint(&lines(&["route"]), 3);
+        assert_eq!(shrunk, lines(&["route", "decode", "plan"]));
+        // A genuinely new second line still wins over the held one.
+        let regrown = b.paint(&lines(&["route", "claims"]), 3);
+        assert_eq!(regrown, lines(&["route", "claims", "plan"]));
     }
 }

@@ -1066,6 +1066,10 @@ pub struct AppState {
     /// here so the strip shows the previous line instead of a hole.
     pub band_text: crate::tui::band_hold::BandText,
 
+    /// Registry payload, identity settle and row cache for the composer strip
+    /// (2026-12-12, `band_model`).
+    pub band: crate::tui::band_model::BandStore,
+
     /// Working directory — session scan root for /resume.
     pub cwd: std::path::PathBuf,
 
@@ -1317,6 +1321,7 @@ impl Default for AppState {
             cand_sel: 0,
             mode_popup: None,
             band_text: crate::tui::band_hold::BandText::default(),
+            band: crate::tui::band_model::BandStore::default(),
             cwd: std::path::PathBuf::from("."),
             agent_mode: None,
             agent_mode_pending: None,
@@ -1739,6 +1744,8 @@ impl AppState {
         self.notice_row.force(0);
         // The held strip belongs to the old session's layout (2026-11-21).
         self.band_text.clear();
+        // v2: payload, identities and the text cache go with it (2026-12-12).
+        self.band.reset();
     }
 
     /// Persisted TUI theme name: `~/.vitriol/officina/tui-theme`.
@@ -3406,6 +3413,10 @@ impl AppState {
     }
 
     pub fn set_widget_placed(&mut self, key: &str, lines: Vec<String>, placement: Option<String>) {
+        if key == "officina-band" {
+            self.band.set_payload(lines);
+            return;
+        }
         if key == "agent-mode" {
             self.parse_agent_mode(&lines);
         }

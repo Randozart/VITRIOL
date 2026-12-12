@@ -1,5 +1,6 @@
 pub mod ansi;
 pub mod band_hold;
+pub mod band_model;
 pub mod base;
 pub mod cache;
 pub mod caduceus;

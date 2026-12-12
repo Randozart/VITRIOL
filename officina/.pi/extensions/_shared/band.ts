@@ -227,13 +227,25 @@ export function assemble(
 
 /** Metadata line + visible lines: the ONE payload a flush writes. */
 function payloadOf(visible: BandSlot[]): string[] {
-  const meta = visible.map((slot) => ({
-    s: slot.id,
-    z: slot.zone,
-    p: slot.priority,
-    h: hashOf(slot),
-    u: slot.urgent,
-  }));
+  // ONE metadata entry per visible LINE (not per slot): the TUI indexes the
+  // metadata by line number, so a slot with maxLines > 1 repeats its entry.
+  const meta: {
+    s: string;
+    z: BandZone;
+    p: number;
+    h: string;
+    u: boolean;
+  }[] = [];
+  for (const slot of visible) {
+    const entry = {
+      s: slot.id,
+      z: slot.zone,
+      p: slot.priority,
+      h: hashOf(slot),
+      u: slot.urgent,
+    };
+    for (let i = 0; i < slot.lines.length; i += 1) meta.push(entry);
+  }
   return [
     `${BAND_META_PREFIX}${JSON.stringify(meta)}`,
     ...visible.flatMap((slot) => slot.lines),

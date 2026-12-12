@@ -122,21 +122,24 @@ describe("band flush", () => {
     expect(ui.calls.length).toBe(after);
   });
 
-  it("is the only writer of the band keys", () => {
-    // Migration gate (2026-11-18): the strip used to be assembled from one widget
-    // key per producer, ordered by a `match` in the Rust layout. Producers now
-    // declare rows here; a direct setWidget of a band key would bypass the tier
-    // rule and reintroduce "next" under "route".
-    const dir = dirname(fileURLToPath(import.meta.url));
+  it("is the only writer of belowEditor widgets (I9)", () => {
+    // Migration gate (2026-12-12): every strip producer must go through the
+    // registry. The v1 gate named six keys, so a NEW producer (grind, verify,
+    // perpetual) could bypass the model unnoticed — and did. This one fails on
+    // ANY raw belowEditor write outside the allowlist, so a new bypass is a
+    // failing test rather than a visual symptom.
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const allow = new Set([
+      // The registry itself: the ONE writer of `officina-band`.
+      "_shared/band.ts",
+      // Narrow-terminal compatibility shim; nothing in-tree calls it.
+      "_shared/sidebar.ts",
+      // The flames' raw data feed — parsed by the TUI, never painted as a row.
+      "vitriol-decode/index.ts",
+      // The composer title, filtered by the renderer before the strip.
+      "agent-mode/index.ts",
+    ]);
     const offenders: string[] = [];
-    const keys = [
-      "overflow-route",
-      "vitriol-decode",
-      "plan-mode",
-      "phase-model",
-      "deep-research-mode",
-      "composer-prediction",
-    ];
     const walk = (p: string): void => {
       for (const entry of readdirSync(p, { withFileTypes: true })) {
         const full = join(p, entry.name);
@@ -148,18 +151,23 @@ describe("band flush", () => {
         }
         if (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts"))
           continue;
-        // Squash whitespace before matching (2026-11-19): the gate existed and
-        // named vitriol-decode, but the offending call put the key on its own
-        // line, so the literal never appeared. A guard that only sees one
-        // formatting style guards only one formatting style.
+        const rel = full.slice(root.length + 1);
+        if (allow.has(rel)) continue;
+        // Squash whitespace before matching (2026-11-19): a guard that only
+        // sees one formatting style guards only one formatting style.
         const text = readFileSync(full, "utf8").replace(/\s+/g, "");
-        for (const key of keys) {
-          if (text.includes(`setWidget("${key}"`))
-            offenders.push(`${entry.name}:${key}`);
+        const re = /setWidget\??\.?\(/g;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(text)) !== null) {
+          // `setWidget: (` is a type declaration, not a call.
+          if (text[match.index - 1] === ":") continue;
+          const window = text.slice(match.index, match.index + 240);
+          if (window.includes("belowEditor"))
+            offenders.push(`${rel}@${match.index}`);
         }
       }
     };
-    walk(resolve(dir, ".."));
+    walk(root);
     expect(offenders).toEqual([]);
   });
 

@@ -33,6 +33,7 @@ import {
   nextMode,
   setAgentMode,
 } from "../_shared/agent-mode.ts";
+import { resetBand } from "../_shared/band.ts";
 import { VITRIOLUM, fgSeq, hexToRgb } from "../_shared/vitriolum.ts";
 import { injectionResult, makeDedupe } from "../_shared/inject.ts";
 import { nextReturnTo } from "../_shared/mode-return.ts";
@@ -253,6 +254,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     ui = ctx.ui;
+    // A new session inherits no strip slot (2026-12-12): the registry lives in
+    // globalThis, so a stale claims/sleep/perpetual row could survive a session
+    // switch. Rust clears its own widget map; this clears the other half.
+    resetBand();
     applyModeTheme();
     renderIndicator();
     writeModeFacts();

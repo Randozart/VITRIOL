@@ -5,7 +5,7 @@
 // here can block or fail a tool call (invariant I1) — losing the warning must
 // never cost the operator their edit.
 
-import { setBandRow, setBandUi } from "../_shared/band.ts";
+import { publishSlot, setBandUi } from "../_shared/band.ts";
 import {
   claimNote,
   claimsDir,
@@ -55,7 +55,16 @@ export default function register(pi: any): void {
     const conflicts = foreignClaims([path], pid);
     try {
       setBandUi((ctx as { ui?: unknown })?.ui as never);
-      setBandRow("claims", "state", claimNote(conflicts));
+      // Telemetry, not primary (2026-12-12): a claim warning must not displace
+      // the route row. The TTL is a backstop — if this session goes quiet the
+      // row expires instead of outliving the claim.
+      publishSlot("claims", {
+        zone: "telemetry",
+        priority: 60,
+        maxLines: 1,
+        ttlMs: 300_000,
+        lines: claimNote(conflicts),
+      });
     } catch {
       // decoration contract
     }

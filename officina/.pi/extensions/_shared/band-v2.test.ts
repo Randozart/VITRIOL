@@ -255,6 +255,22 @@ describe("payload", () => {
     expect(a).not.toBe(b);
   });
 
+  it("emits one metadata entry per visible LINE", () => {
+    publishSlot("vitriol-decode", {
+      zone: "telemetry",
+      maxLines: 2,
+      lines: ["line one", "line two"],
+    });
+    const payload = bandPayload();
+    const meta = JSON.parse(payload[0].slice(BAND_META_PREFIX.length));
+    expect(meta).toHaveLength(2);
+    expect(meta.map((m: { s: string }) => m.s)).toEqual([
+      "vitriol-decode",
+      "vitriol-decode",
+    ]);
+    expect(payload.slice(1)).toEqual(["line one", "line two"]);
+  });
+
   it("does not churn the widget when nothing changed", () => {
     const ui = fakeUi();
     setBandUi(ui);

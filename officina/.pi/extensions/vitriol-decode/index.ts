@@ -12,7 +12,7 @@ import {
   telemetryScope,
   type TelemetryScope,
 } from "../_shared/telemetry-scope.ts";
-import { setBandRow, setBandUi } from "../_shared/band.ts";
+import { publishSlot, setBandUi } from "../_shared/band.ts";
 
 // vitriol-decode — live engine telemetry below the editor (2026-08-31).
 //
@@ -51,7 +51,7 @@ export default function (pi: ExtensionAPI) {
     // Only an engine-scoped session shows engine truth (2026-11-16): a cloud
     // session used to render the workshop's tok/s and flames.
     if (!engineRowsVisible(scope)) {
-      setBandRow("vitriol-decode", "progress", null);
+      publishSlot("vitriol-decode", { zone: "telemetry", lines: null });
       return;
     } // no session context yet; engine updates render once bound
     const last = getEngineSnapshot();
@@ -74,15 +74,20 @@ export default function (pi: ExtensionAPI) {
       });
     }
     if (!last.up) {
-      // A band `state` row, not a belowEditor widget (2026-11-19): the widget was
-      // never cleared on recovery, so it outlived the outage and fought the live
-      // progress row for the strip. State tier guarantees the row wins a slot.
+      // ONE atomic publish (2026-12-12): the old path cleared the progress row
+      // and then set the state row in two separate RPC messages, so an
+      // intermediate assembly (with the row missing) could be rendered. Engine
+      // down is one of the closed urgent cases, so it never waits for the
+      // identity settle either.
       const down = decodeBandRows(false, []);
       setBandUi(ui);
-      // Order matters: rows are keyed by producer id, so clearing one tier clears
-      // the id. Clear the other tier first, then publish.
-      setBandRow("vitriol-decode", "progress", null);
-      setBandRow("vitriol-decode", "state", down.state);
+      publishSlot("vitriol-decode", {
+        zone: "primary",
+        priority: 1,
+        maxLines: 1,
+        urgent: true,
+        lines: down.state,
+      });
       return;
     }
     // Vitriolum visual language (matches the engine TUI): slot capacity on
@@ -134,9 +139,14 @@ export default function (pi: ExtensionAPI) {
     if (line2) lines.push(line2);
     const rows = decodeBandRows(true, lines);
     setBandUi(ui);
-    // Clear the down row before publishing progress (same id, one row).
-    setBandRow("vitriol-decode", "state", null);
-    setBandRow("vitriol-decode", "progress", rows.progress);
+    // ONE atomic publish (2026-12-12): a tier flip is a slot replace, not a
+    // clear followed by a set in two separate messages.
+    publishSlot("vitriol-decode", {
+      zone: "telemetry",
+      priority: 1,
+      maxLines: 2,
+      lines: rows.progress,
+    });
   };
 
   pi.on("session_start", (_event, ctx) => {

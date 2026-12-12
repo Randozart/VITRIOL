@@ -3,13 +3,24 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { emitHarnessEvent, harnessEvent } from "../_shared/events.ts";
-import { createBelowEditorFallback, registerSidebarSection, requestSidebarUpdate } from "../_shared/sidebar.ts";
+import { publishSlot } from "../_shared/band.ts";
+import {
+  isSidebarVisible,
+  registerSidebarSection,
+  requestSidebarUpdate,
+} from "../_shared/sidebar.ts";
 import { renderReport, type GateObs, type VerifyResult } from "./baseline.ts";
 import { detectGates, type Gate, type VerifyConfig } from "./gates.ts";
-import { AUTO_BUDGET_MS, normalizeTouched, parseVerifyArgs, runVerify, type ExecFn } from "./runner.ts";
+import {
+  AUTO_BUDGET_MS,
+  normalizeTouched,
+  parseVerifyArgs,
+  runVerify,
+  type ExecFn,
+} from "./runner.ts";
 import { renderWidgetLines } from "./widget.ts";
 
-  /** .officina/verify-last.json — last verify run summary for cross-extension
+/** .officina/verify-last.json — last verify run summary for cross-extension
  *  consumers (composer predictions). Atomic; failures silent. */
 export function writeVerifyLast(
   dir: string,
@@ -58,14 +69,22 @@ export default function (pi: ExtensionAPI, deps?: { exec?: ExecFn }) {
   let running: string[] = []; // gate IDs currently executing
   let runSeq = 0;
 
-const runningLabels = (): string[] =>
+  const runningLabels = (): string[] =>
     running.map((id) => gates.find((g) => g.id === id)?.label ?? id);
   const getLines = () => renderWidgetLines(last, runningLabels());
-  const fallback = createBelowEditorFallback("verify", getLines);
 
   const render = (): void => {
     requestSidebarUpdate();
-    if (ui) fallback(ui);
+    if (ui) {
+      // Registry slot when the sidebar is hidden (2026-12-12): the raw
+      // belowEditor fallback bypassed the strip's zone/identity model.
+      publishSlot("verify", {
+        zone: "telemetry",
+        priority: 50,
+        maxLines: 4,
+        lines: isSidebarVisible() ? null : getLines(),
+      });
+    }
   };
 
   const detect = (): void => {
@@ -79,7 +98,11 @@ const runningLabels = (): string[] =>
   }
 
   /** Shared run flow for tool / command / auto pass. */
-  function startRun(tier: "cheap" | "full", strict: boolean, auto = false): RunHandle {
+  function startRun(
+    tier: "cheap" | "full",
+    strict: boolean,
+    auto = false,
+  ): RunHandle {
     if (running.length > 0) {
       return { done: Promise.resolve({ busy: true }) };
     }
@@ -121,7 +144,10 @@ const runningLabels = (): string[] =>
         }),
       );
       if (ui && result.regressions.length > 0) {
-        ui.notify(`verify: ${result.regressions.length} regression — /verify`, "warning");
+        ui.notify(
+          `verify: ${result.regressions.length} regression — /verify`,
+          "warning",
+        );
       }
       return { result };
     });
@@ -148,7 +174,11 @@ const runningLabels = (): string[] =>
   });
 
   pi.on("tool_result", (event) => {
-    const e = event as { toolName?: string; isError?: boolean; input?: Record<string, unknown> };
+    const e = event as {
+      toolName?: string;
+      isError?: boolean;
+      input?: Record<string, unknown>;
+    };
     if (e.isError) return;
     const name = String(e.toolName ?? "").toLowerCase();
     if (name !== "edit" && name !== "write") return;
@@ -165,30 +195,68 @@ const runningLabels = (): string[] =>
       "(new, files you touched — expected mid-work) vs pre-existing (failed at session start). " +
       "Use after finishing a feature or before committing; cheap=typecheck/lint only.",
     parameters: Type.Object({
-      tier: Type.Optional(Type.Union([Type.Literal("cheap"), Type.Literal("full")], { description: "cheap = typecheck/lint/fmt only (default full)" })),
-      strict: Type.Optional(Type.Boolean({ description: "classify in-progress diagnostics as regressions" })),
+      tier: Type.Optional(
+        Type.Union([Type.Literal("cheap"), Type.Literal("full")], {
+          description: "cheap = typecheck/lint/fmt only (default full)",
+        }),
+      ),
+      strict: Type.Optional(
+        Type.Boolean({
+          description: "classify in-progress diagnostics as regressions",
+        }),
+      ),
     }),
     async execute(_id, params) {
       if (gates.length === 0) detect();
       if (gates.length === 0) {
-        return { content: [{ type: "text" as const, text: "verify: no gates detected in this project (manifests: package.json, Cargo.toml, pyproject, go.mod)." }], details: {} };
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: "verify: no gates detected in this project (manifests: package.json, Cargo.toml, pyproject, go.mod).",
+            },
+          ],
+          details: {},
+        };
       }
       const tier = params.tier ?? "full";
       const strict = params.strict ?? false;
       const { done } = startRun(tier, strict);
       const out = await done;
       if (out.busy) {
-        return { content: [{ type: "text" as const, text: "verify: already running — wait for it (widget shows progress)." }], details: {} };
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: "verify: already running — wait for it (widget shows progress).",
+            },
+          ],
+          details: {},
+        };
       }
       if (out.stale || !out.result) {
-        return { content: [{ type: "text" as const, text: "verify: session changed mid-run — result discarded, re-run." }], details: {} };
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: "verify: session changed mid-run — result discarded, re-run.",
+            },
+          ],
+          details: {},
+        };
       }
-      return { content: [{ type: "text" as const, text: renderReport(out.result).join("\n") }], details: {} };
+      return {
+        content: [
+          { type: "text" as const, text: renderReport(out.result).join("\n") },
+        ],
+        details: {},
+      };
     },
   });
 
   pi.registerCommand("verify", {
-    description: "Run verification gates: /verify [cheap|full] [strict] — full report dialog",
+    description:
+      "Run verification gates: /verify [cheap|full] [strict] — full report dialog",
     handler: async (args: string, ctx: { ui: any }) => {
       if (gates.length === 0) detect();
       if (gates.length === 0) {
@@ -203,7 +271,10 @@ const runningLabels = (): string[] =>
         return;
       }
       if (out.stale || !out.result) {
-        await ctx.ui.notify?.("verify: session changed mid-run — discarded", "warning");
+        await ctx.ui.notify?.(
+          "verify: session changed mid-run — discarded",
+          "warning",
+        );
         return;
       }
       const report = renderReport(out.result).join("\n");

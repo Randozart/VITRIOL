@@ -26,7 +26,7 @@ import {
   markLocalContended,
 } from "../_shared/engine.ts";
 import { emitHarnessEvent, harnessEvent } from "../_shared/events.ts";
-import { setBandRow } from "../_shared/band.ts";
+import { publishSlot } from "../_shared/band.ts";
 import {
   extractPrompt,
   quizPrompt,
@@ -114,7 +114,16 @@ async function complete(
 }
 
 function setBand(stateText: string): void {
-  setBandRow("sleep", "state", [stateText]);
+  // Telemetry with a TTL (2026-12-12): consolidation is a background activity,
+  // so it must never displace the route row, and an interrupted run must not
+  // leave a stale line behind for the rest of the session.
+  publishSlot("sleep", {
+    zone: "telemetry",
+    priority: 70,
+    maxLines: 1,
+    ttlMs: 120_000,
+    lines: stateText,
+  });
 }
 
 /** Emit to the audit log with the sleep-lane source id. */
@@ -247,7 +256,10 @@ export default function (pi: ExtensionAPI) {
     description: "run session consolidation now (slot 1, bounded)",
     handler: async (_args: string, ctx: unknown) => {
       setBand("sleep · manual run");
-      await runConsolidation(pi, ctx as { ui?: { notify?: (m: string, l?: string) => void } });
+      await runConsolidation(
+        pi,
+        ctx as { ui?: { notify?: (m: string, l?: string) => void } },
+      );
     },
   });
 }

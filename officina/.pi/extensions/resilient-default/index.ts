@@ -89,7 +89,10 @@ import {
   writeProfile,
   type RoutingProfile,
 } from "../_shared/profiles.ts";
-import { setBandRow, setBandUi } from "../_shared/band.ts";
+import {
+  composeRoute,
+  setRouteStatus,
+} from "../_shared/routing/route-status.ts";
 import { stickDecision } from "../_shared/lane-stick.ts";
 
 // resilient-default — the always-selectable virtual model `officina/lapis`
@@ -579,16 +582,17 @@ export default function (pi: ExtensionAPI) {
     profile = readProfile(),
     lane = "lapis",
   ): void => {
-    const text =
-      tier === "cloud" && model
-        ? `route ${lane} · ${model.id.split("/").pop()} · ${profile}`
-        : `route ${lane} · local · ${profile}`;
-    ctx.ui.setStatus("overflow", text);
-    // State tier (2026-11-18): the band registry assembles the strip, so lapis
-    // and adaptive-router publish the SAME row instead of two widgets whose
-    // order the renderer had to guess.
-    setBandUi(ctx.ui as never);
-    setBandRow("overflow-route", "state", [text]);
+    // ONE owner + ONE composer (2026-12-12): adaptive-router publishes the same
+    // slot, so the text must come from the shared formatter or the row
+    // alternates between two phrasings whenever both producers fire in a turn.
+    setRouteStatus(
+      ctx.ui,
+      composeRoute({
+        lane,
+        mode: tier === "cloud" && model ? model.id.split("/").pop() : "local",
+        segments: [profile],
+      }),
+    );
   };
 
   const route = async (
@@ -639,11 +643,18 @@ export default function (pi: ExtensionAPI) {
       estimated,
       overflowTokens ?? 0,
     );
-    const localWindow = probe.contextWindow ??
-      (Math.max(0, ...(snap.slots ?? []).map((slot) => slot.contextWindow ?? 0)) ||
+    const localWindow =
+      probe.contextWindow ??
+      (Math.max(
+        0,
+        ...(snap.slots ?? []).map((slot) => slot.contextWindow ?? 0),
+      ) ||
         registeredLocal?.contextWindow);
-    const localTooSmall = !!registeredLocal && localWindow !== undefined &&
-      localWindow > 0 && tokens >= localWindow;
+    const localTooSmall =
+      !!registeredLocal &&
+      localWindow !== undefined &&
+      localWindow > 0 &&
+      tokens >= localWindow;
     const local = localTooSmall ? undefined : registeredLocal;
     const localSizeReason = localTooSmall
       ? `estimated ${tokens.toLocaleString("en-US")} input tokens leave no generation room in the ${localWindow.toLocaleString("en-US")}-token local window`
@@ -671,17 +682,18 @@ export default function (pi: ExtensionAPI) {
     const remember = (chosen: Model, chosenTier: Tier): void => {
       const stateKind: LastDecision["localState"] = localDown
         ? "down"
-        : freshIdle ? "up"
-        : // "contended" only when the probe/mark OBSERVED the busy slot (I5):
-          // a stale snapshot's "busy" and a fresh contention signal are not
-          // the same fact, and the ledger must not blur them.
-          contended
-          ? "contended"
-          : load.processing > 0 ||
-              load.deferred > 0 ||
-              load.queueWaitMs >= cfg.queueWaitMs
-            ? "busy"
-            : "up";
+        : freshIdle
+          ? "up"
+          : // "contended" only when the probe/mark OBSERVED the busy slot (I5):
+            // a stale snapshot's "busy" and a fresh contention signal are not
+            // the same fact, and the ledger must not blur them.
+            contended
+            ? "contended"
+            : load.processing > 0 ||
+                load.deferred > 0 ||
+                load.queueWaitMs >= cfg.queueWaitMs
+              ? "busy"
+              : "up";
       lastDecision = {
         sessionId:
           ctx.sessionManager?.getSessionFile?.()?.split("/").pop() ??
@@ -702,7 +714,9 @@ export default function (pi: ExtensionAPI) {
     const localOnly = cfg.sensitiveLocal && privacy !== "safe";
     if (local && ((request.reason === "user" && freshIdle) || localOnly)) {
       lastSkipReasons = [];
-      selectionReason = localOnly ? `${privacy} — local only` : "fresh local slot available";
+      selectionReason = localOnly
+        ? `${privacy} — local only`
+        : "fresh local slot available";
       activeCloud = undefined;
       remember(local, "local");
       setRouteWidget(ctx, "local", undefined, profile);
@@ -713,7 +727,9 @@ export default function (pi: ExtensionAPI) {
       };
     }
     if (localOnly) {
-      throw new Error(`Lapis Occultus: protected turn needs local — ${localSizeReason ? `${localSizeReason}; compact the session` : "no local model is routable"}`);
+      throw new Error(
+        `Lapis Occultus: protected turn needs local — ${localSizeReason ? `${localSizeReason}; compact the session` : "no local model is routable"}`,
+      );
     }
 
     await loadCandidates(ctx);
@@ -747,7 +763,9 @@ export default function (pi: ExtensionAPI) {
         previousIsLocal,
         contended,
         // Capacity is only meaningful when we would leave local.
-        cloudFits: previousIsLocal ? pickCloud(tokens, now) !== undefined : true,
+        cloudFits: previousIsLocal
+          ? pickCloud(tokens, now) !== undefined
+          : true,
       });
       if (stick.stick && !(previousIsLocal && localTooSmall)) {
         selectionReason = "continuation keeps the current physical model";
@@ -963,7 +981,10 @@ export default function (pi: ExtensionAPI) {
     }
 
     if (candidate && localSizeReason && request.reason === "user") {
-      ctx.ui?.notify?.(`route: cloud fallback · ${localSizeReason} · compact to return to local`, "warning");
+      ctx.ui?.notify?.(
+        `route: cloud fallback · ${localSizeReason} · compact to return to local`,
+        "warning",
+      );
     }
     if (tier === "cloud" && candidate) {
       activeCloud = candidate;
@@ -1024,8 +1045,9 @@ export default function (pi: ExtensionAPI) {
       .getAll()
       .filter((m) => isEngineProvider(m.provider))
       .map((m) => m.id);
-    const localWhy = localSizeReason ?? (
-      registered.length > 0
+    const localWhy =
+      localSizeReason ??
+      (registered.length > 0
         ? `local model not registered in this session (engine alias not probed; registered: ${registered.slice(0, 3).join(", ")})`
         : "no local model configured (models.json has no llamacpp entries)");
     throw new Error(
@@ -1249,7 +1271,9 @@ export default function (pi: ExtensionAPI) {
         lane: "nimbus",
         previousIsLocal,
         contended: nimbusProbeBusy || localContended(now),
-        cloudFits: previousIsLocal ? pickCloud(tokens, now) !== undefined : true,
+        cloudFits: previousIsLocal
+          ? pickCloud(tokens, now) !== undefined
+          : true,
       });
       if (stick.stick) {
         return {

@@ -31,7 +31,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { agentModeFactsPath } from "../_shared/agent-mode.ts";
 import { envFlag, envNumber } from "../_shared/config.ts";
-import { setBandRow, setBandUi } from "../_shared/band.ts";
+import { publishSlot, setBandUi } from "../_shared/band.ts";
 import { injectionResult, makeDedupe } from "../_shared/inject.ts";
 import {
   canTransition,
@@ -252,18 +252,17 @@ export default function (pi: ExtensionAPI) {
     const line = rt
       ? `⟳ ${rt.order.id} · lap ${rt.state.rounds} · ${rt.paused ? "paused" : rt.order.status}`
       : null;
-    try {
-      (
-        ctx.ui as {
-          setWidget?: (k: string, l: string[], o?: unknown) => unknown;
-        }
-      )?.setWidget?.(BAND_ID, line ? [line] : [], { placement: "belowEditor" });
-    } catch {
-      /* decoration */
-    }
-    // The composer band is the single strip registry; publish the run there too
-    // so a narrow terminal still shows it when the widget row is hidden.
-    setBandRow(BAND_ID, "state", line);
+    // ONE channel (2026-12-12): the registry. Publishing the same status as a
+    // raw belowEditor widget as well let the two halves clear independently, so
+    // the line could appear twice or move rows on a flap. A paused work order is
+    // one of the closed urgent cases, so it never waits for the settle window.
+    publishSlot(BAND_ID, {
+      zone: "primary",
+      priority: 30,
+      maxLines: 1,
+      urgent: rt?.paused ?? false,
+      lines: line,
+    });
   };
 
   /** Arm a run: the work order must be confirmed, then it becomes running. */

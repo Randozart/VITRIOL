@@ -27,7 +27,10 @@ import {
   writeRegistryEntry,
 } from "../_shared/routing-registry.ts";
 import { routingPresence } from "../_shared/routing-presence.ts";
-import { setBandRow, setBandUi } from "../_shared/band.ts";
+import {
+  composeRoute,
+  setRouteStatus,
+} from "../_shared/routing/route-status.ts";
 import { getLaneHealth } from "../_shared/lane-health.ts";
 import type { PeerView, SelfView } from "./peer-policy.ts";
 import {
@@ -343,25 +346,28 @@ export default function (pi: ExtensionAPI) {
 
   const statusLine = (queueMs: number): string => {
     if (manual) return "route manual — overflow paused";
-    const q = queueMs > 0 ? ` · q ${(queueMs / 1000).toFixed(1)}s` : "";
-    const sw = switches > 0 ? ` · sw ${switches}` : "";
-    const lane =
-      tier === "cloud" && activeCloud
-        ? ` · ${activeCloud.id.split("/").pop()}`
-        : "";
-    const tk =
-      tier === "cloud" ? ` · ${Math.round(cloudTokens / 1000)}k tok` : "";
-    const fo = failoverActive ? " · failover" : "";
-    return `route ${tier}${lane}${q}${sw}${tk}${fo}`;
+    // ONE composer (2026-12-12): resilient-default publishes the same slot, so
+    // the text must come from `composeRoute` or the row alternates between two
+    // phrasings whenever both producers fire in a turn.
+    return composeRoute({
+      lane: tier,
+      mode:
+        tier === "cloud" && activeCloud
+          ? activeCloud.id.split("/").pop()
+          : undefined,
+      segments: [
+        queueMs > 0 ? `q ${(queueMs / 1000).toFixed(1)}s` : "",
+        switches > 0 ? `sw ${switches}` : "",
+        tier === "cloud" ? `${Math.round(cloudTokens / 1000)}k tok` : "",
+        failoverActive ? "failover" : "",
+      ],
+    });
   };
 
   const renderStatus = (ctx: ExtensionContext, queueMs: number): void => {
-    ctx.ui.setStatus("overflow", statusLine(queueMs));
-    // State tier (2026-11-18): the route row is the operator's primary scan
-    // target, so it belongs to the band registry rather than to a widget key the
-    // renderer had to know about.
-    setBandUi(ctx.ui as never);
-    setBandRow("overflow-route", "state", [statusLine(queueMs)]);
+    // Single owner + single composer (2026-12-12): the slot, the footer status
+    // and the format all belong to route-status.ts now.
+    setRouteStatus(ctx.ui, statusLine(queueMs));
   };
 
   pi.on("before_agent_start", async (event, ctx) => {

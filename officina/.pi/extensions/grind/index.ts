@@ -18,6 +18,7 @@
 // Kill switch: OFFICINA_NO_GRIND=1.
 
 import { readFileSync } from "node:fs";
+import { publishSlot } from "../_shared/band.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentModeFactsPath } from "../_shared/agent-mode.ts";
 import { compactOnFinish } from "../_shared/compact-on-finish.ts";
@@ -98,16 +99,14 @@ export default function (pi: ExtensionAPI) {
   let verifying = false;
 
   const paint = (ctx: LoopCtx, text: string | null): void => {
-    const ui = ctx.ui as {
-      setWidget?: (key: string, lines: string[], opts?: unknown) => unknown;
-    };
-    try {
-      ui?.setWidget?.(WIDGET_KEY, text ? [text] : [], {
-        placement: "belowEditor",
-      });
-    } catch {
-      // decoration contract
-    }
+    // Registry slot (2026-12-12): a raw belowEditor widget bypassed the strip's
+    // zone/identity model and sorted at the legacy priority behind everything.
+    publishSlot(WIDGET_KEY, {
+      zone: "primary",
+      priority: 20,
+      maxLines: 1,
+      lines: text,
+    });
   };
 
   const notify = (

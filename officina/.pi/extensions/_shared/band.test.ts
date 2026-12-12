@@ -97,7 +97,15 @@ describe("band flush", () => {
     const last = ui.calls[ui.calls.length - 1];
     expect(last.key).toBe(BAND_WIDGET_KEY);
     expect(last.placement).toBe("belowEditor");
-    expect(last.lines).toEqual(["route local", "42 tk/s"]);
+    // v2 (2026-12-12): the payload carries ONE metadata line the TUI consumes
+    // and never renders, then the visible lines in assembly order.
+    expect(last.lines[0].startsWith("\u0000band:v2:")).toBe(true);
+    expect(last.lines.slice(1)).toEqual(["route local", "42 tk/s"]);
+    const meta = JSON.parse(last.lines[0].slice("\u0000band:v2:".length));
+    expect(meta.map((m: { s: string }) => m.s)).toEqual([
+      "overflow-route",
+      "vitriol-decode",
+    ]);
     // Never the producers' own keys.
     expect(ui.calls.every((c) => c.key === BAND_WIDGET_KEY)).toBe(true);
   });
@@ -146,7 +154,8 @@ describe("band flush", () => {
         // formatting style guards only one formatting style.
         const text = readFileSync(full, "utf8").replace(/\s+/g, "");
         for (const key of keys) {
-          if (text.includes(`setWidget("${key}"`)) offenders.push(`${entry.name}:${key}`);
+          if (text.includes(`setWidget("${key}"`))
+            offenders.push(`${entry.name}:${key}`);
         }
       }
     };
@@ -159,14 +168,16 @@ describe("band flush", () => {
     // gate matched the un-squashed text, so this passed the guard and shipped.
     const historical = [
       "    if (!last.up) {",
-      '      ui.setWidget(',
+      "      ui.setWidget(",
       '        "vitriol-decode",',
       "        [`◈ VITRIOL  engine down (tris up to start)`],",
       '        { placement: "belowEditor" },',
       "      );",
     ].join("\n");
     expect(historical.includes('setWidget("vitriol-decode"')).toBe(false);
-    expect(historical.replace(/\s+/g, "")).toContain('setWidget("vitriol-decode"');
+    expect(historical.replace(/\s+/g, "")).toContain(
+      'setWidget("vitriol-decode"',
+    );
   });
 
   it("survives a ui that throws", () => {

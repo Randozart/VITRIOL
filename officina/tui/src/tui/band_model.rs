@@ -105,11 +105,6 @@ impl BandLayoutSettle {
         self.applied.clone()
     }
 
-    /// The rows currently occupying the strip.
-    pub fn applied(&self) -> &[String] {
-        &self.applied
-    }
-
     /// Drop the applied layout (session switch).
     pub fn reset(&mut self) {
         self.applied.clear();
@@ -231,8 +226,9 @@ impl BandStore {
     }
 
     /// The applied identity vector (tests).
+    #[cfg(test)]
     pub fn applied(&self) -> &[String] {
-        self.layout.applied()
+        &self.layout.applied
     }
 }
 

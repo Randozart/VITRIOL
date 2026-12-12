@@ -438,12 +438,6 @@ fn render_main(frame: &mut Frame, state: &mut AppState, area: Rect) {
     render_chat_and_editor(frame, state, area);
 }
 
-/// BAND-1 (2026-11-17): no band row may echo the operator's draft — the strip
-/// would read as a second, read-only copy of the prompt. The rule (and its
-/// per-line form) lives in `band_model` since 2026-12-12; this alias keeps the
-/// layout-level test that pins the original report.
-use crate::tui::band_model::band_echoes_draft;
-
 fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
     // Fresh screen → the stone rises, lifted four rows clear of the editor,
     // centered in the space it occupies, glimmering (mode: /glimmer).
@@ -5688,19 +5682,14 @@ mod settings_chat_render_tests {
         }
 
         // Pure predicate first: an echo is an equal line or a prefix either way.
-        assert!(band_echoes_draft(
-            &["run the render audit now".to_string()],
+        use crate::tui::band_model::line_echoes_draft;
+        assert!(line_echoes_draft(
+            "run the render audit now",
             "run the render audit"
         ));
-        assert!(band_echoes_draft(
-            &["run the render".to_string()],
-            "run the render audit"
-        ));
-        assert!(!band_echoes_draft(
-            &["plan · 3 steps".to_string()],
-            "run the render audit"
-        ));
-        assert!(!band_echoes_draft(&["anything".to_string()], "   "));
+        assert!(line_echoes_draft("run the render", "run the render audit"));
+        assert!(!line_echoes_draft("plan · 3 steps", "run the render audit"));
+        assert!(!line_echoes_draft("anything", "   "));
 
         // Render level: both cases carry the SAME neutral band row (widget
         // presence itself changes the footer hint), so the only difference is

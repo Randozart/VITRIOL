@@ -248,12 +248,6 @@ pub fn line_echoes_draft(line: &str, draft: &str) -> bool {
     l == d || d.starts_with(l) || l.starts_with(d)
 }
 
-/// True when any of these lines echoes the draft (v1-shaped helper, kept for
-/// the layout test that pins BAND-1).
-pub fn band_echoes_draft(lines: &[String], draft: &str) -> bool {
-    lines.iter().any(|line| line_echoes_draft(line, draft))
-}
-
 /// Candidate rows for the strip, in assembly order.
 ///
 /// Registry lines carry their slot identity from the metadata; a legacy
@@ -489,6 +483,52 @@ mod tests {
         assert_eq!(store.lines, vec!["visible".to_string()]);
     }
 
+    /// The payload captured from the REAL registry (probe 2026-12-12) must
+    /// parse: one metadata entry per visible line, telemetry repeated for its
+    /// two lines, advisory absent because status was present.
+    #[test]
+    fn parses_the_real_registry_payload() {
+        let meta = r#"[{"s":"overflow-route","z":"primary","p":0,"h":"7f13cf47","u":false},{"s":"vitriol-decode","z":"telemetry","p":1,"h":"c8d22485","u":false},{"s":"vitriol-decode","z":"telemetry","p":1,"h":"c8d22485","u":false}]"#;
+        let mut store = BandStore::default();
+        store.set_payload(vec![
+            format!("{BAND_META_PREFIX}{meta}"),
+            "route lapis · local · qwen38-buffedmod".to_string(),
+            "◈ VITRIOL  slots 1/1   12.3 tok/s".to_string(),
+            "◈ log task 7 · 12.3 t/s".to_string(),
+        ]);
+        assert_eq!(store.slots.len(), 3, "one slot entry per visible line");
+        assert_eq!(store.slots[0].zone, BandZone::Primary);
+        assert_eq!(store.slots[1].zone, BandZone::Telemetry);
+        assert_eq!(store.lines.len(), 3);
+        // Telemetry shares one identity key shape, so its two lines are distinct
+        // rows but the counter updates in place.
+        let rows = vec![
+            BandRowView {
+                key: "route#0#7f13cf47".into(),
+                zone: BandZone::Primary,
+                priority: 0,
+                urgent: false,
+                text: store.lines[0].clone(),
+            },
+            BandRowView {
+                key: "vitriol-decode#1".into(),
+                zone: BandZone::Telemetry,
+                priority: 1,
+                urgent: false,
+                text: store.lines[1].clone(),
+            },
+            BandRowView {
+                key: "vitriol-decode#2".into(),
+                zone: BandZone::Telemetry,
+                priority: 1,
+                urgent: false,
+                text: store.lines[2].clone(),
+            },
+        ];
+        let applied = store.settle(&rows, Instant::now());
+        assert_eq!(store.paint(&applied).len(), 3);
+    }
+
     /// Reset drops payload, identity and held text together.
     #[test]
     fn reset_clears_everything() {
@@ -502,6 +542,14 @@ mod tests {
         assert!(store.paint(&keys(&["a#0#1"])).is_empty());
     }
 
+    /// The wire prefix is duplicated on the JS side (`_shared/band.ts`). Pin the
+    /// literal so the two halves cannot drift silently: a mismatch would ship a
+    /// metadata line as a visible row.
+    #[test]
+    fn metadata_prefix_matches_the_registry_literal() {
+        assert_eq!(BAND_META_PREFIX, "\u{0}band:v2:");
+    }
+
     /// BAND-1 at line granularity: only the echoing line is dropped.
     #[test]
     fn draft_echo_is_per_line() {
@@ -509,9 +557,5 @@ mod tests {
         assert!(line_echoes_draft("hello world", "hello"));
         assert!(!line_echoes_draft("route local", "hello"));
         assert!(!line_echoes_draft("anything", "   "));
-        assert!(band_echoes_draft(
-            &["route local".to_string(), "draft".to_string()],
-            "draft"
-        ));
     }
 }

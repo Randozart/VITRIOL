@@ -59,10 +59,10 @@ mod tests {
         // taper test covers the three regimes differentially.
         // -30 (2026-12-02): the ghost render arm is gone; the composer falls straight
         // through to the motto placeholder.
-        // -33 (2026-12-12): the tier-blind indicator_blocks/take(3) assembly, the
-        // widget-level draft filter and the `_ => 9` sort are gone; the model and
-        // its tests live in band_model.rs.
-        ("src/tui/layout.rs", 5_808),
+        // -44 (2026-12-12): the tier-blind indicator_blocks/take(3) assembly, the
+        // widget-level draft filter, the `_ => 9` sort and the echo-test alias are
+        // gone; the model and its tests live in band_model.rs.
+        ("src/tui/layout.rs", 5_797),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

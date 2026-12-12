@@ -176,3 +176,65 @@ Each invariant is a *property* that survives refactors, tied to the test that pi
 
 Per stage: `git revert <sha>`. The registry keeps `setBandRow` as a shim, so reverting Stage C alone
 returns producers to the old publication path without touching the model.
+
+---
+
+## Outcome (2026-12-12)
+
+Shipped in three commits:
+
+| stage | commit | what |
+|---|---|---|
+| A | `2c00ef2` | registry v2 (`_shared/band.ts`): slots, zones, owner leases, atomic publish, TTL, metadata line |
+| B | `cc7811a` | `band_model.rs` + identity settle + per-line draft filter + `BandText` partial-shrink fill |
+| C/D | `5639ea0` | every producer migrated, `route-status.ts` single owner, session reset, repo-wide gate |
+
+### Deviations from the plan (and why)
+
+1. **`context` zone is reserved, not published.** The ctx row is owned by the TUI
+   (`ctx_bar_label`, bottom-anchored, fed by session stats). Publishing it from
+   JS would render it twice. The zone exists in the model and is parsed, so a
+   producer *can* use it once the TUI stops owning the row.
+2. **Session reset is an explicit call, not a "new ui handle" heuristic.**
+   `band.ts` cannot prove that `ctx.ui` identity is stable across events (pi does
+   not document it), and clearing on every event would be catastrophic. The
+   reset is therefore `resetBand()` from `agent-mode`'s `session_start` — the
+   same hook that already re-renders the composer title.
+3. **`urgent` covers engine-down and work-order-paused.** Permission prompts are
+   modals, not strip rows, so they never enter the model; the closed list has two
+   live members today.
+4. **The belowEditor gate allowlists whole files** (`vitriol-decode`,
+   `agent-mode`) rather than per-call keys, because those two files legitimately
+   write non-strip widgets (`engine-fire`, `agent-mode`) with the same placement.
+
+### Verification
+
+| gate | result |
+|---|---|
+| `cargo test` (TUI) | **430 passed**, 0 failed, 1 ignored |
+| `cargo fmt --check` | clean |
+| `npx vitest --run extensions scripts` | **1936 passed**, 24 skipped (182 files) |
+| `npx tsc --noEmit` | clean |
+| size ratchet | layout −44, state +12 (one field), band_hold +21, mod +1 — all annotated |
+
+Wire-format probe (real registry output, not a hand-written fixture):
+
+```json
+[
+  "\u0000band:v2:[{\"s\":\"overflow-route\",\"z\":\"primary\",\"p\":0,\"h\":\"7f13cf47\",\"u\":false},{\"s\":\"vitriol-decode\",\"z\":\"telemetry\",\"p\":1,\"h\":\"c8d22485\",\"u\":false},{\"s\":\"vitriol-decode\",\"z\":\"telemetry\",\"p\":1,\"h\":\"c8d22485\",\"u\":false}]",
+  "route lapis · local · qwen38-buffedmod",
+  "◈ VITRIOL  slots 1/1   12.3 tok/s",
+  "◈ log task 7 · 12.3 t/s"
+]
+```
+
+This output is pinned by `band_model::tests::parses_the_real_registry_payload`,
+and the prefix literal is pinned on both sides
+(`metadata_prefix_matches_the_registry_literal`).
+
+### Operator step that remains
+
+A live `OFFICINA_BAND_DEBUG=1 officina` session is the acceptance measurement
+(row-identity changes vs producer events, §8 of the research note). It needs a
+real terminal; the flag, the slot→row dump and `docs/composer-strip.md` are in
+place for it.

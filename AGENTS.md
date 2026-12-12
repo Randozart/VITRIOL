@@ -1,5 +1,43 @@
 # VITRIOL AI Agent Guidelines
 
+## Host hardware (verified 2026-12-12 — supersedes every earlier inventory)
+
+| | GPU 0 | GPU 1 |
+|---|---|---|
+| name | RTX 3060 | RTX 3060 |
+| VRAM | 12,288 MiB | 12,288 MiB |
+| compute capability | **8.6 (sm_86)** | **8.6 (sm_86)** |
+| PCIe max / current | Gen3 x16 / **Gen1 x16 while idle** | Gen3 x16 / Gen3 x16 |
+| memory clock (max) | 7,501 MHz | 7,501 MHz |
+| power limit | 120 W | 120 W |
+
+- Driver 620.73.04. `nvidia-smi topo -m` = **`PHB`**: both cards behind the host bridge,
+  **no NVLink and no shared switch**.
+- Per-card bandwidth, derived from the reported clock rather than a spec sheet:
+  `7,501 MHz × 2 (DDR) × 192 bit / 8 = 360 GB/s`.
+- **The box was `RTX 3060 + GTX 1070 Ti` until ~2026-11.** Every 1070 Ti figure in this
+  file (MTP sweep, `ts 27,21` / `ts 24,12` splits, "external GPU tenant" sizing) is a
+  measurement on the **previous pair**, kept as history — not as guidance.
+- Consequences that are load-bearing:
+  1. **One kernel target.** Both cards are sm_86; there is no Pascal/fp32-pipe fallback to
+     design for. A capability check still exists so another machine cannot silently select
+     an mma path.
+  2. **Never pool the two cards for one token stream.** `PHB` is ~16 GB/s theoretical
+     (≈4 % of on-card bandwidth), so tensor parallelism is not viable and a batch-1 layer
+     split buys capacity at the price of a sequential hop. The 2026-11 Kintsugi trial
+     measured exactly that: the 2-GPU layer split deadlocked, while a single card reached
+     14.1 t/s no-draft and 37.7 t/s with DFlash2.
+  3. **One card holds the model; the other runs parallel work** — the draft/speculative
+     model with its own weights and KV, embeddings, vision/voice, or a second session.
+  4. **Verify GPU 0's link under load.** It reports Gen1 while idle with `gen.max = 3`
+     (likely PCIe ASPM down-clocking). A card that stays at Gen1 while working is a 4×
+     link penalty and must not host weight streaming.
+- Current single-card operating point: `Kintsugi-27B-12G.gguf` = 9.82 GiB at a 34.14 t/s
+  lifetime average, against a 360 GB/s single-card ceiling of **34.15 t/s** — i.e. already
+  at the memory roofline for that representation. Further speed must come from fewer
+  bytes per token or more tokens per byte-pass, not from launch-overhead work. Analysis:
+  `.opencode/plans/2026-12-12-1840-hardware-correction-two-3060-architecture.md`.
+
 ## webfetch: the web tool that was only advertised — 2026-12-02 13:05
 
 `deep-research`, `skill-inject` and the RESEARCH mode all told models to use
@@ -498,14 +536,14 @@ three sessions and produced four refuted hypotheses; the port is bounded and pro
   engine per arm but measures prompt shapes and records a fingerprint per run. Do not delete either
   to "consolidate" without moving the TUI path first.
 - Starts `llama-server` subprocess per config, benchmarks 64-token generation (1 warmup + 3 measured rounds), reports t/s
-- Server readiness: polls `/health` then `/completion` until model fully loads (~15s warmup on GTX 1070 Ti)
+- Server readiness: polls `/health` then `/completion` until model fully loads (~15s warmup on the previous GTX 1070 Ti)
 - Use: `python3 libvitriol/sweep_controller.py --model <path> --pin 0 8 12 16 --mtp 0 3 5 6`
 - Sweep results: 25-config full sweep runs in ~20 minutes; MTP provides zero benefit on this hardware (all scores ~9.7-9.98 t/s)
 
 ## MTP (No Benefit on This Hardware)
 
 - Full 5×5 sweep (pin 0/4/8/12/16 × mtp 0/2/4/5/6) completed
-- **All configs: 9.6–9.98 t/s**, tightly clustered — MTP has zero measurable effect with Qwen3.6-35B on GTX 1070 Ti
+- **All configs: 9.6–9.98 t/s**, tightly clustered — MTP has zero measurable effect with Qwen3.6-35B on the previous GTX 1070 Ti (superseded for the 27B dense by the 2026-09-03 A/B below)
 - pin=16 + MTP regresses to 8.58 t/s (VRAM pressure from draft buffers)
 - **Optimal: pin=12, mtp=0 or mtp=2, ubatch=128, ctx=65536** → 9.98 t/s
 - Full report: `.opencode/plans/mtp-sweep-report-2026-05-25.md`
@@ -603,7 +641,14 @@ applies, but the records are kept as-is for accuracy.)
 - `vitriol-gpu-rs/` — cuda-oxide spike crate (toolchain proven, no engine
   kernels; see `.opencode/plans/cuda-oxide-spike-verdict-2026-10-10.md`).
 
-## Qwen3.8-27B Dual-GPU Config (RTX 3060 + GTX 1070 Ti)
+## Qwen3.8-27B Dual-GPU Config — HISTORICAL (previous GPU pair: RTX 3060 + GTX 1070 Ti)
+
+> **Re-certify before loading any placement below on the current box.** The split values
+> (`ts 27,21`, `24,12`, `27,9`), the "Lares must be stopped" precondition and the "n=4
+> loads, dev1 440 MiB" note all describe the old **asymmetric** pair (12 GB + 8 GB). On
+> 2×3060 the split is symmetric or absent, and `PHB` makes pooling pointless. What remains
+> valid in this section is the **model** (BuffedMod IQ3_S + Q6_K `output.weight`), the MTP
+> acceptance A/B, and the KV arithmetic — **not the placement**. See §"Host hardware".
 
 **LIVE CONFIG (single-session, blessed 2026-09-28, ts 27,21)**:
 `~/.vitriol/config` runs the 2026-09-28 single-session retarget — model

@@ -26,4 +26,8 @@
 - VITRIOL predictor: `ggml/src/ggml-cuda/vitriol-cuda-integration.cpp`
 - Server checkpoints: `tools/server/server-context.cpp`
 - Jamba model: `src/models/jamba.cpp`
-- GTX 1070 Ti (8 GB VRAM, CC 6.1, PCIe 3.0 x16)
+- Host GPUs (verified 2026-12-12): **2 × RTX 3060 12 GB, both sm_86**, `PHB` topology
+  (no NVLink). See `AGENTS.md` §"Host hardware" for the inventory, the 360 GB/s
+  derivation and the placement rules. Any 1070 Ti figure elsewhere is history.
+- GPU placement, live config and per-profile splits: `AGENTS.md` (the Dual-GPU section
+  there is marked HISTORICAL — its `ts 27,21` values describe the previous GPU pair).

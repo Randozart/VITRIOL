@@ -211,8 +211,9 @@ which is why it ranks below D1.
 - `print!("literal {0} {1}", a, b)` — Rust-style format string;
 - `print!(value)` / `println!(value)` — the legacy single-value form.
 
-`println!("A ", 42 as String)` is the **legacy form with a literal value plus surplus
-arguments**, and the surplus is silently discarded. Probe matrix (§`s3`): literal-first
+A literal first argument is the **format path**: `expand_format` parses `"A "`, finds no
+placeholder, consumes zero arguments, and prints only the literal — the surplus is silently
+discarded (with a stderr warning nobody reads). Probe matrix (§`s3`): literal-first
 truncates; variable-first prints everything; a pre-built `String` prints correctly.
 
 Rust's own `println!` "uses the same syntax as `format!`" for *every* call
@@ -240,6 +241,25 @@ println_built_string.bv                  — regression pin for the single-value
 ```
 
 ---
+
+### Status (2026-12-12 22:30)
+
+**D2 fixed in `8ba41b4b6`.** The confirmed cause is narrower than "the index dispatch is
+tangled": the *operand* for a local aggregate is `load [N x T], ptr %alloca`, and the index
+branch GEPs that value. Two call sites needed the fix — the read path
+(`emit_index_with_obj`'s vector branch) and the store path (`emit_assign_statement`'s
+`Index` arm) — and one helper (`index_base_address`) now substitutes the binding slot for
+caller-scoped local aggregates only. `158/158` tier1 modules pass the IR verifier and the
+corpus is `55 passed, 0 failed`.
+
+**D3 fixed in `8d41f4ba0`.** The chosen shape is the error (Rust-compatible), not the
+warning: an unused argument is a programming mistake whose old symptom (nothing printed)
+is indistinguishable from a legitimately empty value.
+
+**D1 fixed in `6c859e0ed`** (see §1).
+
+All three are pinned by tier1 goldens plus Rust tests; see the plan's outcome section for
+the command-by-command verification.
 
 ## 4. Merge path (what "fixed and merged" looks like here)
 

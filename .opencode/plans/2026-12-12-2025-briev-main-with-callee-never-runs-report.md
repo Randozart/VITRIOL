@@ -1,5 +1,10 @@
 # Briev defect: `main` + any user-defined callee ⇒ the program never runs
 
+> **Fixed:** `briev-lang 6c859e0ed` (2026-12-12). The cause was not the call edge:
+> `script_plugin::is_script_style()` refused to classify any module with a non-main defn as
+> a script (a clause added for issue #209), so no `script_main` node was synthesized and
+> liveness had no roots. The predicate now splits the two shapes; #209's guard is intact.
+
 **Found:** 2026-12-12, brievc at `briev-lang` `191bcc23d` (the `toolchain.toml` pin).
 **Severity:** silent wrong behaviour — the binary exits 0 and prints nothing.
 **Companion report:** [2026-12-12-2010-briev-local-array-invalid-ir-report.md](2026-12-12-2010-briev-local-array-invalid-ir-report.md) (local fixed-size array ⇒ invalid IR).

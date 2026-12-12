@@ -1,5 +1,9 @@
 # Briev defect: variadic `println!` drops every argument after a literal first
 
+> **Fixed:** `briev-lang 8d41f4ba0` (2026-12-12). A literal first argument *is* the format
+> path; with no placeholder it consumed zero arguments and printed only the literal. An
+> unused argument is now a compile error, matching Rust's `format_args!`.
+
 **Found:** 2026-12-12, brievc at `briev-lang` `191bcc23d`.
 **Severity:** silent wrong output (data loss in logs), no diagnostic.
 **Companions:** [local array ⇒ invalid IR](2026-12-12-2010-briev-local-array-invalid-ir-report.md),

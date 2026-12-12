@@ -288,24 +288,38 @@ The exclusion exists for issue #209 (a library of exported defns must not synthe
 was **already red** — `82ff60f39` passed 4457/4457, `191bcc23d` failed 4378/4460 — so "the
 gate is red" is not by itself evidence of a regression on this branch.
 
-### D2 — localized, not fixed
+### D2 — shipped
 
-Where to start next: `emit_assign_statement` (`src/backend/llvm/emit_stmt.rs:3096`) is the
-LHS dispatch; an `Index` LHS ends up handing the **loaded aggregate** to the element GEP
-instead of the local's address. `emit_index_with_obj` (`emit_expr.rs:3644`, ~640 lines, five
-dispatch branches: mask, tier-2 `At`, struct image, heap seq, vector) is the other end.
-The surgical shape is: when the receiver is an identifier bound to a *local* aggregate, use
-`emit_addr_of_identifier` (`emit_expr.rs:596`) and leave the other four branches untouched.
-Not attempted here because each probe needs a 6-minute compiler rebuild and a 94-second
-gate; a wrong patch into a five-way dispatch is worse than a documented gap.
+`briev-lang 8ba41b4b6` — `fix(llvm): index a local fixed array by its address, not its value`
 
-### D3 — localized, not fixed
+The cause was narrower than expected. A literal first argument is already handled as a
+format string, but the *index* dispatch takes the receiver's **operand register**, which for
+a local aggregate is `load [N x T], ptr %alloca` — a value, not a pointer. Globals were
+unaffected because their operand is already an address. Both sides needed it: the read path
+(`emit_index_with_obj`'s vector branch) and the store path (`emit_assign_statement`'s
+`Index` arm). One helper, `index_base_address`, substitutes the binding slot for a
+caller-scoped local aggregate and returns the operand unchanged everywhere else (globals,
+`%State` fields, multi-dim row views, scalars).
 
-`src/plugin/print_plugin.rs` — the two-form contract is stated at `:12-24`. The legacy
-single-value form accepts surplus arguments and drops them. `on_ast` returns
-`Result<(), String>`, so a *warning* needs the diagnostics channel rather than the plugin's
-return type; an **error** is a one-line change but is a behaviour change for programs that
-currently truncate. Recommend a warning + the two-form hint, with A (always-format) later.
+| | |
+|---|---|
+| tier1 tests | `local_array_index_write` (→9), `local_array_foreach_write` (→9), `global_array_foreach_write` (negative control, →4) |
+| IR verifier | `BRIEVC=./target/release/brievc scripts/ir_verify_corpus.sh tests/tier1` → **158 valid, 0 invalid** (note: without `BRIEVC` it reports every file as a frontend error — a gate that inspects nothing) |
+| corpus | `cargo test --test daily_use_smoke` → **55 passed, 0 failed** |
+| determinism | `benchmarks/ll_determinism_check.sh --quick` → ALL DETERMINISTIC |
+| gate | `gate.sh quick` → 4218 passed, the same 1 pre-existing failure |
+
+### D3 — shipped
+
+`briev-lang 8d41f4ba0` — `fix(print): an unused format argument is an error, not silent truncation`
+
+The two-form reading was wrong: a literal first argument **is** the format path. It parsed
+`"head "`, found no placeholder, consumed zero arguments, printed the literal, and emitted
+a stderr warning nobody reads. Rust's `format_args!` refuses the same call, so this now
+does, with a what/why/fix message. Positive control:
+`tests/tier1/println_format_placeholders.bv`; unit test:
+`print_plugin::tests::unused_format_argument_is_an_error`. Corpus-safe by the sweep above
+(no tier1 program relied on the silent drop).
 
 ### Invariants
 
@@ -313,4 +327,16 @@ currently truncate. Recommend a warning + the two-form hint, with A (always-form
 - **P2** (entry defined and called) — **green for the script path** via the Rust test; the
   soundness-net assertion is *not* added yet (it belongs with the D1 follow-up if the owner
   prefers a generated entry over the classification rule).
-- **P3/P4 (D2), P5 (D3)** — open.
+- **P5** (print never drops arguments silently) — **green**: an unused argument is now a
+  compile error; positive control `println_format_placeholders` (→ `head tail end`), unit
+  test `unused_format_argument_is_an_error`, and the corpus sweep proves nothing relied on
+  the old silence.
+- **P3/P4 (D2)** — **green**: three tier1 goldens, 158/158 tier1 modules pass the IR
+  verifier, corpus 55/55.
+- **P6** (determinism) — **green**: `ll_determinism_check.sh --quick`.
+
+### Downstream acceptance
+
+`briev-infer` pin moved to `8d41f4ba` and both reactor programs rewritten to the format
+form (chained appends removed). `brievc test src` → **4/4, goldens unchanged**, so the
+rewrite is byte-identical — the workarounds D2/D3 forced are gone. Commit `8b81af8`.

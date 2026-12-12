@@ -167,12 +167,28 @@ top-level arrays, `endprogram` in a final node. That is what the language's own
 - **Deferred, not dropped:** A1.1 plan dump (needs string building; doable inside a node),
   A1.3 no-alloc-in-step (needs the Session loop), A1.5 KV index, A1.6 memory machine.
 
-Shipped in this increment:
+Shipped in this increment — **`brievc test src` → 3/3 PASS**, all deterministic:
 
-- `briev-infer/src/a1_fixture.bv` + `.golden` — a 2-head / head-dim-4 / vocab-8 fixture whose
-  weight is closed-form (no RNG, no file) and whose reference projection + argmax are
-  pinned. `brievc test src/a1_fixture.bv` → **PASS**; three runs hash-identical
-  (`7532cb5c9b5e614f…`), which is A1-I3 for the fixture path.
+| program | what it pins |
+|---|---|
+| `a1_fixture.bv` | reference projection + argmax over a closed-form weight (no RNG, no file); stdout hash `7532cb5c…` three runs |
+| `a1_plan.bv` | **A1.1**: a 29-line canonical plan record set — `plan`/`model`/`kv`/12 `tensor` rows with cumulative offsets/**`arena`**/13 `op` rows. Every number derived from the shape constants; hash `4d663366…` three runs |
+| `a1_memory.bv` | **A1.6**: the governor as an integer transition predicate. 7 legal edges accepted, 6 refused, and `invariant=legal` only when the counts match. Hash `4325c404…` three runs |
 
-Invariants still to pin: A1-I1 (plan round-trip), A1-I2 (no step allocation), A1-I4
-(device-free backend), A1-I5 (KV index visibility), A1-I6 (memory state machine).
+Three defects were found doing this (reports in this directory): the local-array invalid IR
+(`2010`), `main` + callee never running (`2025`), and `println!` with a literal first
+argument silently dropping the rest (`2045`). Two refinements matter for everything after:
+**a node may call helpers** (only `main`'s callees are missed), and helper preconditions are
+enforced at the call site — `legal()` refused to compile until the loop established the
+state bounds with a `when` guard, which is exactly what makes the governor fail-closed.
+
+Invariant status:
+
+- **A1-I3 (determinism)** — pinned for all three programs by golden + three-run hash.
+- **A1-I6 (memory machine refuses illegal pairs)** — pinned by `a1_memory` (6/6 refused,
+  including `resident -> free`, `free -> evicted`, `evicted -> windowed`).
+- **A1-I1 (plan is data)** — *partial*: the dump is canonical and diffable, and a golden
+  pins it; the **round-trip loader** (A1.1b) is what would close it.
+- **A1-I2 (no step allocation)**, **A1-I4 (device-free backend)**, **A1-I5 (KV index
+  visibility)** — still open; I4 needs the `Backend` trait, which needs `main`+callee fixed
+  or a node-driven harness.

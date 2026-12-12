@@ -139,7 +139,28 @@ reactor_runs_to_endprogram.bv     — current working idiom (regression pin)
 3. `while` is not a keyword (only `foreach`, `when`, `hold`) and the parse error does not say
    so. The `hold <done> { endprogram; }` hint is currently the only discoverable path.
 
-## Why it matters beyond this project
+## Refinement (same session): node → helper WORKS
+
+Probe `s1`: a reactor node calling `defn twice(x: Int)`, which printed `42`. So the walk
+does follow **node** callees — it is specifically `main` that is not registered as an entry
+when it has callees. That narrows the fix considerably and unblocks idiomatic code:
+helpers are fine inside nodes, they just cannot be reached through `main`.
+
+```briev
+let phase: Int = 0;
+defn twice(x: Int) [x >= 0][term == x * 2] -> Int { term x * 2; };
+async node step [phase == 0][phase == 1] {
+    println!(twice(21) as String);   // prints 42
+    phase = 1; term;
+};
+async node finish [phase == 1][phase == 2] { phase = 2; endprogram; };
+```
+
+A third defect was found in the same area and filed separately:
+[`println!` with a literal first argument drops the rest](2026-12-12-2045-briev-println-literal-first-drops-rest-report.md).
+
+Downstream consequence: `briev-infer` uses **reactor nodes + helpers + built lines**, and
+all three of its test programs pass (`brievc test src` → 3/3).
 
 The failure mode is *silent success*: a build that emits a binary, exits 0, and does nothing.
 Any Briev program that factors its logic into functions — i.e. any real program — is exposed.

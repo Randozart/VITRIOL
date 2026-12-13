@@ -148,18 +148,32 @@ BRIEVC=../briev-lang/target/release/brievc ../briev-lang/scripts/ir_verify_corpu
   and the scalar backend, which are larger.
 - The `BUGS.md` dirty file (not ours; left untouched).
 
-## D4 — found, not fixed
+## D4 — FIXED (5cea60b)
 
-During the A1-I1 work: concatenated const strings (`a + b + c`) segfault at runtime
-when `split`-ed. The concatenated image's length field is wrong. A single-literal
-const string with embedded `\n` works. Minimal repro:
+Const string concatenation (`"a" + "b"`) was emitted as `@S = constant ptr
+inttoptr(i64 0 to ptr)` — null — because:
 
+1. `rewrite_plus_concat` (string_concat.rs) only rewrote `Add → Concat` in function
+   bodies (Definition, Transaction, Export), NOT in `TopLevel::Constant` values.
+   So a const `"a" + "b"` stayed as `BinaryOp(Add, …)`.
+2. The constant-global emitter (mod.rs) had no arm for `BinaryOp(Concat)` — it fell
+   through to the default `"0"` → `inttoptr(i64 0 to ptr)` → null.
+
+Fix:
+- `string_concat.rs`: add `TopLevel::Constant` to `rewrite_plus_concat` so const
+  string concatenations are rewritten to `Concat`.
+- `mod.rs`: add a `Concat` arm to the constant-global `val_str` match that folds the
+  concat to its literal via `fold_string_concat`, then interns it as `@str.N`.
+- `mod.rs`: add a `Concat` arm to `collect_strings_expr` that folds the concat to its
+  literal so the interned `@str.N` exists.
+- `mod.rs`: add `fold_string_concat` helper that recursively folds a concat chain to
+  its literal text.
+
+Minimal repro (now works):
 ```briev
-const S: String = "hello\n" + "world";  // segfault on split(S, "\n")
-const S: String = "hello\nworld";        // works
+const S: String = "hello\n" + "world";  // was segfault, now len=11
+const S: String = "a" + "b" + "c";      // now works
 ```
 
-The loader uses a single literal to avoid this. The bug is in const-string
-concatenation lowering — the resulting image's length is not the sum of the parts.
-Recorded in memory; a full report + minimal repro in a new plan when the next
-GRIND session picks it up.
+Verified: briev-infer 5/5, IR verifier 159 valid/0 invalid (tier1), gate tests pass.
+`a1_loader.bv` now uses the concat form (2abba9b).

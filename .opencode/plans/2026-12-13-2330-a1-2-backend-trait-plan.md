@@ -201,7 +201,7 @@ async node finish [phase == 4][phase == 5] {
 2. **`Result<T, E>` IS implemented** (`lib/std/result.bv`), with **two** documented constructor forms:
    - bare `Ok(v)` / `Err(e)` — "first-class expressions" (result.bv header comment);
    - qualified `Result.Ok(v)` — proven inside node bodies (`enum_import_smoke.bv`).
-   **Compiler defect (D5 candidate):** `Result.Ok(...)` inside an `impl` block **panics** the compiler — `thread 'main' panicked at src/backend/llvm/emit_expr.rs:5834: method call '.Ok()': no member 'Ok' on ''`. The qualified constructor is being mis-parsed as a method call on an empty receiver. Bare `Ok(...)` works everywhere (proven in `a1_backend`). Report: `.opencode/plans/2026-12-13-2350-briev-qualified-enum-constructor-panic-report.md`.
+   **Compiler defect (D5, briev-lang issue #239):** `Result.Ok(...)` inside an `impl` block **panics** the compiler — `thread 'main' panicked at src/backend/llvm/emit_expr.rs:5834: method call '.Ok()': no member 'Ok' on ''`. The qualified constructor is being mis-parsed as a method call on an empty receiver. Bare `Ok(...)` works everywhere (proven in `a1_backend`). Report: `.opencode/plans/2026-12-13-2350-briev-qualified-enum-constructor-panic-report.md`.
 
 3. **`Ptr<T>` IS implemented** — `Alloc#`/`Malloc#` in node bodies, pointer element indexing `buf[i]` (proven by `intrinsic_memmove.bv`), `0 as Ptr<Bit<8>>` (proven by `arena_smoke.bv`), `PtrAdd#`/`PtrDiff#` etc. exist in spec §17.3.
 
@@ -279,5 +279,5 @@ This proves both the **shape** (the trait is defined, `RefBackend` conforms to i
 **New defect found:** D5 — qualified enum constructor `Result.Ok(v)` inside
 an `impl` block panics the compiler (`emit_expr.rs:5834`, "no member 'Ok'
 on ''"); bare `Ok(v)` is the working form. Both directions verified with a
-minimal repro. Report:
+minimal repro. Filed as **briev-lang issue #239**; report:
 `.opencode/plans/2026-12-13-2350-briev-qualified-enum-constructor-panic-report.md`.

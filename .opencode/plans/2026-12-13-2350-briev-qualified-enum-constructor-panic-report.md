@@ -66,6 +66,7 @@ qualified form in impl bodies should be a **compile error**, not a panic.)
 ## Status
 
 - **WORKED AROUND** in `briev-infer/src/a1_backend.bv` (bare `Ok(...)`).
-- **OPEN** in briev-lang — no fix committed here. Candidate for the next
-  compiler grind; pin with a tier1 fixture `qualified_enum_ctor_in_impl.bv`
-  that compiles `Result.Ok(0)` inside an `impl` block.
+- **OPEN** as **briev-lang issue #239** — no fix committed yet. Candidate
+  for the next compiler grind; pin with a tier1 fixture
+  `qualified_enum_ctor_in_impl.bv` that compiles `Result.Ok(0)` inside an
+  `impl` block.

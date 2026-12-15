@@ -32,3 +32,8 @@ granted by the upstream Apache-2.0 license.
 All other extensions in this directory are original work of this repo or
 ported from the owner's own trismegistus/hermes-plugins (MIT) — see
 docs/PROVENANCE.md.
+
+imagegen skill (2026-12-15): the skill under imagegen/skills/imagegen is
+adapted from the OpenAI Codex imagegen skill, licensed under the Apache
+License 2.0 (see imagegen/skills/imagegen/LICENSE.txt and
+officina/THIRD_PARTY_NOTICES.md).

@@ -200,6 +200,31 @@ If the Caduceus router runs out of eligible routes, Officina reports whether
 they are cooling down or the attempted routes failed. The Caduceus pane in
 `vitriol tui` shows the active cooldowns and the router event log.
 
+## GPT chat and image generation
+
+- **GPT chat models**: `/codex-import-auth` copies the ChatGPT OAuth tokens
+  from `~/.codex/auth.json` into Pi's `openai-codex` credential so GPT models
+  appear in `/model`. It refuses to overwrite an existing credential without
+  `--force` and backs up `~/.pi/agent/auth.json` first. Refresh-token rotation
+  can invalidate one client when Codex CLI and Pi both run often; sign in
+  separately via Pi if that matters.
+- **Images**: the `imagegen` extension adds an `image_generate` tool (and
+  loads the `imagegen` skill) plus two commands:
+  - `/image-provider [gpt|gemini]` — choose and persist the provider
+    (`~/.vitriol/officina/image-provider`); bare `/image-provider` shows it.
+  - `/image <prompt>` — generate an image directly.
+- GPT uses `OPENAI_API_KEY` (Images API, default `gpt-image-2`) or a Pi
+  ChatGPT OAuth credential through the Responses image-generation tool; Gemini
+  uses `GEMINI_API_KEY` or `GOOGLE_API_KEY` (Interactions API, default
+  `gemini-nano-banana-3`). Override models with `OFFICINA_GPT_IMAGE_MODEL` /
+  `OFFICINA_GEMINI_IMAGE_MODEL`. A missing credential returns an actionable
+  error and never silently switches provider.
+- Generated images are validated and saved non-destructively under
+  `output/imagegen/` (or `out_path` / `save_dir`), with a path, dimensions,
+  provider and model reported. The TUI renders a bounded inline preview (via
+  `ttyimg`, which also works over SSH) and clicking the image or running
+  `/image-preview <path>` opens a fullscreen overlay through `mediapane tty`.
+
 ## Subscriptions via Caduceus
 
 Caduceus is Officina’s name for its local gateway integration; the upstream

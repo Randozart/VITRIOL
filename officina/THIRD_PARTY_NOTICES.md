@@ -42,3 +42,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## imagegen skill (adapted from Codex)
+
+- Project: OpenAI Codex `imagegen` skill
+- Upstream: local Codex installation (`~/.codex/skills/.system/imagegen/`)
+- License: Apache License 2.0 (full text retained at
+  `officina/.pi/extensions/imagegen/skills/imagegen/LICENSE.txt`)
+- Usage: Officina's `imagegen` extension adapts the prompt schema, workflow
+  rules, and selected reference guidance for its `image_generate` tool and
+  GPT/Gemini provider toggle. The original skill's `LICENSE.txt` and
+  `references/prompting.md`, `references/sample-prompts.md` are retained with
+  attribution; the provider implementation is original Officina code.

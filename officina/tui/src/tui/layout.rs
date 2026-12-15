@@ -17,6 +17,10 @@ use crate::tui::base::{BaseFill, ClearBase};
 use ratatui::Frame;
 
 use super::ansi;
+use super::composer::{
+    box_height as composer_box_height, indicator as composer_indicator, view as composer_view,
+    MAX_ROWS as COMPOSER_MAX_ROWS,
+};
 use super::settings;
 use super::state::{AppState, ChatEntry, DialogKind};
 use crate::theme;
@@ -1087,10 +1091,12 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
         input_block = input_block.title(Line::from(title));
     }
     let inner = input_block.inner(input_area);
-    frame.render_widget(input_block, input_area);
+    state.composer_scroll.last_area = Some(input_area);
 
     let prompt = Span::styled("> ", Style::default().fg(theme::GREEN()).bg(theme::PANEL()));
-    let line = if state.input.is_empty() {
+    if state.input.is_empty() {
+        state.composer_scroll.reset();
+        frame.render_widget(input_block, input_area);
         // Carved motto placeholder (owner request 2026-09-03) — the cursor
         // block sits ON the first letter, the rest fades into the panel.
         let budget = (inner.width as usize).saturating_sub(2); // "> " prompt
@@ -1098,7 +1104,7 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
         let mut chars = motto.chars();
         let first = chars.next().unwrap_or(' ');
         let rest: String = chars.collect();
-        Line::from(vec![
+        let line = Line::from(vec![
             prompt,
             Span::styled(
                 first.to_string(),
@@ -1114,19 +1120,51 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
                     .bg(theme::PANEL())
                     .add_modifier(Modifier::DIM),
             ),
-        ])
+        ]);
+        frame.render_widget(
+            Paragraph::new(Text::from(vec![line]))
+                .wrap(Wrap { trim: false })
+                .style(Style::default().bg(theme::PANEL())),
+            inner,
+        );
     } else {
-        composer_line(&state.input, state.cursor)
-    };
-    // The composer WRAPS: a long line grows the box AND flows onto further
-    // rows. Rendering a bare Line clipped the tail while the box grew
-    // (bug 2026-11-11).
-    frame.render_widget(
-        Paragraph::new(Text::from(vec![line]))
-            .wrap(Wrap { trim: false })
-            .style(Style::default().bg(theme::PANEL())),
-        inner,
-    );
+        // The composer WRAPS and, past COMPOSER_MAX_ROWS, SCROLLS instead of
+        // clipping the tail/cursor (2026-12-15). Ask the renderer for its own
+        // wrapped row counts and keep the cursor row inside the window.
+        let view = composer_view(&state.input, state.cursor, inner.width);
+        let visible = view.total_rows.min(COMPOSER_MAX_ROWS as usize);
+        let max_offset = view.total_rows.saturating_sub(visible);
+        let offset = if state.composer_scroll.manual {
+            let clamped = (state.composer_scroll.offset as usize).min(max_offset);
+            state.composer_scroll.offset = clamped as u16;
+            clamped
+        } else {
+            let follow = view
+                .cursor_row
+                .saturating_sub(visible.saturating_sub(1))
+                .min(max_offset);
+            state.composer_scroll.offset = follow as u16;
+            follow
+        };
+        state.composer_scroll.max = max_offset as u16;
+        if let Some(indicator) = composer_indicator(&view, visible) {
+            input_block = input_block.title_bottom(
+                Line::from(Span::styled(
+                    indicator,
+                    Style::new().fg(theme::MUTED()).bg(theme::PANEL()),
+                ))
+                .right_aligned(),
+            );
+        }
+        frame.render_widget(input_block, input_area);
+        frame.render_widget(
+            Paragraph::new(Text::from(view.lines))
+                .wrap(Wrap { trim: false })
+                .scroll((offset as u16, 0))
+                .style(Style::default().bg(theme::PANEL())),
+            inner,
+        );
+    }
 
     // Question panel last of all: it is an overlay on top of everything the
     // transcript, band and composer paint (2026-11-16).
@@ -4053,72 +4091,6 @@ fn trunc(s: &str, w: usize) -> String {
     crate::tui::width::trunc_cols(s, w)
 }
 
-/// Maximum composer content rows — beyond this the transcript would be
-/// squeezed out, so the composer scrolls instead of growing forever.
-const COMPOSER_MAX_ROWS: u16 = 8;
-
-/// Visual rows the composer content needs at `width` columns.
-///
-/// COMPOSER-1 (2026-11-17): this used to compute hard (character) wrapping
-/// while the widget renders with `Wrap { trim: false }` (word wrapping), so a
-/// prose prompt needing MORE rows than the estimate had its last line clipped —
-/// precisely while the operator was writing it. Ask the widget itself instead:
-/// `Paragraph::line_count(width)` is the renderer's own answer, so the estimate
-/// cannot drift from the drawing again.
-fn composer_rows(input: &str, width: u16) -> u16 {
-    let width = width.max(1);
-    let line = composer_line(input, input.chars().count());
-    let rows = Paragraph::new(Text::from(vec![line]))
-        .wrap(Wrap { trim: false })
-        .line_count(width);
-    (rows.max(1).min(COMPOSER_MAX_ROWS as usize)) as u16
-}
-
-/// Total composer box height: wrapped content rows plus the rounded border.
-fn composer_box_height(input: &str, area_width: u16) -> u16 {
-    // Left and right border consume one column each.
-    let content_width = area_width.saturating_sub(2);
-    composer_rows(input, content_width) + 2
-}
-
-/// Styled composer line: the `"> "` prompt, text before the cursor, the
-/// cursor cell (reversed), then the remainder. Pure, so the wrap behaviour
-/// is testable without a Frame.
-fn composer_line(input: &str, cursor: usize) -> Line<'static> {
-    let prompt = Span::styled("> ", Style::default().fg(theme::GREEN()).bg(theme::PANEL()));
-    let (before, at, after) = split_at_char(input, cursor);
-    Line::from(vec![
-        prompt,
-        Span::raw(before),
-        Span::styled(
-            at,
-            Style::default()
-                .bg(theme::PANEL())
-                .add_modifier(Modifier::REVERSED),
-        ),
-        Span::raw(after),
-    ])
-}
-
-fn split_at_char(s: &str, idx: usize) -> (String, String, String) {
-    let mut before = String::new();
-    let mut at = String::new();
-    let mut after = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i < idx {
-            before.push(ch);
-        } else if i == idx {
-            at.push(ch);
-        } else {
-            after.push(ch);
-        }
-    }
-    if at.is_empty() {
-        at.push(' ');
-    }
-    (before, at, after)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4233,114 +4205,6 @@ mod motto_tests {
                 );
             }
         }
-    }
-}
-
-// ── Composer wrapping (bug 2026-11-11: box grew, text clipped) ────────────
-//
-// The composer used to grow its box from 3 to 5 rows on raw character count
-// while rendering the content as a single Line — the box got taller and the
-// text still ran off the right edge. These tests pin the fix: row count is
-// derived from WRAPPED rows, and the rendered buffer proves the text
-// actually lands on a second physical row.
-#[cfg(test)]
-mod composer_wrap_tests {
-    use super::*;
-    use ratatui::{buffer::Buffer, widgets::Widget};
-
-    /// The renderer's own row count for the composer's line, which is what
-    /// `composer_rows` must return for anything under COMPOSER_MAX_ROWS.
-    fn width_rows(input: &str, width: u16) -> usize {
-        let line = composer_line(input, input.chars().count());
-        Paragraph::new(Text::from(vec![line]))
-            .wrap(Wrap { trim: false })
-            .line_count(width.max(1))
-    }
-
-    #[test]
-    fn short_input_is_one_row() {
-        assert_eq!(composer_rows("hello", 60), 1);
-        assert_eq!(composer_rows("", 60), 1);
-    }
-
-    /// Relation, not a magic number (2026-11-17): the composer asks the
-    /// RENDERER for its row count, so pinning exact counts here would encode
-    /// one ratatui version instead of the property we care about — an unbroken
-    /// token needs several rows, and those rows are what the box reserves.
-    #[test]
-    fn unbroken_token_counts_wrapped_rows() {
-        let input = "x".repeat(200);
-        let rows = composer_rows(&input, 60);
-        assert!(
-            (4..=6).contains(&rows),
-            "unbroken token at 60 cols gave {rows} rows"
-        );
-        assert_eq!(width_rows(&input, 60), rows as usize);
-    }
-
-    #[test]
-    fn rows_follow_available_width_not_a_fixed_threshold() {
-        let input = "y".repeat(100);
-        let narrow = composer_rows(&input, 40);
-        let wide = composer_rows(&input, 200);
-        assert!(
-            narrow > wide,
-            "narrow box needs more rows: {narrow} vs {wide}"
-        );
-        assert_eq!(wide, 1, "100 chars fit in 200 columns");
-        assert_eq!(width_rows(&input, 40), narrow as usize);
-    }
-
-    #[test]
-    fn rows_are_clamped_so_the_transcript_keeps_its_space() {
-        let huge = "z".repeat(10_000);
-        assert_eq!(composer_rows(&huge, 20), COMPOSER_MAX_ROWS);
-    }
-
-    #[test]
-    fn word_wrapped_text_is_never_underestimated() {
-        let input = "word ".repeat(40); // 200 chars, wraps on spaces
-        let rows = composer_rows(&input, 40);
-        assert!(
-            rows >= 5,
-            "under-reported rows for word-wrapped text: {rows}"
-        );
-    }
-
-    #[test]
-    fn long_token_lands_on_more_than_one_physical_row() {
-        // The actual regression: render at width 20 and assert the tail is
-        // VISIBLE on later rows instead of being clipped off the right edge.
-        // (Ratatui's word wrap moves an over-long token to a fresh row, so
-        // row 0 may legitimately hold only the "> " prompt.)
-        let input = "x".repeat(40);
-        let line = composer_line(&input, crate::tui::width::cols(&input));
-        let area = Rect::new(0, 0, 20, 3);
-        let mut buf = Buffer::empty(area);
-        Paragraph::new(Text::from(vec![line]))
-            .wrap(Wrap { trim: false })
-            .render(area, &mut buf);
-        let rows: Vec<String> = (0..3)
-            .map(|y| (0..20).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect();
-        assert!(
-            rows[0].starts_with('>'),
-            "prompt on first row: {:?}",
-            rows[0]
-        );
-        assert!(
-            rows[1].contains('x'),
-            "second physical row must carry the wrapped tail: {:?}",
-            rows
-        );
-        // Nothing is lost: every character is still on screen across rows.
-        let rendered: String = rows.concat();
-        assert_eq!(
-            rendered.matches('x').count(),
-            40,
-            "all 40 chars must remain visible after wrapping: {:?}",
-            rows
-        );
     }
 }
 
@@ -4606,6 +4470,7 @@ mod grind_chip_tests {
 #[cfg(test)]
 mod settings_chat_render_tests {
     use super::*;
+    use crate::tui::composer::{box_height as composer_box_height, line as composer_line};
 
     fn screen(state: &mut AppState, w: u16, h: u16) -> String {
         let mut terminal =

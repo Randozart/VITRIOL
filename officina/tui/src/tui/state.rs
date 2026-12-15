@@ -1053,6 +1053,8 @@ pub struct AppState {
     // Input
     pub input: String,
     pub cursor: usize,
+    /// Composer scroll/box state (model in composer.rs).
+    pub composer_scroll: crate::tui::composer::Scroll,
     /// Selected index into command_candidates() (↑↓ navigation).
     pub cand_sel: usize,
 
@@ -1318,6 +1320,7 @@ impl Default for AppState {
             diag_view: Vec::new(),
             input: String::new(),
             cursor: 0,
+            composer_scroll: Default::default(),
             cand_sel: 0,
             mode_popup: None,
             band_text: crate::tui::band_hold::BandText::default(),

@@ -4,6 +4,7 @@ pub mod band_model;
 pub mod base;
 pub mod cache;
 pub mod caduceus;
+pub mod composer;
 pub mod cost;
 pub mod crashlog;
 pub mod diff;
@@ -1209,6 +1210,8 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
     if key.kind == KeyEventKind::Release {
         return;
     }
+    // Any key returns the composer to cursor-follow after wheel scrolling.
+    state.composer_scroll.manual = false;
     // 2026-09-03 keymap (owner: "just so you don't accidentally quit"):
     // ^d REMOVED — the only quit paths are ^esc and /quit, both deliberate.
     // ^c copies (selection, else last reply) — never quits. ^q now toggles
@@ -3714,7 +3717,8 @@ async fn handle_mouse(m: crossterm::event::MouseEvent, state: &mut AppState) {
     match m.kind {
         MouseEventKind::ScrollUp => {
             state.clear_selection();
-            if over_sidebar(state, m.column, m.row) {
+            if self::composer::scroll_wheel(state, true, m.column, m.row) {
+            } else if over_sidebar(state, m.column, m.row) {
                 state.sidebar_scroll_up(3);
             } else {
                 state.scroll_up(3);
@@ -3722,7 +3726,8 @@ async fn handle_mouse(m: crossterm::event::MouseEvent, state: &mut AppState) {
         }
         MouseEventKind::ScrollDown => {
             state.clear_selection();
-            if over_sidebar(state, m.column, m.row) {
+            if self::composer::scroll_wheel(state, false, m.column, m.row) {
+            } else if over_sidebar(state, m.column, m.row) {
                 state.sidebar_scroll_down(3);
             } else {
                 state.scroll_down(3);

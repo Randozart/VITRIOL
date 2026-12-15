@@ -40,14 +40,17 @@ mod tests {
         // +12 (2026-12-12): one `band: BandStore` field, its init, the
         // officina-band payload branch and reset_band's reset. The model itself
         // lives in band_model.rs (new module) — the field is the only growth.
-        ("src/tui/state.rs", 9_411),
+        // +3 (2026-12-15): one composer::Scroll field + init; the composer
+        // geometry/scroll model lives in composer.rs.
+        ("src/tui/state.rs", 9_414),
         // +2 (2026-11-19): reasoning_guard registration and its one-line call in agent_end.
         // +63 (2026-11-19): TAB mode-popup dispatch (open/guard/keys/submit).
         // +1 (2026-11-20): base module registration (paint-first underlay).
         // +12 (2026-11-21): R3 RouterPolicy recovery arm (notice-only).
         // -74 (2026-12-02): ghost-text key paths, Tab guard and two tests removed.
         // +1 (2026-12-12): band_model module registration.
-        ("src/tui/mod.rs", 5_786),
+        // +5 (2026-12-15): composer module registration and wheel/key-reset hook.
+        ("src/tui/mod.rs", 5_791),
         // +77 (2026-11-19): /-menu fill (+8) and render_mode_popup (+69) —
         // the popup widget; the popup LOGIC lives in mode_popup.rs (new file).
         // +21 (2026-11-20): per-column ignition_spans (rule gradient).
@@ -62,7 +65,9 @@ mod tests {
         // -44 (2026-12-12): the tier-blind indicator_blocks/take(3) assembly, the
         // widget-level draft filter, the `_ => 9` sort and the echo-test alias are
         // gone; the model and its tests live in band_model.rs.
-        ("src/tui/layout.rs", 5_797),
+        // -135 (2026-12-15): composer geometry/wrap/scroll helpers+tests moved to
+        // composer.rs (new unbudgeted module).
+        ("src/tui/layout.rs", 5_662),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

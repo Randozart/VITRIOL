@@ -10,6 +10,7 @@ pub mod crashlog;
 pub mod diff;
 pub mod engine_config;
 pub mod heal;
+pub mod image_view;
 pub mod janitor;
 pub mod layout;
 pub mod mode_popup;
@@ -644,6 +645,13 @@ async fn run_loop(
                                         page.note = Some(format!("suspend failed ({e}) · run: {cmd}"));
                                     }
                                 }
+                            }
+                            last_frame = std::time::Instant::now();
+                        }
+                        if let Some(argv) = state.image_suspend.take() {
+                            if let Err(e) = suspend_external(terminal, &argv) {
+                                state.notice =
+                                    Some((format!("image preview failed ({e})"), "warning".into()));
                             }
                             last_frame = std::time::Instant::now();
                         }
@@ -2380,6 +2388,17 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
                 import_opencode(state, bridge, &cwd, &args).await;
                 return;
             }
+            // /image-preview <path> — fullscreen image overlay (suspend).
+            if msg == "/image-preview" || msg.starts_with("/image-preview ") {
+                let raw = msg.strip_prefix("/image-preview").unwrap_or("").trim();
+                match crate::tui::image_view::validate_path(raw, &state.cwd) {
+                    Ok(path) => state.open_image_preview(&path),
+                    Err(e) => state
+                        .entries
+                        .push(state::ChatEntry::Diag(format!("image-preview: {e}"))),
+                }
+                return;
+            }
             // Local fixed commands.
             match msg.as_str() {
                 "/quit" | "/q" => {
@@ -3683,6 +3702,16 @@ async fn handle_mouse(m: crossterm::event::MouseEvent, state: &mut AppState) {
             if !over_sidebar(state, m.column, m.row) && state.tool_toggle_at(m.row) {
                 return;
             }
+            // Image blocks: click opens the fullscreen preview overlay.
+            if !over_sidebar(state, m.column, m.row) {
+                if let Some(idx) = state.image_index_at(m.row) {
+                    if let Some(state::ChatEntry::Image { info, .. }) = state.entries.get(idx) {
+                        let path = info.path.clone();
+                        state.open_image_preview(&path);
+                    }
+                    return;
+                }
+            }
             state.clear_selection();
             if let Some(a) = state.last_chat_area {
                 if m.row >= a.y && m.row < a.y + a.height {
@@ -4039,6 +4068,11 @@ fn handle_response(state: &mut AppState, resp: &crate::rpc::protocol::RpcRespons
                             // id-matched completion; name only when the record
                             // lacks ids (legacy sessions).
                             state.tool_end(id, name, &text, is_err);
+                            if let Some(info) =
+                                crate::tui::image_view::parse_details(m.get("details"))
+                            {
+                                state.push_image_info(info);
+                            }
                         }
                         _ => {}
                     }
@@ -4419,6 +4453,11 @@ fn handle_event(state: &mut AppState, event_type: &str, fields: &serde_json::Val
             state.note_tool_finished(tool_call_id);
             state.set_tool_diff(tool_call_id, diff);
             state.tool_end(tool_call_id, name, &result_text, is_err);
+            if let Some(info) = crate::tui::image_view::parse_details(
+                fields.get("result").and_then(|r| r.get("details")),
+            ) {
+                state.push_image_info(info);
+            }
         }
         "extension_error" => {
             let path = fields
@@ -5380,6 +5419,30 @@ mod phase_wiring_tests {
             "{name}: compaction timer cleared"
         );
         s
+    }
+
+    #[test]
+    fn tool_image_details_append_an_image_entry() {
+        let mut s = AppState::default();
+        handle_event(
+            &mut s,
+            "tool_execution_end",
+            &serde_json::json!({
+                "toolCallId": "t1", "toolName": "image_generate", "isError": false,
+                "result": {
+                    "content": [{"type": "text", "text": "saved"}],
+                    "details": {"image": {
+                        "path": "/tmp/nonexistent-officina-test.png",
+                        "mime": "image/png", "width": 8, "height": 4,
+                        "provider": "gpt", "model": "m1"
+                    }}
+                }
+            }),
+        );
+        assert!(s
+            .entries
+            .iter()
+            .any(|e| matches!(e, state::ChatEntry::Image { .. })));
     }
 
     #[test]

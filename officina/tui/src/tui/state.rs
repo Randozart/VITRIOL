@@ -476,6 +476,11 @@ pub enum ChatEntry {
         text: String,
         doc: Option<Box<WatchdogDoc>>,
     },
+    /// Generated image card + cached ttyimg preview (2026-12-15).
+    Image {
+        info: crate::tui::image_view::ImageInfo,
+        preview: crate::tui::image_view::PreviewCache,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -926,6 +931,10 @@ pub struct AppState {
     /// Visible tool blocks as screen rows: (y0, y1, entry idx). A left
     /// click toggles collapsed ⇄ full args/output (2026-11-13).
     pub tool_hitboxes: Vec<(u16, u16, usize)>,
+    /// Image blocks: (y0, y1, entry idx) — click opens the overlay viewer.
+    pub image_hitboxes: Vec<(u16, u16, usize)>,
+    /// Pending fullscreen image viewer argv (suspend + run + restore).
+    pub image_suspend: Option<Vec<String>>,
     /// Latest structured watchdog facts (card + countdown).
     pub watchdog: Option<WatchdogDoc>,
     /// Injectable watchdog facts path (tests must never read the
@@ -1315,6 +1324,8 @@ impl Default for AppState {
             line_entries: Vec::new(),
             thinking_hitboxes: Vec::new(),
             tool_hitboxes: Vec::new(),
+            image_hitboxes: Vec::new(),
+            image_suspend: None,
         }
     }
 }
@@ -2937,6 +2948,33 @@ impl AppState {
         false
     }
 
+    /// Append a generated-image transcript block from tool details.
+    pub fn push_image_info(&mut self, info: crate::tui::image_view::ImageInfo) {
+        self.entries.push(ChatEntry::Image {
+            info,
+            preview: None,
+        });
+    }
+
+    /// Entry index of an image block covering `row` (from last frame).
+    pub fn image_index_at(&self, row: u16) -> Option<usize> {
+        self.image_hitboxes
+            .iter()
+            .find(|(y0, y1, _)| row >= *y0 && row <= *y1)
+            .map(|(_, _, idx)| *idx)
+    }
+
+    /// Stage a fullscreen preview for `path` (click or /image-preview).
+    pub fn open_image_preview(&mut self, path: &std::path::Path) {
+        match crate::tui::image_view::preview_argv(path) {
+            Some(argv) => self.image_suspend = Some(argv),
+            None => self.entries.push(ChatEntry::Diag(format!(
+                "no mediapane/preview-image in PATH — image: {}",
+                path.display()
+            ))),
+        }
+    }
+
     pub fn push_user(&mut self, text: String) {
         self.entries.push(ChatEntry::User(text));
         // A new turn means the operator is looking at the prompt: release
@@ -3874,6 +3912,13 @@ impl AppState {
                 text.hash(&mut h);
                 collapsed.hash(&mut h);
             }
+            ChatEntry::Image { info, .. } => {
+                info.path.hash(&mut h);
+                info.width.hash(&mut h);
+                info.height.hash(&mut h);
+                info.provider.hash(&mut h);
+                info.model.hash(&mut h);
+            }
             ChatEntry::Tool {
                 name,
                 summary,
@@ -4248,6 +4293,9 @@ impl AppState {
                         }
                     }
                 }
+                ChatEntry::Image { info, preview } => {
+                    lines.extend(crate::tui::image_view::render_lines(info, width, preview));
+                }
                 ChatEntry::Diag(text) => {
                     // Neutral voice (2026-11-14): diagnostics are info, not
                     // errors — red is reserved for ChatEntry::Error.
@@ -4497,6 +4545,7 @@ impl AppState {
         ("caduceus", "gateway + routing", "/caduceus — providers/models/health/policy page: routing on-off, ranks, pins, free-only, caps (facts by the caduceus extension; policy file written by the TUI)"),
         ("cache", "manage the KV cache", "/cache — list engine KV cache entries with age/size; /cache wipe [age] — prune (slot0.bin protected)"),
         ("clear", "clear the transcript", "/clear — wipe the local transcript view (pi keeps the session history)"),
+        ("image-preview", "open an image", "/image-preview <path> — fullscreen image preview via mediapane tty/preview-image"),
         ("compact", "compact the context", "/compact [hints] — summarize older history now; after it settles, auto-continue picks the work back up"),
         ("diag", "diagnostic settings", "/diag [on|off] — picker; F9 toggles stderr overlay"),
         ("help", "glossary + keys + commands", "/help or F1 — the reference modal"),

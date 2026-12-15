@@ -682,6 +682,7 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
     // window; rebuilt every frame from the line→entry map.
     state.thinking_hitboxes.clear();
     state.tool_hitboxes.clear();
+    state.image_hitboxes.clear();
     if visible > 0 {
         let last_visible = (start + visible - 1).min(state.line_entries.len().saturating_sub(1));
         let mut i = 0usize;
@@ -694,6 +695,7 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
             let kind = state.entries.get(idx).map(|e| match e {
                 ChatEntry::Thinking { .. } => 1u8,
                 ChatEntry::Tool { .. } => 2,
+                ChatEntry::Image { .. } => 3,
                 _ => 0,
             });
             if let Some(kind) = kind.filter(|k| *k != 0) {
@@ -707,8 +709,10 @@ fn render_chat_and_editor(frame: &mut Frame, state: &mut AppState, area: Rect) {
                     );
                     if kind == 1 {
                         state.thinking_hitboxes.push(range);
-                    } else {
+                    } else if kind == 2 {
                         state.tool_hitboxes.push(range);
+                    } else {
+                        state.image_hitboxes.push(range);
                     }
                 }
             }

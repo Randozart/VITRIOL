@@ -44,7 +44,9 @@ mod tests {
         // geometry/scroll model lives in composer.rs.
         // -230 (2026-12-15): local /model picker removed — model-catalog owns
         // the single /model command.
-        ("src/tui/state.rs", 9_184),
+        // +49 (2026-12-15): ChatEntry::Image variant, image hitboxes/suspend
+        // field, and push/preview helpers (rendering lives in image_view.rs).
+        ("src/tui/state.rs", 9_233),
         // +2 (2026-11-19): reasoning_guard registration and its one-line call in agent_end.
         // +63 (2026-11-19): TAB mode-popup dispatch (open/guard/keys/submit).
         // +1 (2026-11-20): base module registration (paint-first underlay).
@@ -54,7 +56,9 @@ mod tests {
         // +5 (2026-12-15): composer module registration and wheel/key-reset hook.
         // -113 (2026-12-15): local /model modal removed; extension-command
         // streaming routing and handled-prompt state refresh added.
-        ("src/tui/mod.rs", 5_678),
+        // +63 (2026-12-15): image tool details → ChatEntry::Image, click overlay,
+        // suspend_external hook, /image-preview command and integration test.
+        ("src/tui/mod.rs", 5_741),
         // +77 (2026-11-19): /-menu fill (+8) and render_mode_popup (+69) —
         // the popup widget; the popup LOGIC lives in mode_popup.rs (new file).
         // +21 (2026-11-20): per-column ignition_spans (rule gradient).
@@ -72,7 +76,8 @@ mod tests {
         // -135 (2026-12-15): composer geometry/wrap/scroll helpers+tests moved to
         // composer.rs (new unbudgeted module).
         // -238 (2026-12-15): local /model modal removed.
-        ("src/tui/layout.rs", 5_424),
+        // +4 (2026-12-15): image transcript hitboxes alongside thinking/tool.
+        ("src/tui/layout.rs", 5_428),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

@@ -42,7 +42,9 @@ mod tests {
         // lives in band_model.rs (new module) — the field is the only growth.
         // +3 (2026-12-15): one composer::Scroll field + init; the composer
         // geometry/scroll model lives in composer.rs.
-        ("src/tui/state.rs", 9_414),
+        // -230 (2026-12-15): local /model picker removed — model-catalog owns
+        // the single /model command.
+        ("src/tui/state.rs", 9_184),
         // +2 (2026-11-19): reasoning_guard registration and its one-line call in agent_end.
         // +63 (2026-11-19): TAB mode-popup dispatch (open/guard/keys/submit).
         // +1 (2026-11-20): base module registration (paint-first underlay).
@@ -50,7 +52,9 @@ mod tests {
         // -74 (2026-12-02): ghost-text key paths, Tab guard and two tests removed.
         // +1 (2026-12-12): band_model module registration.
         // +5 (2026-12-15): composer module registration and wheel/key-reset hook.
-        ("src/tui/mod.rs", 5_791),
+        // -113 (2026-12-15): local /model modal removed; extension-command
+        // streaming routing and handled-prompt state refresh added.
+        ("src/tui/mod.rs", 5_678),
         // +77 (2026-11-19): /-menu fill (+8) and render_mode_popup (+69) —
         // the popup widget; the popup LOGIC lives in mode_popup.rs (new file).
         // +21 (2026-11-20): per-column ignition_spans (rule gradient).
@@ -67,7 +71,8 @@ mod tests {
         // gone; the model and its tests live in band_model.rs.
         // -135 (2026-12-15): composer geometry/wrap/scroll helpers+tests moved to
         // composer.rs (new unbudgeted module).
-        ("src/tui/layout.rs", 5_662),
+        // -238 (2026-12-15): local /model modal removed.
+        ("src/tui/layout.rs", 5_424),
         ("src/session_guard.rs", 1_324),
         ("src/tui/caduceus.rs", 1_253),
         // +12 (2026-11-19): monokai + catppuccin embedded-theme resolution.

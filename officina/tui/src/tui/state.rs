@@ -381,6 +381,19 @@ pub fn help_rows() -> Vec<HelpRow> {
     rows
 }
 
+/// /help rows plus pi's extension commands (e.g. /model, /providers).
+pub fn help_rows_with(commands: &[crate::rpc::protocol::SlashCommand]) -> Vec<HelpRow> {
+    let mut rows = help_rows();
+    for c in commands {
+        rows.push(HelpRow {
+            kind: HelpRowKind::Item,
+            left: format!("/{}", c.name),
+            right: c.description.clone().unwrap_or_default(),
+        });
+    }
+    rows
+}
+
 /// Output cap at ingest (sliced at render for Block/Line).
 const TOOL_OUTPUT_CAP: usize = 2000;
 /// Block preview lines.
@@ -725,76 +738,6 @@ pub struct HeldMsg {
 
 /// The last real prompt sent to pi. Recovery uses it for the one-shot,
 /// tool-free replay gate (2026-11-15 self-heal).
-/// One provider/owner section in the /model picker.
-#[derive(Debug, Clone)]
-pub struct ModelGroup<'a> {
-    pub key: String,
-    pub title: String,
-    pub rank: u8,
-    pub models: Vec<&'a Model>,
-}
-
-fn model_tail(id: &str) -> &str {
-    id.rsplit('/').next().unwrap_or(id)
-}
-
-fn title_words(key: &str) -> String {
-    key.split(['-', '_'])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut chars = w.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn provider_title(key: &str) -> String {
-    match key {
-        "officina" => "OFFICINA".to_string(),
-        "opencode-go" => "OpenCode Go".to_string(),
-        "opencode" => "OpenCode".to_string(),
-        "vitriol" | "llamacpp" | "llama.cpp" => "VITRIOL local".to_string(),
-        "zai" => "Z.AI".to_string(),
-        "glm" => "GLM".to_string(),
-        "agentrouter" => "AgentRouter".to_string(),
-        "cloudflare-playground" => "Cloudflare Playground".to_string(),
-        "duckduckgo-web" => "DuckDuckGo".to_string(),
-        "freeinference" => "FreeInference".to_string(),
-        "freemodel-dev" => "FreeModel".to_string(),
-        "api-airforce" => "API Airforce".to_string(),
-        "no-think" => "No-think".to_string(),
-        "kimi-coding" => "Kimi Coding".to_string(),
-        "zai-coding-plan" => "Z.AI Coding Plan".to_string(),
-        "zai-coding-cn" => "Z.AI Coding CN".to_string(),
-        _ => title_words(key),
-    }
-}
-
-/// (key, title, rank). rank 0 = OFFICINA specials, 1 = OpenCode Go,
-/// 2 = every other provider/owner.
-fn model_group_identity(m: &Model) -> (String, String, u8) {
-    if m.provider == "officina" {
-        return ("officina".to_string(), provider_title("officina"), 0);
-    }
-    let owner = if m.provider == "caduceus" {
-        model_tail(
-            m.id.split_once('/')
-                .map(|(owner, _)| owner)
-                .unwrap_or(m.provider.as_str()),
-        )
-    } else {
-        m.provider.as_str()
-    };
-    let key = owner.to_ascii_lowercase();
-    let rank = if key == "opencode-go" { 1 } else { 2 };
-    let title = provider_title(&key);
-    (key, title, rank)
-}
-
 /// Who asked for the running turn to stop. Esc is the operator's own decision:
 /// it must never kill or restart the pi child (E1, 2026-11-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -902,13 +845,6 @@ pub struct AppState {
     pub resume_sel: usize,
     /// Codex-QoL stage 3: typeable filter over title/path in the picker.
     pub resume_filter: String,
-
-    // /model picker modal (owner request 2026-11-10 — parity with the JS
-    // TUI's selector instead of blind cycle).
-    pub models_open: bool,
-    pub models: Vec<Model>,
-    pub models_sel: usize,
-    pub models_filter: String,
 
     // /cache manager modal (owner request 2026-11-10): list the engine KV
     // disk cache with ages/sizes, delete one entry, or prune older than X.
@@ -1254,10 +1190,6 @@ impl Default for AppState {
             resume_entries: Vec::new(),
             resume_sel: 0,
             resume_filter: String::new(),
-            models_open: false,
-            models: Vec::new(),
-            models_sel: 0,
-            models_filter: String::new(),
             dialogs: std::collections::VecDeque::new(),
             perm_modal_open: false,
             perm_modal_sel: 0,
@@ -1639,7 +1571,7 @@ impl AppState {
         if self.is_streaming {
             return UiPhase::Streaming;
         }
-        if self.setting_menu.is_some() || self.models_open || self.cache_open || self.resume_open {
+        if self.setting_menu.is_some() || self.cache_open || self.resume_open {
             return UiPhase::Modal;
         }
         UiPhase::Idle
@@ -1807,98 +1739,6 @@ impl AppState {
     pub fn notice_row_height_at(&mut self, now: std::time::Instant) -> u16 {
         let candidate = u16::from(self.notice.is_some());
         self.notice_row.settle(candidate, now)
-    }
-
-    fn model_matches(&self, m: &Model) -> bool {
-        let needle = self.models_filter.trim().to_lowercase();
-        if needle.is_empty() {
-            return true;
-        }
-        let name = m.name.as_deref().unwrap_or("");
-        let hay = format!("{} {} {}", m.provider, m.id, name).to_lowercase();
-        needle.split_whitespace().all(|w| hay.contains(w))
-    }
-
-    /// Models matching the picker filter (case-insensitive, AND of words
-    /// across provider/id/name). Empty filter = all models.
-    ///
-    /// Ordered for display: OFFICINA first (Lapis, Nimbus, then the rest),
-    /// OpenCode Go next, then every other provider/owner group.
-    pub fn filtered_models(&self) -> Vec<&Model> {
-        self.filtered_model_groups()
-            .into_iter()
-            .flat_map(|g| g.models)
-            .collect()
-    }
-
-    /// Grouped picker rows. Caduceus model ids are `owner/model`, so the
-    /// owner becomes the group (opencode-go, glm, zai, agentrouter, …).
-    /// OpenCode Go is deduped in favour of the native provider entry when
-    /// both the native and gateway catalogs expose the same model.
-    pub fn filtered_model_groups(&self) -> Vec<ModelGroup<'_>> {
-        let mut groups: Vec<ModelGroup<'_>> = Vec::new();
-        for m in &self.models {
-            if !self.model_matches(m) {
-                continue;
-            }
-            let (key, title, rank) = model_group_identity(m);
-            let idx = match groups.iter().position(|g| g.key == key) {
-                Some(i) => i,
-                None => {
-                    groups.push(ModelGroup {
-                        key: key.clone(),
-                        title,
-                        rank,
-                        models: Vec::new(),
-                    });
-                    groups.len() - 1
-                }
-            };
-            let group = &mut groups[idx];
-            if key == "opencode-go" {
-                let tail = model_tail(&m.id);
-                if let Some(pos) = group
-                    .models
-                    .iter()
-                    .position(|existing| model_tail(&existing.id) == tail)
-                {
-                    // Prefer the native opencode-go provider (per-model api,
-                    // full capability metadata) over the gateway copy.
-                    if group.models[pos].provider == "caduceus" && m.provider != "caduceus" {
-                        group.models[pos] = m;
-                    }
-                    continue;
-                }
-            }
-            group.models.push(m);
-        }
-        for group in &mut groups {
-            if group.key == "officina" {
-                group.models.sort_by_key(|m| match m.id.as_str() {
-                    "lapis" => 0,
-                    "nimbus" => 1,
-                    _ => 2,
-                });
-            } else {
-                group.models.sort_by(|a, b| {
-                    let an = a.name.as_deref().unwrap_or(&a.id).to_lowercase();
-                    let bn = b.name.as_deref().unwrap_or(&b.id).to_lowercase();
-                    an.cmp(&bn).then_with(|| a.id.cmp(&b.id))
-                });
-            }
-        }
-        groups.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.title.cmp(&b.title)));
-        groups
-    }
-
-    /// Keep the selection inside the filtered list after a filter edit.
-    pub fn models_clamp_selection(&mut self) {
-        let len = self.filtered_models().len();
-        if len == 0 {
-            self.models_sel = 0;
-        } else if self.models_sel >= len {
-            self.models_sel = len - 1;
-        }
     }
 
     // ── /permissions ─────────────────────────────────────────────────────
@@ -4669,7 +4509,6 @@ impl AppState {
         ("permissions", "permission mode", "/permissions — ask | auto | yolo (sensitive roots always guarded)"),
         ("yolo", "permission mode", "/yolo — open permission choices (sensitive roots still prompt)"),
         ("import-opencode", "import an OpenCode session", "/import-opencode [latest|<id>|list] [full] — convert an OpenCode session and switch to it (default: newest ~40k tokens + a digest of older history; full = everything)"),
-        ("model", "select a model", "/model [provider/id] — picker from available models; provider/id switches directly"),
         ("new", "new session", "/new — fresh session (old one stays resumable)"),
         ("recover", "harness recovery", "/recover — restart a hung pi child and restore the session (auto-runs on watchdog failures)"),
         ("quit", "quit the TUI", "/quit — deliberate quit; the only other path is ^esc"),
@@ -4780,32 +4619,6 @@ impl AppState {
                 self.entries.push(ChatEntry::Diag(lines.join("\n")));
                 None
             }
-            "model" => {
-                if args.is_empty() {
-                    // Bare /model opens the picker: the request response fills
-                    // the modal (parity with the JS TUI's selector).
-                    Some(RpcCommand::GetAvailableModels { id: None })
-                } else if let Some((provider, model_id)) = args.split_once('/') {
-                    let (provider, model_id) = (provider.trim(), model_id.trim());
-                    if provider.is_empty() || model_id.is_empty() {
-                        self.entries.push(ChatEntry::Diag(
-                            "model: use /model or /model <provider>/<model-id>".to_string(),
-                        ));
-                        None
-                    } else {
-                        Some(RpcCommand::SetModel {
-                            id: None,
-                            provider: provider.to_string(),
-                            model_id: model_id.to_string(),
-                        })
-                    }
-                } else {
-                    self.entries.push(ChatEntry::Diag(
-                        "model: use /model or /model <provider>/<model-id>".to_string(),
-                    ));
-                    None
-                }
-            }
             "thinking" => {
                 if args.is_empty() {
                     Some(RpcCommand::CycleThinkingLevel { id: None })
@@ -4838,6 +4651,18 @@ impl AppState {
         Self::LOCAL_COMMANDS.iter().any(|(n, _, _)| *n == word)
             || word == "heal"
             || word == "config"
+    }
+
+    /// True when the input names a pi extension command (source=extension).
+    /// These must ride Prompt even while streaming; steer() rejects them.
+    pub fn is_extension_command(&self, msg: &str) -> bool {
+        let word = msg.split_whitespace().next().unwrap_or("");
+        let word = word.trim_start_matches('/');
+        !word.is_empty()
+            && self
+                .commands
+                .iter()
+                .any(|c| c.name == word && c.source.as_deref() == Some("extension"))
     }
 
     /// Longest common prefix completion for the current command word.
@@ -7637,7 +7462,7 @@ mod tests {
     #[test]
     fn history_recall_does_not_open_or_freeze_the_command_menu() {
         let mut s = AppState::default();
-        s.record_prompt_history("/model");
+        s.record_prompt_history("/theme");
         s.record_prompt_history("what's next?");
         s.record_prompt_history("/quit");
 
@@ -7651,7 +7476,7 @@ mod tests {
         assert!(s.history_prev());
         assert_eq!(s.input, "what's next?");
         assert!(s.history_prev());
-        assert_eq!(s.input, "/model");
+        assert_eq!(s.input, "/theme");
 
         // Typing makes it the operator's own line again: the menu may open.
         s.note_input_typed();
@@ -7680,7 +7505,7 @@ mod tests {
                 source: None,
             },
             crate::rpc::protocol::SlashCommand {
-                name: "models-extra".into(),
+                name: "model-extra".into(),
                 description: None,
                 source: None,
             },
@@ -7689,7 +7514,8 @@ mod tests {
         assert_eq!(s.expand_unique_command("/model"), "/model");
         assert_eq!(s.expand_unique_command("/mod"), "/mod");
         // Unique prefix → the full command (D8).
-        assert_eq!(s.expand_unique_command("/models"), "/models-extra");
+        assert_eq!(s.expand_unique_command("/models"), "/models");
+        assert_eq!(s.expand_unique_command("/model-e"), "/model-extra");
         // Arguments and plain text are never rewritten.
         assert_eq!(s.expand_unique_command("/model gpt"), "/model gpt");
         assert_eq!(s.expand_unique_command("hello"), "hello");
@@ -8260,7 +8086,6 @@ mod transition_tests {
     fn set_phase(s: &mut AppState, p: UiPhase) {
         s.is_streaming = false;
         s.is_compacting = false;
-        s.models_open = false;
         s.cache_open = false;
         s.resume_open = false;
         s.perm_modal_open = false;
@@ -8269,7 +8094,7 @@ mod transition_tests {
             UiPhase::Idle => {}
             UiPhase::Streaming => s.is_streaming = true,
             UiPhase::Compacting => s.is_compacting = true,
-            UiPhase::Modal => s.models_open = true,
+            UiPhase::Modal => s.cache_open = true,
             UiPhase::Dialog => s.perm_modal_open = true,
         }
     }
@@ -8363,7 +8188,7 @@ mod transition_tests {
     fn phase_priority_dialog_beats_streaming_beats_modals() {
         let mut s = AppState::default();
         set_phase(&mut s, UiPhase::Streaming);
-        s.models_open = true;
+        s.cache_open = true;
         assert_eq!(s.phase(), UiPhase::Streaming);
         s.perm_modal_open = true;
         assert_eq!(s.phase(), UiPhase::Dialog);
@@ -9355,60 +9180,5 @@ mod self_heal_tests {
             s.stabilize_band_parts_at(0, 0, t0 + BAND_SETTLE * 2),
             (0, 1)
         );
-    }
-}
-
-#[cfg(test)]
-mod model_group_tests {
-    use super::*;
-
-    fn model(provider: &str, id: &str, name: &str) -> Model {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "provider": provider, "name": name
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn picker_groups_officina_first_then_opencode_go_then_providers() {
-        let mut s = AppState::default();
-        s.models = vec![
-            model("caduceus", "opencode-go/glm-5.2", "GLM via gateway"),
-            model("opencode-go", "glm-5.2", "GLM-5.2"),
-            model("officina", "nimbus", "Nimbus"),
-            model("officina", "lapis", "Lapis Occultus"),
-            model("zai", "glm-4.6", "GLM 4.6"),
-            model("caduceus", "zai/glm-5", "GLM 5 via gateway"),
-        ];
-        let groups = s.filtered_model_groups();
-        let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
-        assert_eq!(titles, vec!["OFFICINA", "OpenCode Go", "Z.AI"]);
-        let officina: Vec<&str> = groups[0].models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(officina, vec!["lapis", "nimbus"]);
-        // Native OpenCode Go entry wins over the gateway duplicate.
-        assert_eq!(groups[1].models.len(), 1);
-        assert_eq!(groups[1].models[0].provider, "opencode-go");
-        assert_eq!(groups[1].models[0].name.as_deref(), Some("GLM-5.2"));
-        // Flattened order is exactly the rendered order (selection indexes it).
-        let flat: Vec<&str> = s.filtered_models().iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(flat[0], "lapis");
-        assert_eq!(flat[1], "nimbus");
-        assert_eq!(flat[2], "glm-5.2");
-        assert_eq!(flat.len(), 5);
-    }
-
-    #[test]
-    fn filter_keeps_only_matching_groups() {
-        let mut s = AppState::default();
-        s.models = vec![
-            model("officina", "lapis", "Lapis"),
-            model("opencode-go", "grok-4.7", "Grok 4.7"),
-            model("zai", "glm-4.6", "GLM 4.6"),
-        ];
-        s.models_filter = "grok".into();
-        let groups = s.filtered_model_groups();
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].title, "OpenCode Go");
-        assert_eq!(s.filtered_models().len(), 1);
     }
 }

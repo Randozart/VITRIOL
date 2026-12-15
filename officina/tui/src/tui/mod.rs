@@ -708,6 +708,11 @@ async fn run_loop(
                             let _ = bridge.request(RpcCommand::GetState { id: None }).await;
                             let _ = bridge.request(RpcCommand::GetMessages { id: None }).await;
                         }
+                        if prompt_handled(&resp) {
+                            // Extension commands (/model) finish inside prompt();
+                            // refresh the header without replaying messages.
+                            let _ = bridge.request(RpcCommand::GetState { id: None }).await;
+                        }
                         if state.recovery.phase == heal::Phase::Rehydrating
                             && resp.command.as_deref() == Some("get_messages")
                         {
@@ -1272,7 +1277,7 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
 
     // /help modal (F1) — read-only reference; any of esc/enter/q closes.
     if state.help_open {
-        let len = state::help_rows().len();
+        let len = state::help_rows_with(&state.commands).len();
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => state.help_open = false,
             KeyCode::Up => state.help_sel = state.help_sel.saturating_sub(1),
@@ -1641,75 +1646,6 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
     // extension dialogs own keys above, so inline key prompts win.
     if state.caduceus.is_some() {
         handle_caduceus_key(key, state, bridge).await;
-        return;
-    }
-
-    // /model picker captures typing while open: characters filter the list,
-    // arrows move, enter switches, esc clears the filter then closes.
-    if state.models_open {
-        match key.code {
-            KeyCode::Esc => {
-                if state.models_filter.is_empty() {
-                    state.note_phase(state::UiEvent::CloseModal);
-                    state.models_open = false;
-                } else {
-                    state.models_filter.clear();
-                    state.models_sel = 0;
-                }
-            }
-            KeyCode::Up => state.models_sel = state.models_sel.saturating_sub(1),
-            KeyCode::Down => {
-                if state.models_sel + 1 < state.filtered_models().len() {
-                    state.models_sel += 1;
-                }
-            }
-            KeyCode::PageUp => state.models_sel = state.models_sel.saturating_sub(8),
-            KeyCode::PageDown => {
-                let len = state.filtered_models().len();
-                if len > 0 {
-                    state.models_sel = (state.models_sel + 8).min(len - 1);
-                }
-            }
-            KeyCode::Home => state.models_sel = 0,
-            KeyCode::End => {
-                let len = state.filtered_models().len();
-                if len > 0 {
-                    state.models_sel = len - 1;
-                }
-            }
-            KeyCode::Backspace => {
-                state.models_filter.pop();
-                state.models_sel = 0;
-            }
-            KeyCode::Enter => {
-                let picked = state
-                    .filtered_models()
-                    .get(state.models_sel)
-                    .map(|m| (*m).clone());
-                if let Some(model) = picked {
-                    let label = model.name.clone().unwrap_or_else(|| model.id.clone());
-                    state.note_phase(state::UiEvent::CloseModal);
-                    state.models_open = false;
-                    let _ = bridge
-                        .request(RpcCommand::SetModel {
-                            id: None,
-                            provider: model.provider,
-                            model_id: model.id,
-                        })
-                        .await;
-                    state.notice = Some((format!("model → {label}"), "info".to_string()));
-                }
-            }
-            KeyCode::Char(c)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                state.models_filter.push(c);
-                state.models_sel = 0;
-            }
-            _ => {}
-        }
-        state.models_clamp_selection();
         return;
     }
 
@@ -2553,7 +2489,8 @@ async fn handle_key(key: KeyEvent, state: &mut AppState, bridge: &mut RpcBridge)
             }
             // Slash commands (extension-consumed) don't echo into the chat.
             let echo = !msg.starts_with('/');
-            if state.is_streaming {
+            let extension_cmd = state.is_extension_command(&msg);
+            if state.is_streaming && !extension_cmd {
                 if echo {
                     state.push_user(msg.clone());
                 }
@@ -3949,6 +3886,18 @@ fn session_tree_lines(tree: &[serde_json::Value]) -> Vec<(String, String)> {
     lines
 }
 
+/// An extension command finished inside prompt(): result is `handled`.
+fn prompt_handled(resp: &crate::rpc::protocol::RpcResponse) -> bool {
+    resp.success == Some(true)
+        && resp.command.as_deref() == Some("prompt")
+        && resp
+            .data
+            .as_ref()
+            .and_then(|d| d.get("disposition"))
+            .and_then(|v| v.as_str())
+            == Some("handled")
+}
+
 fn handle_response(state: &mut AppState, resp: &crate::rpc::protocol::RpcResponse) -> bool {
     if resp.success != Some(true) {
         if let Some(err) = &resp.error {
@@ -4116,43 +4065,6 @@ fn handle_response(state: &mut AppState, resp: &crate::rpc::protocol::RpcRespons
                 parsed.sort_by(|a, b| a.name.cmp(&b.name));
                 state.commands = parsed;
             }
-        }
-        Some("get_available_models") => {
-            let models: Vec<crate::rpc::protocol::Model> = data
-                .get("models")
-                .and_then(|m| m.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if models.is_empty() {
-                state.entries.push(state::ChatEntry::Error(
-                    "no models available — check provider/auth".to_string(),
-                ));
-                state.models_open = false;
-                return false;
-            }
-            // Start on the currently selected row so Enter is a no-op unless
-            // the user moves. Position is in the GROUPED display order.
-            let current = state
-                .model
-                .as_ref()
-                .map(|m| (m.provider.clone(), m.id.clone()));
-            state.models = models;
-            state.models_filter.clear();
-            state.models_sel = current
-                .and_then(|(provider, id)| {
-                    state
-                        .filtered_models()
-                        .iter()
-                        .position(|m| m.provider == provider && m.id == id)
-                })
-                .unwrap_or(0);
-            state.models_sel = state.models_sel.min(state.models.len().saturating_sub(1));
-            state.note_phase(state::UiEvent::OpenModal);
-            state.models_open = true;
         }
         Some("export_html") => {
             let path = data
@@ -5139,23 +5051,40 @@ mod tests {
     }
 
     #[test]
-    fn model_command_opens_picker_or_switches_directly() {
+    fn model_is_an_extension_command_not_local() {
         let mut s = AppState::default();
-        assert!(matches!(
-            s.local_dispatch("/model"),
-            Some(RpcCommand::GetAvailableModels { .. })
-        ));
-        match s.local_dispatch("/model zai/glm-4.6") {
-            Some(RpcCommand::SetModel {
-                provider, model_id, ..
-            }) => {
-                assert_eq!(provider, "zai");
-                assert_eq!(model_id, "glm-4.6");
-            }
-            other => panic!("expected SetModel, got {other:?}"),
-        }
-        assert!(s.local_dispatch("/model bogus").is_none());
-        assert_eq!(s.entries.len(), 1, "bad form gets one diagnostic");
+        s.commands.push(crate::rpc::protocol::SlashCommand {
+            name: "model".into(),
+            description: None,
+            source: Some("extension".into()),
+        });
+        assert!(!s.is_local_command("/model"));
+        assert!(s.is_extension_command("/model"));
+        assert!(s.is_extension_command("/model provider/id"));
+        assert!(!s.is_extension_command("/provider"));
+        assert!(s.local_dispatch("/model").is_none());
+        assert_eq!(s.expand_unique_command("/mod"), "/model");
+    }
+
+    #[test]
+    fn handled_prompt_response_requests_state_refresh() {
+        let resp: crate::rpc::protocol::RpcResponse = serde_json::from_value(serde_json::json!({
+            "type": "response",
+            "command": "prompt",
+            "success": true,
+            "data": { "disposition": "handled" }
+        }))
+        .unwrap();
+        assert!(prompt_handled(&resp));
+        let started: crate::rpc::protocol::RpcResponse =
+            serde_json::from_value(serde_json::json!({
+                "type": "response",
+                "command": "prompt",
+                "success": true,
+                "data": { "disposition": "started" }
+            }))
+            .unwrap();
+        assert!(!prompt_handled(&started));
     }
 
     #[test]
@@ -5202,48 +5131,6 @@ mod tests {
         .unwrap();
         assert!(!handle_response(&mut s, &resp));
         assert_eq!(s.ctx_usage, None, "I1: no data ⇒ row stays hidden");
-    }
-
-    #[test]
-    fn available_models_response_opens_picker_on_current_model() {
-        let mut s = AppState::default();
-        s.model = Some(
-            serde_json::from_value(serde_json::json!({"id": "b", "provider": "p", "name": "B"}))
-                .unwrap(),
-        );
-        let resp: crate::rpc::protocol::RpcResponse = serde_json::from_value(serde_json::json!({
-            "type": "response",
-            "command": "get_available_models",
-            "success": true,
-            "data": { "models": [
-                { "id": "a", "provider": "p", "name": "A" },
-                { "id": "b", "provider": "p", "name": "B" }
-            ]}
-        }))
-        .unwrap();
-        assert!(!handle_response(&mut s, &resp));
-        assert!(s.models_open);
-        assert_eq!(s.models.len(), 2);
-        assert_eq!(s.models_sel, 1, "starts on the active model");
-        assert!(s.models_filter.is_empty());
-    }
-
-    #[test]
-    fn model_picker_filter_and_clamp() {
-        let mut s = AppState::default();
-        s.models = serde_json::from_value(serde_json::json!([
-            {"id": "glm-4.6", "provider": "zai", "name": "GLM 4.6", "contextWindow": 200000},
-            {"id": "qwen3.8", "provider": "llamacpp", "name": "Qwen 3.8"},
-            {"id": "glm-5-air", "provider": "zai", "name": "GLM 5 Air"}
-        ]))
-        .unwrap();
-        s.models_filter = "glm".into();
-        assert_eq!(s.filtered_models().len(), 2);
-        s.models_filter = "zai glm-5".into();
-        assert_eq!(s.filtered_models().len(), 1);
-        s.models_sel = 99;
-        s.models_clamp_selection();
-        assert_eq!(s.models_sel, 0, "clamped to filtered list");
     }
 }
 
@@ -5712,11 +5599,11 @@ mod phase_wiring_tests {
         let mut s = AppState::default();
         fire(&mut s, "agent_start");
         s.note_phase(state::UiEvent::OpenModal);
-        s.models_open = true;
+        s.cache_open = true;
         // Streaming outranks Modal — the turn stays the visible phase.
         assert_eq!(s.phase(), state::UiPhase::Streaming);
         s.note_phase(state::UiEvent::CloseModal);
-        s.models_open = false;
+        s.cache_open = false;
         fire(&mut s, "agent_end");
         assert!(
             state_diags(&s).is_empty(),

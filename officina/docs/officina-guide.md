@@ -174,12 +174,15 @@ use a cloud fallback under the session's routing policy. Use `/route-why`
 to see the selection reason. Compact the session or start a new one to
 get back within the local window.
 
-- `/models` lists recent choices first. Pick a model, then choose a provider
-  or **Auto-route** when more than one provider advertises that model ID.
+- `/model` is the single model command: it lists recent choices first, then
+  models grouped by identity. Pick a model, then choose a provider or
+  **Auto-route** when more than one provider advertises that model ID.
+  `/model <provider>/<id>` switches directly when that exact route exists.
 - `/providers` lists connected providers first. Their model lists put recent
-  choices at the top. A recent choice in `/models` reopens that exact route.
+  choices at the top. A recent choice in `/model` reopens that exact route.
 - Add a filter after either command or choose **Search catalog** in the picker.
-  The original `/model [provider/id]` command is still available.
+  If a turn is running, `/model` opens immediately and applies the switch after
+  the turn settles instead of aborting it.
 
 Officina shows the cached registry immediately and refreshes supported
 listings from connected providers when stale. Reopening the picker shows

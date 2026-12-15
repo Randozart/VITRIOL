@@ -380,11 +380,6 @@ fn render_main(frame: &mut Frame, state: &mut AppState, area: Rect) {
         render_tree_modal(frame, state, area);
         return;
     }
-    if state.models_open {
-        render_chat_and_editor(frame, state, area);
-        render_models_modal(frame, state, area);
-        return;
-    }
     if state.cache_open {
         render_chat_and_editor(frame, state, area);
         render_cache_modal(frame, state, area);
@@ -2017,226 +2012,6 @@ fn render_resume_modal(frame: &mut Frame, state: &mut AppState, area: Rect) {
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);
-}
-
-/// /model picker — parity with the JS TUI's selector (owner request
-/// 2026-11-10). Lists `get_available_models`, marks the active model, and
-/// switches on Enter via `set_model`.
-fn render_models_modal(frame: &mut Frame, state: &mut AppState, area: Rect) {
-    // Display rows are group headers + model rows. Selection indexes the
-    // flattened MODEL list, never the headers.
-    let groups = state.filtered_model_groups();
-    let mut flat: Vec<&crate::rpc::protocol::Model> = Vec::new();
-    let mut rows: Vec<(Option<String>, Option<usize>)> = Vec::new();
-    for group in &groups {
-        rows.push((
-            Some(format!("{} · {}", group.title, group.models.len())),
-            None,
-        ));
-        for model in &group.models {
-            flat.push(model);
-            rows.push((None, Some(flat.len() - 1)));
-        }
-    }
-    // + borders(2) + search(1) + bottom gap(1)
-    let h = area.height.min((rows.len() as u16 + 4).max(9));
-    let w = area.width.min(86);
-    let modal = Rect {
-        y: area.y + area.height.saturating_sub(h + 1),
-        x: area.x,
-        width: w,
-        height: h,
-    };
-    frame.render_widget(ClearBase, modal);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::GOLD()))
-        .style(Style::new().bg(theme::PANEL()))
-        .title(Span::styled(
-            format!(
-                " {} select model · {} of {} ",
-                theme::GLYPH_CRUCIBLE,
-                flat.len(),
-                state.models.len()
-            ),
-            Style::new().fg(theme::GOLD()).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Span::styled(
-            " type to filter · ↑↓ move · enter switch · esc ",
-            Style::new().fg(theme::MUTED()),
-        ));
-    let inner = block.inner(modal);
-    frame.render_widget(block, modal);
-    if inner.height < 2 {
-        return;
-    }
-
-    // Filter line — always visible, doubles as the typed query echo.
-    let search = Rect { height: 1, ..inner };
-    let filter_spans = if state.models_filter.is_empty() {
-        vec![
-            Span::styled("⌕ ", Style::new().fg(theme::GOLD()).bg(theme::PANEL())),
-            Span::styled(
-                "type to filter…",
-                Style::new()
-                    .fg(theme::MUTED())
-                    .bg(theme::PANEL())
-                    .add_modifier(Modifier::ITALIC),
-            ),
-            Span::styled("▏", Style::new().fg(theme::GOLD()).bg(theme::PANEL())),
-        ]
-    } else {
-        vec![
-            Span::styled("⌕ ", Style::new().fg(theme::GOLD()).bg(theme::PANEL())),
-            Span::styled(
-                state.models_filter.clone(),
-                Style::new().fg(theme::TEXT()).bg(theme::PANEL()),
-            ),
-            Span::styled("▏", Style::new().fg(theme::GOLD()).bg(theme::PANEL())),
-        ]
-    };
-    frame.render_widget(Paragraph::new(Line::from(filter_spans)), search);
-
-    let list = Rect {
-        y: inner.y + 1,
-        height: inner.height.saturating_sub(2),
-        ..inner
-    };
-    let width = list.width as usize;
-    let sel = state.models_sel;
-    let visible = list.height as usize;
-    let sel_row = rows
-        .iter()
-        .position(|(_, model)| *model == Some(sel))
-        .unwrap_or(0);
-    let start = if rows.len() <= visible {
-        0
-    } else {
-        let mut start = sel_row.saturating_sub(visible / 2);
-        if sel_row >= start + visible {
-            start = sel_row + 1 - visible;
-        }
-        start.min(rows.len() - visible)
-    };
-
-    let name_w = (width * 34 / 100).clamp(12, 32);
-    let prov_w = (width * 16 / 100).clamp(8, 16);
-    let ctx_w = 7usize;
-    let fixed = 4 /*markers*/ + name_w + 1 + prov_w + 1 + ctx_w;
-    let id_w = width.saturating_sub(fixed + 1);
-
-    let mut lines: Vec<Line> = Vec::new();
-    for (header, model_idx) in rows.iter().skip(start).take(visible) {
-        if let Some(header) = header {
-            let rule = width.saturating_sub(crate::tui::width::cols(header) + 2);
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!(" {header} "),
-                    Style::new()
-                        .fg(theme::GOLD())
-                        .bg(theme::PANEL())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "─".repeat(rule),
-                    Style::new().fg(theme::MUTED()).bg(theme::PANEL()),
-                ),
-            ]));
-            continue;
-        }
-        let Some(index) = model_idx else { continue };
-        let m = flat[*index];
-        let i = *index;
-        let selected = i == sel;
-        let current = state
-            .model
-            .as_ref()
-            .is_some_and(|c| c.provider == m.provider && c.id == m.id);
-        let name = m.name.clone().unwrap_or_else(|| m.id.clone());
-        let ctx = m
-            .context_window
-            .map(|n| format!("{}k", n / 1024))
-            .unwrap_or_else(|| "-".to_string());
-        let reasoning = if m.reasoning.unwrap_or(false) {
-            "✦"
-        } else {
-            " "
-        };
-
-        let base = if selected {
-            Style::new()
-                .fg(theme::BG())
-                .bg(theme::GOLD())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::new().fg(theme::TEXT()).bg(theme::PANEL())
-        };
-        let muted = if selected {
-            base
-        } else {
-            Style::new().fg(theme::MUTED()).bg(theme::PANEL())
-        };
-        let accent = if selected {
-            base
-        } else {
-            Style::new().fg(theme::GOLD()).bg(theme::PANEL())
-        };
-        let live = if selected {
-            base
-        } else {
-            Style::new().fg(theme::GREEN()).bg(theme::PANEL())
-        };
-
-        let sel_marker = format!("{} ", if selected { "▸" } else { " " });
-        let cur_marker = format!("{} ", if current { "●" } else { " " });
-        let name_cell = format!("{:<width$}", trunc(&name, name_w), width = name_w);
-        let prov_cell = format!("{:<width$}", trunc(&m.provider, prov_w), width = prov_w);
-        let ctx_cell = format!("{:>width$}", ctx, width = ctx_w);
-        let id_cell = if id_w > 2 {
-            format!(" {}", trunc(&m.id, id_w.saturating_sub(1)))
-        } else {
-            String::new()
-        };
-        let used = crate::tui::width::cols(&sel_marker)
-            + crate::tui::width::cols(&cur_marker)
-            + crate::tui::width::cols(&name_cell)
-            + 1
-            + crate::tui::width::cols(&prov_cell)
-            + 1
-            + crate::tui::width::cols(&ctx_cell)
-            + crate::tui::width::cols(&reasoning)
-            + crate::tui::width::cols(&id_cell);
-
-        let mut spans = vec![
-            Span::styled(sel_marker, accent),
-            Span::styled(cur_marker, live),
-            Span::styled(name_cell, base),
-            Span::styled(" ", base),
-            Span::styled(prov_cell, muted),
-            Span::styled(format!(" {}", ctx_cell), accent),
-            Span::styled(reasoning, accent),
-            Span::styled(id_cell, muted),
-        ];
-        // Fill to the full inner width so the selected row is a solid bar.
-        if used < width {
-            spans.push(Span::styled(" ".repeat(width - used), base));
-        }
-        lines.push(Line::from(spans));
-    }
-    if flat.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  no matching models",
-            Style::new()
-                .fg(theme::MUTED())
-                .bg(theme::PANEL())
-                .add_modifier(Modifier::ITALIC),
-        )));
-    }
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().bg(theme::PANEL())),
-        list,
-    );
 }
 
 /// /tree — the session entry tree, one numbered line per entry so
@@ -3982,8 +3757,8 @@ fn gauge_row_bits(row: usize, h: usize, fill: f64) -> u32 {
 /// 2026-09-03). Commands render FROM AppState::LOCAL_COMMANDS so they
 /// cannot drift. ↑↓/jk scrolls, esc/enter/q closes.
 fn render_help_modal(frame: &mut Frame, state: &mut AppState, area: Rect) {
-    use crate::tui::state::{help_rows, HelpRowKind};
-    let rows = help_rows();
+    use crate::tui::state::{help_rows_with, HelpRowKind};
+    let rows = help_rows_with(&state.commands);
     let h = area.height.min(24);
     let w = area.width.min(78);
     let modal = Rect {
@@ -4360,19 +4135,6 @@ mod render_smoke {
             let mut s = base_state();
             s.xsessions_open = true;
             s.xsessions_open_with(Vec::new());
-            draw_at(&mut s, w, h);
-            // model picker (grouped: OFFICINA → OpenCode Go → providers)
-            let mut s = base_state();
-            s.models_open = true;
-            s.models = serde_json::from_value(serde_json::json!([
-                {"id":"lapis","provider":"officina","name":"Lapis Occultus"},
-                {"id":"nimbus","provider":"officina","name":"Nimbus"},
-                {"id":"glm-5.2","provider":"opencode-go","name":"GLM-5.2","contextWindow":1000000},
-                {"id":"glm-5.2","provider":"caduceus","name":"GLM-5.2 gateway","contextWindow":1000000},
-                {"id":"glm-4.6","provider":"zai","name":"GLM 4.6","contextWindow":200000}
-            ]))
-            .unwrap();
-            s.models_sel = 2;
             draw_at(&mut s, w, h);
             // status
             let mut s = base_state();

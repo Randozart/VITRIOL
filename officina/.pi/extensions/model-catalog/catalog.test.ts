@@ -3,16 +3,35 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exactModelIds, EXACT_PROVIDER } from "../caduceus/catalog.ts";
-import { exactGatewayBaseUrl, GATEWAY_BASE_URL, ROUTER_BASE_URL } from "../caduceus/base-url.ts";
-import { AUTO_PROVIDER, distinctRoutes, groupModels, keyOf, pickableModels, selectRoute, type ChatModel } from "./catalog.ts";
+import {
+  exactGatewayBaseUrl,
+  GATEWAY_BASE_URL,
+  ROUTER_BASE_URL,
+} from "../caduceus/base-url.ts";
+import {
+  AUTO_PROVIDER,
+  distinctRoutes,
+  groupModels,
+  keyOf,
+  pickableModels,
+  selectRoute,
+  type ChatModel,
+} from "./catalog.ts";
 import { eligibleRoutes, type Eligibility } from "./policy.ts";
 import { recentModels, rememberModel } from "./recent.ts";
 import modelCatalog, { createDiscovery } from "./index.ts";
 
 function model(provider: string, id: string, input = 0): ChatModel {
   return {
-    provider, id, name: id.split("/").at(-1)!, api: "openai-completions", baseUrl: "http://example.invalid",
-    reasoning: false, input: ["text"], contextWindow: 65536, maxTokens: 4096,
+    provider,
+    id,
+    name: id.split("/").at(-1)!,
+    api: "openai-completions",
+    baseUrl: "http://example.invalid",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 65536,
+    maxTokens: 4096,
     cost: { input, output: input, cacheRead: 0, cacheWrite: 0 },
   };
 }
@@ -23,7 +42,9 @@ const paid = model(EXACT_PROVIDER, "glm/glm-5.3-flash", 0.075);
 const other = model(EXACT_PROVIDER, "glm/glm-5.3-flash-max");
 const native = model("zai", "glm-5.3-flash");
 const raw = (value: ChatModel) => ({
-  id: value.id, owned_by: value.id.split("/")[0], root: value.id.split("/").slice(1).join("/"),
+  id: value.id,
+  owned_by: value.id.split("/")[0],
+  root: value.id.split("/").slice(1).join("/"),
   capabilities: { tool_calling: true },
   pricing: { input: value.cost.input, output: value.cost.output },
 });
@@ -36,16 +57,22 @@ describe("model catalog", () => {
   });
 
   it("recognizes provider-owned gateway identities, not shortcuts, parents or unrelated variants", () => {
-    expect([...exactModelIds([
-      raw(first), raw(paid), { ...raw(second), root: "different" },
-      { ...raw(other), parent: paid.id },
-      { id: "combo", root: "combo", owned_by: "combos" },
-    ])]).toEqual([first.id, paid.id]);
+    expect([
+      ...exactModelIds([
+        raw(first),
+        raw(paid),
+        { ...raw(second), root: "different" },
+        { ...raw(other), parent: paid.id },
+        { id: "combo", root: "combo", owned_by: "combos" },
+      ]),
+    ]).toEqual([first.id, paid.id]);
     const groups = groupModels([first, second, paid, other, native]);
     expect(groups.get("glm-5.3-flash")).toEqual([first, second, paid, native]);
     expect(groups.get("glm-5.3-flash-max")).toEqual([other]);
     expect(distinctRoutes(groups.get("glm-5.3-flash")!)).toBe(true);
-    expect(pickableModels([model("caduceus", first.id), first])).toEqual([first]);
+    expect(pickableModels([model("caduceus", first.id), first])).toEqual([
+      first,
+    ]);
   });
 
   it("skips parked, unknown-cost, denied and already tried routes", () => {
@@ -53,29 +80,52 @@ describe("model catalog", () => {
       raw: [raw(first), raw(second), raw(paid)],
       prefs: null,
       budget: { paidAllowed: false, allowed: true },
-      marks: { models: new Set(), owners: new Set(), pausedOwners: new Set(), invalid: new Set() },
+      marks: {
+        models: new Set(),
+        owners: new Set(),
+        pausedOwners: new Set(),
+        invalid: new Set(),
+      },
       parked: new Map([[first.id, Date.now() + 20_000]]),
       cooldownMs: () => 0,
     };
-    expect(eligibleRoutes([first, second, paid, native], settings)).toEqual([second]);
-    expect(eligibleRoutes([first, second, paid, native], settings, true)).toEqual([first, second]);
-    expect(selectRoute([first, second], new Set([keyOf(first)]), first)).toBe(second);
+    expect(eligibleRoutes([first, second, paid, native], settings)).toEqual([
+      second,
+    ]);
+    expect(
+      eligibleRoutes([first, second, paid, native], settings, true),
+    ).toEqual([first, second]);
+    expect(selectRoute([first, second], new Set([keyOf(first)]), first)).toBe(
+      second,
+    );
     expect(selectRoute([first], new Set([keyOf(first)]))).toBeUndefined();
-    expect(eligibleRoutes([second, paid], {
-      ...settings,
-      prefs: { version: 1, providers: { glm: { allow_paid: true } }, models: { pinned: [], denied: [second.id] } },
-      budget: { paidAllowed: true, allowed: true },
-    })).toEqual([paid]);
+    expect(
+      eligibleRoutes([second, paid], {
+        ...settings,
+        prefs: {
+          version: 1,
+          providers: { glm: { allow_paid: true } },
+          models: { pinned: [], denied: [second.id] },
+        },
+        budget: { paidAllowed: true, allowed: true },
+      }),
+    ).toEqual([paid]);
   });
 
   it("coalesces discovery calls and keeps a TTL after an unavailable listing", async () => {
     vi.useFakeTimers();
     try {
-      const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map([["zai", Error("unreachable")]]) });
+      const refresh = vi.fn().mockResolvedValue({
+        aborted: false,
+        errors: new Map([["zai", Error("unreachable")]]),
+      });
       const registry = {
-        getAvailable: () => [native], refresh,
+        getAvailable: () => [native],
+        refresh,
         getRegisteredProviderIds: () => ["zai", "unauthenticated", "caduceus"],
-        getProviderAuthStatus: (provider: string) => ({ configured: provider !== "unauthenticated" }),
+        getProviderAuthStatus: (provider: string) => ({
+          configured: provider !== "unauthenticated",
+        }),
       };
       const discovery = createDiscovery();
       const ctx = { modelRegistry: registry } as never;
@@ -89,7 +139,9 @@ describe("model catalog", () => {
       vi.advanceTimersByTime(300_001);
       await discovery.refresh(ctx);
       expect(refresh).toHaveBeenCalledTimes(2);
-    } finally { vi.useRealTimers(); }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retains recent choices with route IDs across readers", () => {
@@ -103,13 +155,18 @@ describe("model catalog", () => {
         { provider: EXACT_PROVIDER, id: first.id },
         { provider: EXACT_PROVIDER, id: second.id },
       ]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
 describe("picker RPC flow", () => {
   const hooks = new Map<string, Function>();
-  const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+  const commands = new Map<
+    string,
+    (args: string, ctx: unknown) => Promise<void>
+  >();
   const available = [first, second, paid, other, native];
   const virtuals = new Map<string, ChatModel>();
   const routers = new Map<string, Function>();
@@ -123,7 +180,10 @@ describe("picker RPC flow", () => {
   });
 
   afterEach(() => {
-    hooks.clear(); commands.clear(); virtuals.clear(); routers.clear();
+    hooks.clear();
+    commands.clear();
+    virtuals.clear();
+    routers.clear();
     vi.clearAllMocks();
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
@@ -133,21 +193,39 @@ describe("picker RPC flow", () => {
     const pi = {
       setModel,
       on: (name: string, f: Function) => hooks.set(name, f),
-      registerCommand: (name: string, spec: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, spec.handler),
-      registerVirtualModel: (v: { id: string; name: string; provider: string; route: Function }) => {
+      registerCommand: (
+        name: string,
+        spec: { handler: (args: string, ctx: unknown) => Promise<void> },
+      ) => commands.set(name, spec.handler),
+      registerVirtualModel: (v: {
+        id: string;
+        name: string;
+        provider: string;
+        route: Function;
+      }) => {
         routers.set(v.id, v.route);
-        virtuals.set(v.id, { ...model(v.provider, v.id), api: "pi-virtual", name: v.name });
+        virtuals.set(v.id, {
+          ...model(v.provider, v.id),
+          api: "pi-virtual",
+          name: v.name,
+        });
       },
     };
     const ctx = {
-      waitForIdle: vi.fn().mockResolvedValue(undefined), ui,
+      waitForIdle: vi.fn().mockResolvedValue(undefined),
+      isIdle: vi.fn().mockReturnValue(true),
+      ui,
       modelRegistry: {
         getAvailable: () => available,
-        find: (provider: string, id: string) => provider === AUTO_PROVIDER
-          ? virtuals.get(id) : available.find((m) => m.provider === provider && m.id === id),
+        find: (provider: string, id: string) =>
+          provider === AUTO_PROVIDER
+            ? virtuals.get(id)
+            : available.find((m) => m.provider === provider && m.id === id),
         getRegisteredProviderIds: () => [],
         getProviderAuthStatus: () => ({ configured: true }),
-        refresh: vi.fn().mockResolvedValue({ aborted: false, errors: new Map() }),
+        refresh: vi
+          .fn()
+          .mockResolvedValue({ aborted: false, errors: new Map() }),
       },
     };
     modelCatalog(pi as never);
@@ -157,40 +235,79 @@ describe("picker RPC flow", () => {
   it("models opens an identity then a route, including selectable virtual auto", async () => {
     const ctx = fixture();
     ui.select
-      .mockImplementationOnce(async (_title, options: string[]) => options.find((s) => s === "glm-5.3-flash · glm-5.3-flash"))
-      .mockImplementationOnce(async (_title, options: string[]) => options.find((s) => s.startsWith("Auto-route")));
-    await commands.get("models")!("glm-5.3-flash", ctx);
-    expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: AUTO_PROVIDER, id: "glm-5.3-flash" }));
-    expect(ui.select.mock.calls[1]![1]).not.toEqual(expect.arrayContaining([expect.stringContaining("-max")]));
+      .mockImplementationOnce(async (_title, options: string[]) =>
+        options.find((s) => s === "glm-5.3-flash · glm-5.3-flash"),
+      )
+      .mockImplementationOnce(async (_title, options: string[]) =>
+        options.find((s) => s.startsWith("Auto-route")),
+      );
+    await commands.get("model")!("glm-5.3-flash", ctx);
+    expect(setModel).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: AUTO_PROVIDER, id: "glm-5.3-flash" }),
+    );
+    expect(ui.select.mock.calls[1]![1]).not.toEqual(
+      expect.arrayContaining([expect.stringContaining("-max")]),
+    );
   });
 
   it("the registered virtual route skips a failed route without using an unrelated variant", async () => {
     const ctx = fixture();
     const dir = join(home, ".vitriol", "officina");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "caduceus-models.json"), JSON.stringify({
-      data: [raw(first), raw(second), raw(paid), raw(other)],
-    }));
+    writeFileSync(
+      join(dir, "caduceus-models.json"),
+      JSON.stringify({
+        data: [raw(first), raw(second), raw(paid), raw(other)],
+      }),
+    );
     ui.select
-      .mockImplementationOnce(async (_title, options: string[]) => options.find((s) => s === "glm-5.3-flash · glm-5.3-flash"))
-      .mockImplementationOnce(async (_title, options: string[]) => options.find((s) => s.startsWith("Auto-route")));
-    await commands.get("models")!("", ctx);
+      .mockImplementationOnce(async (_title, options: string[]) =>
+        options.find((s) => s === "glm-5.3-flash · glm-5.3-flash"),
+      )
+      .mockImplementationOnce(async (_title, options: string[]) =>
+        options.find((s) => s.startsWith("Auto-route")),
+      );
+    await commands.get("model")!("", ctx);
     const route = routers.get("glm-5.3-flash")!;
     const initial = route({ reason: "user" }, ctx);
     expect(initial.model).toBe(first);
-    const retry = route({ reason: "retry", failed: { model: first }, state: initial.state }, ctx);
+    const retry = route(
+      { reason: "retry", failed: { model: first }, state: initial.state },
+      ctx,
+    );
     expect(retry.model).toBe(second);
-    expect(() => route({ reason: "retry", failed: { model: second }, state: retry.state }, ctx))
-      .toThrow("No eligible provider for glm-5.3-flash");
+    expect(() =>
+      route(
+        { reason: "retry", failed: { model: second }, state: retry.state },
+        ctx,
+      ),
+    ).toThrow("No eligible provider for glm-5.3-flash");
   });
 
   it("providers opens the actual upstream owner then selects an exact route", async () => {
     const ctx = fixture();
     ui.select
       .mockResolvedValueOnce("dahl")
-      .mockImplementationOnce(async (_title, options: string[]) => options.find((s) => s.includes(first.id)));
+      .mockImplementationOnce(async (_title, options: string[]) =>
+        options.find((s) => s.includes(first.id)),
+      );
     await commands.get("providers")!("dahl", ctx);
     expect(setModel).toHaveBeenCalledWith(first);
-    expect(ui.select.mock.calls[1]![1]).not.toEqual(expect.arrayContaining([expect.stringContaining(second.id)]));
+    expect(ui.select.mock.calls[1]![1]).not.toEqual(
+      expect.arrayContaining([expect.stringContaining(second.id)]),
+    );
+  });
+
+  it("model switches directly on provider/model and rejects an unknown route", async () => {
+    const ctx = fixture();
+    await commands.get("model")!(`${EXACT_PROVIDER}/${first.id}`, ctx);
+    expect(setModel).toHaveBeenCalledWith(first);
+    setModel.mockClear();
+    await commands.get("model")!("nope/missing", ctx);
+    expect(setModel).not.toHaveBeenCalled();
+    expect(ui.notify).toHaveBeenCalledWith(
+      "Model not found: nope/missing",
+      "warning",
+    );
   });
 });

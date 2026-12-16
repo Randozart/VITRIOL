@@ -2,8 +2,9 @@
 
 **Status:** DONE — probe committed in `briev-infer` (`tools/a4p_reuse.abv`, `tools/a4p_reuse.bv`),
 evidence posted to GitHub issue
-[#280](https://github.com/Randozart/briev-lang/issues/280) and docs gaps to
-[#284](https://github.com/Randozart/briev-lang/issues/284).
+[#280](https://github.com/Randozart/briev-lang/issues/280) ([comment](https://github.com/Randozart/briev-lang/issues/280#issuecomment-7773955896))
+and docs gaps to
+[#284](https://github.com/Randozart/briev-lang/issues/284) ([comment](https://github.com/Randozart/briev-lang/issues/284#issuecomment-7773955776)).
 **Context:** work-while-blocked round (plan: `2026-12-16-1345-while-blocked-plan.md`).
 
 ## WP0 — pinned compiler + baseline gate

@@ -351,7 +351,7 @@ prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehour
 
 ## Anchored summary — 2026-12-19 19:30
 
-Step 2a GPU seam PARKED: the Briev thread gate is too conservative — it flags any pair of workers where one writes to a global and the other writes to a different global. The GPU dispatch (FFI calls to a4q.*) writes to opaque pointers that the thread gate can't prove disjoint from the rbd* writes. Issue #326 filed on Randozart/briev-lang. A4Q changes reverted; briev-infer at 4f247ce (Step 2b complete). Plan: .opencode/plans/2026-12-19-1930-step2a-gpu-seam-concurrency.md.
+Step 2a GPU seam PARKED: the Briev thread gate is too conservative — it flags any pair of workers where one writes to a global and the other writes to a different global. The GPU dispatch (FFI calls to a4q.*) writes to opaque pointers that the thread gate can't prove disjoint from the rbd* writes. Issue #326 filed on Randozart/briev-lang. A4Q changes reverted; Rubedo (formerly briev-infer) at 4f247ce (Step 2b complete). Plan: .opencode/plans/2026-12-19-1930-step2a-gpu-seam-concurrency.md.
 
 ## Anchored summary — 2026-11-18 14:32
 

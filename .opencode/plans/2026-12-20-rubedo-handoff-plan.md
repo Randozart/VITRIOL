@@ -1,5 +1,14 @@
 # Rubedo Handoff Plan — All Work Ahead (2026-12-20)
 
+> **23:22 CET update. Track B passes the fixed Q18 prompt.**
+> Supersedes the padding-only diagnosis and earlier next steps below.
+> See Rubedo docs/perf-evidence.md and docs/plans/2026-12-20-225117-mixed-q18.md.
+> Mixed execution keeps non-IQ4_XS rows on CPU. Nine tokens match with
+> finite SSM outputs. CPU remains faster. Next compare logits across
+> prompts and profile transfers before expanding device coverage.
+> G-E1 also passes on CUDA with the Briev PTX index selection change.
+> This remains a partial projection check for Escha.
+
 > **21:03 CET update. Track A has passed for the real K=2 QKV partial.**
 > Use Briev 311f44f94 or later. Skip the older #334 investigation, host
 > instructions and tasks 1–6 below. See Rubedo docs/plans/2026-12-20-205310-escha-projection.md

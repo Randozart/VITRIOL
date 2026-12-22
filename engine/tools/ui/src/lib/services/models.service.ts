@@ -6,7 +6,7 @@
  * modelsStore and its status manager.
  */
 
-import { base } from '$app/paths';
+import { appPath } from '$lib/utils/app-path';
 import { API_MODELS, MODEL_ID } from '$lib/constants';
 import { ServerModelStatus } from '$lib/enums';
 import type { ParsedModelId } from '$lib/types/models';
@@ -238,7 +238,7 @@ export class ModelsService {
 
 		while (!signal.aborted) {
 			try {
-				const response = await fetch(`${base}${API_MODELS.SSE}`, {
+				const response = await fetch(appPath(API_MODELS.SSE), {
 					headers: getAuthHeaders(),
 					signal
 				});

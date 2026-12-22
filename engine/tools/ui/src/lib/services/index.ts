@@ -173,7 +173,7 @@ export { ModelsService } from './models.service';
  * - `GET /props?model=<id>` → Per-model props (ROUTER mode: model-specific modalities)
  * - `&autoload=false` → Prevents model auto-loading when querying props
  *
- * @see serverStore in stores/server.svelte.ts — consumes global server props
+ * @see serverStore in stores/server-store.svelte.ts — consumes global server props
  * @see modelsStore in stores/models/index.svelte.ts — consumes per-model props for modalities
  * @see settingsStore in stores/settings/index.svelte.ts — syncs default generation params from props
  */

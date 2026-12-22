@@ -205,7 +205,7 @@ tools/ui/        →  build  →  build/tools/ui/dist/
 ### SvelteKit Configuration
 
 ```javascript
-// svelte.config.js
+// svelte-config.js (passed to withPwa in vite.config.ts)
 adapter: adapter({
   pages: '../../build/tools/ui/dist',      // Output directory
   assets: '../../build/tools/ui/dist',     // Static assets

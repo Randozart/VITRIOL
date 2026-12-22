@@ -11,7 +11,7 @@ import { ServerModelsSseEventType, ServerModelStatus } from '$lib/enums';
 import { ModelsService } from '$lib/services/models.service';
 import type { ModelPropsManager } from '$lib/stores/models/props.svelte';
 // direct imports between stores, not via the barrel, to avoid circular deps
-import { serverStore } from '$lib/stores/server.svelte';
+import { serverStore } from '$lib/stores/server-store.svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { toast } from 'svelte-sonner';
 

@@ -10,7 +10,7 @@
  */
 
 import type { ListChangedHandlers } from '@modelcontextprotocol/sdk/types.js';
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { SETTINGS_KEYS } from '$lib/constants';
 import { CACHE, DEFAULT_MCP_CONFIG, MCP_RECONNECT, MCP_SERVER_ID_PREFIX } from '$lib/constants';
 import { ColorMode, HealthCheckStatus, MCPConnectionPhase, MCPRefType } from '$lib/enums';
@@ -18,7 +18,7 @@ import { MCPService } from '$lib/services/mcp.service';
 // direct imports between stores, not via the barrel, to avoid circular deps
 import { MCPHealthCheckManager, type McpHealthHost } from '$lib/stores/mcp/health.svelte';
 import { mcpResourceStore } from '$lib/stores/mcp/resources.svelte';
-import { serverStore } from '$lib/stores/server.svelte';
+import { serverStore } from '$lib/stores/server-store.svelte';
 import { settingsStore } from '$lib/stores/settings/index.svelte';
 import type {
 	GetPromptResult,

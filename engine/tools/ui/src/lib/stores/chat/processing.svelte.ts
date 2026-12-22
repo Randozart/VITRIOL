@@ -11,7 +11,7 @@
 import { MessageRole } from '$lib/enums';
 // direct imports between stores, not via the barrel, to avoid circular deps
 import { modelsStore } from '$lib/stores/models/index.svelte';
-import { serverStore } from '$lib/stores/server.svelte';
+import { serverStore } from '$lib/stores/server-store.svelte';
 import { settingsStore } from '$lib/stores/settings/index.svelte';
 import type {
 	ApiProcessingState,

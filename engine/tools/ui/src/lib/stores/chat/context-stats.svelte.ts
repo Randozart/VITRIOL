@@ -12,7 +12,7 @@ import { agenticStore } from '$lib/stores/agentic/index.svelte';
 import { chatStore } from '$lib/stores/chat/index.svelte';
 import { conversationsStore } from '$lib/stores/conversations/index.svelte';
 import { modelsStore } from '$lib/stores/models/index.svelte';
-import { serverStore } from '$lib/stores/server.svelte';
+import { serverStore } from '$lib/stores/server-store.svelte';
 import type {
 	ApiProcessingState,
 	ChatMessageAgenticTimings,

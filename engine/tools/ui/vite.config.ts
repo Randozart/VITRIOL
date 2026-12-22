@@ -3,10 +3,10 @@ import { nerdamerPlugin } from './scripts/vite-plugin-nerdamer';
 import { relativizeBasePlugin } from './scripts/vite-plugin-relativize-base';
 import { splashScreenPlugin } from './scripts/vite-plugin-splash-screen';
 import { SVELTEKIT_PWA_OPTIONS } from './src/lib/constants/pwa.constants';
+import svelteConfig from './svelte-config.js';
 import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';
-import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
-import { SvelteKitPWA } from '@vite-pwa/sveltekit';
+import { withPwa } from '@vite-pwa/sveltekit';
 import { playwright } from '@vitest/browser-playwright';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -37,8 +37,7 @@ export default defineConfig(({ mode }) => {
 
 		plugins: [
 			tailwindcss(),
-			sveltekit(),
-			SvelteKitPWA(SVELTEKIT_PWA_OPTIONS),
+			withPwa(svelteConfig, SVELTEKIT_PWA_OPTIONS),
 			splashScreenPlugin(),
 			buildInfoPlugin(),
 			nerdamerPlugin(),

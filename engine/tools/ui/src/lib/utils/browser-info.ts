@@ -8,7 +8,7 @@
  * @see buildBrowserInfoToolDefinition in constants/browser-info.ts - tool schema sent to the LLM
  */
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import {
 	BROWSER_INFO_NOTE,
 	BROWSER_INFO_OS_UA_PATTERNS,

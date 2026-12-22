@@ -80,39 +80,39 @@ describe('PWA Build Output', () => {
 	});
 
 	describe('Service worker content', () => {
-		it('service worker has minified self.define format', () => {
+		it('loads the bundled Workbox runtime', () => {
 			expect(swContent).toBeTruthy();
-			// SvelteKit's workbox-plugin-sveltekit produces a minified SW with self.define
-			expect(swContent).toMatch(/if\(!self.define\)/);
+			expect(swContent).toContain('importScripts("./workbox-');
+			expect(swContent).toContain('self.workbox.workbox');
 		});
 
-		it('references hashed workbox file (SvelteKit build output)', () => {
-			expect(swContent).toBeTruthy();
-			// SvelteKit's workbox-plugin-sveltekit references hashed workbox files
-			expect(swContent).toMatch(/define\(\["\.\/workbox-[a-zA-Z0-9]+"\]/);
+		it('references an existing hashed workbox file', () => {
+			const match = swContent.match(/importScripts\("\.\/(workbox-[a-zA-Z0-9]+\.js)"\)/);
+			expect(match).toBeTruthy();
+			expect(existsSync(resolve(DIST_DIR, match![1]))).toBeTruthy();
 		});
 
 		it('precache contains SvelteKit bundle.js with content hash', () => {
 			expect(swContent).toBeTruthy();
 			// SvelteKit uses content-hashed bundle names in _app/immutable/
-			expect(swContent).toMatch(/"_app\/immutable\/bundle\.[a-zA-Z0-9_-]+\.js"/);
+			expect(swContent).toMatch(/[`"']_app\/immutable\/bundle\.[a-zA-Z0-9_-]+\.js[`"']/);
 		});
 
 		it('precache contains SvelteKit bundle.css with content hash', () => {
 			expect(swContent).toBeTruthy();
 			// SvelteKit uses content-hashed CSS bundle names in _app/immutable/assets/
-			expect(swContent).toMatch(/"_app\/immutable\/assets\/bundle\.[a-zA-Z0-9_-]+\.css"/);
+			expect(swContent).toMatch(/[`"']_app\/immutable\/assets\/bundle\.[a-zA-Z0-9_-]+\.css[`"']/);
 		});
 
 		it('precache contains _app/version.json', () => {
 			expect(swContent).toBeTruthy();
 			// SvelteKit stores version.json in _app directory
-			expect(swContent).toMatch(/"_app\/version\.json"/);
+			expect(swContent).toMatch(/[`"']_app\/version\.json[`"']/);
 		});
 
 		it('precache contains manifest.webmanifest', () => {
 			expect(swContent).toBeTruthy();
-			expect(swContent).toMatch(/"manifest\.webmanifest"/);
+			expect(swContent).toMatch(/[`"']manifest\.webmanifest[`"']/);
 		});
 
 		it('no navigation route — API endpoints bypass PWA', () => {
@@ -124,8 +124,9 @@ describe('PWA Build Output', () => {
 
 		it('has runtime caching for API routes', () => {
 			expect(swContent).toBeTruthy();
-			expect(swContent).toMatch(/api-cache/);
-			expect(swContent).toMatch(/NetworkFirst/);
+			expect(swContent).toContain('api-cache');
+			expect(swContent).toContain('/^\\/v1\\/.*/');
+			expect(swContent).toContain('/^\\/(health|props|models|tools|slots|cors-proxy).*/');
 		});
 	});
 

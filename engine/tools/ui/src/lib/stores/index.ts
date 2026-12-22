@@ -41,7 +41,7 @@ export { mcpStore } from './mcp/index.svelte';
 export { modelsStore } from './models/index.svelte';
 
 // SERVER
-export { serverStore } from './server.svelte';
+export { serverStore } from './server-store.svelte';
 
 // UI / LAYOUT
 export { uiStore } from './ui.svelte';

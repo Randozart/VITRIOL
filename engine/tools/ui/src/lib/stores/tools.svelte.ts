@@ -7,7 +7,7 @@
  * the chat flows.
  */
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import {
 	buildBrowserInfoToolDefinition,
 	buildGetDatetimeToolDefinition,

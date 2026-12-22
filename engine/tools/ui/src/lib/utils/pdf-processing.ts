@@ -3,7 +3,7 @@
  * Handles PDF text extraction and image conversion in the browser
  */
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { MimeTypeApplication, MimeTypeImage } from '$lib/enums';
 import * as pdfjs from 'pdfjs-dist';
 

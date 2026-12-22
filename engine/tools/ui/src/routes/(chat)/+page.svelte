@@ -16,7 +16,7 @@
 
 	// Clear params after handling the deep link so a refresh does not replay them
 	function clearUrlParams() {
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 
 		url.searchParams.delete(URL_PARAMS.QUERY);
 		url.searchParams.delete(URL_PARAMS.MODEL);

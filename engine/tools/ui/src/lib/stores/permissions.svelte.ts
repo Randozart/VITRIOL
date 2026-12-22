@@ -6,7 +6,7 @@
  * tool without prompting.
  */
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { ALWAYS_ALLOWED_TOOLS_LOCALSTORAGE_KEY } from '$lib/constants';
 import { SvelteSet } from 'svelte/reactivity';
 

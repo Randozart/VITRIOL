@@ -26,7 +26,7 @@
 		if (page.url.searchParams.has('add')) {
 			isAddingServer = true;
 
-			const newUrl = new URL(page.url);
+			const newUrl = new URL(page.url.href);
 
 			newUrl.searchParams.delete('add');
 

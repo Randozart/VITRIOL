@@ -15,7 +15,7 @@
  *   conversation list on init. The new-chat tab is kept across reloads.
  */
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { goto } from '$app/navigation';
 import { CONVERSATION_TABS_LOCALSTORAGE_KEY, NEW_CHAT_TAB_ID, ROUTES } from '$lib/constants';
 import { RouterService } from '$lib/services/router.service';

@@ -7,14 +7,14 @@
  * ParameterSyncService.
  */
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { SETTING_CONFIG_DEFAULT, SETTINGS_KEYS } from '$lib/constants';
 import { ColorMode } from '$lib/enums';
 import { ParameterSyncService } from '$lib/services/parameter-sync.service';
 import { SettingsService } from '$lib/services/settings.service';
 import { deviceStore } from '$lib/stores/device.svelte';
 // direct imports between stores, not via the barrel, to avoid circular deps
-import { serverStore } from '$lib/stores/server.svelte';
+import { serverStore } from '$lib/stores/server-store.svelte';
 import type { SettingsExportType } from '$lib/types';
 import {
 	configToParameterRecord,

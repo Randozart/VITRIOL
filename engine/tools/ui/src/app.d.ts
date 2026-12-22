@@ -1,8 +1,8 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
 // for information about these interfaces
 
-import 'vite-plugin-pwa/pwa-assets';
-import 'vite-plugin-pwa/svelte';
+import '@unplugin-pwa/core/pwa-assets';
+import '@unplugin-pwa/core/svelte';
 import { ModelModality, ServerModelStatus, ServerRole } from '$lib/enums';
 // Import chat types from dedicated module
 import type {

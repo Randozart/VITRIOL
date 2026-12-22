@@ -5,7 +5,7 @@ import { settingsStore } from './settings/index.svelte';
 import { tabsStore } from './tabs.svelte';
 import { toolsStore } from './tools.svelte';
 import { versionStore } from './version.svelte';
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { MigrationService } from '$lib/services/migration.service';
 
 let startup: Promise<void> | null = null;

@@ -25,7 +25,7 @@
 	 * Clear URL params after message is sent to prevent re-sending on refresh
 	 */
 	function clearUrlParams() {
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 
 		url.searchParams.delete(URL_PARAMS.QUERY);
 		url.searchParams.delete(URL_PARAMS.MODEL);

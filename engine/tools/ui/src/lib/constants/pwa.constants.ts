@@ -297,9 +297,12 @@ export const SPLASH_LINK = {
 } as const;
 
 // SvelteKit PWA plugin configuration — used by @vite.config.ts
-import type { SvelteKitPWAOptions } from '@vite-pwa/sveltekit';
+import type * as PwaSvelteKit from '@vite-pwa/sveltekit';
+
+type SvelteKitPWAOptions = NonNullable<Parameters<typeof PwaSvelteKit.withPwa>[1]>;
 
 export const SVELTEKIT_PWA_OPTIONS: SvelteKitPWAOptions = {
+	maximumFileSizeToCacheInBytes: CACHE_SETTINGS.MAX_FILE_SIZE_BYTES,
 	devOptions: {
 		enabled: true,
 		suppressWarnings: true
@@ -317,12 +320,11 @@ export const SVELTEKIT_PWA_OPTIONS: SvelteKitPWAOptions = {
 	manifest: PWA_MANIFEST,
 
 	// Workbox configuration for generateSW strategy
-	workbox: {
+	generateSW: {
 		// Match all static assets in the build output.
 		// Uses '**/' because SvelteKit outputs files under _app/immutable/
 		// subdirectories.
 		globPatterns: GLOB_PATTERNS,
-		maximumFileSizeToCacheInBytes: CACHE_SETTINGS.MAX_FILE_SIZE_BYTES,
 
 		// Prevent @vite-pwa/sveltekit from auto-adding a NavigationRoute by
 		// setting navigateFallback to empty string. This keeps the service

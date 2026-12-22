@@ -317,6 +317,46 @@ Config toggles:
     vitriol caduceus config set cache auto
     vitriol caduceus config set praetor on
 
+### Caduceus dispatch briefs
+
+Use `dispatch({brief})` for a self-contained task whose text is approved for
+cloud processing. Caduceus selects an eligible model and returns the model ID,
+billing class, attempts and report. Use `dispatch_routes` to see the current
+catalog match and each route's last observation. Pass `model` with an eligible
+ID to make one exact attempt. Ordinary `task` and `tasks` dispatch calls use
+the workspace child runner. Brief workers receive just the supplied text.
+
+Configure these values in `~/.vitriol/officina/env` or the launch environment.
+The key belongs in the user environment, outside the project.
+
+- `OFFICINA_DISPATCH_API_KEY` is a dedicated OmniRoute inference key with
+  model access restricted to the approved physical IDs.
+- `OFFICINA_DISPATCH_GATEWAY` is the direct loopback gateway's `/v1` URL.
+  The default is `http://127.0.0.1:20128/v1`. Configure this gateway with
+  cross-model fallback disabled, including `OMNIROUTE_EMERGENCY_FALLBACK=false`.
+- `OFFICINA_DISPATCH_FREE_MODELS` is a comma-separated list of exact catalog
+  IDs with explicit zero input and output prices.
+- `OFFICINA_DISPATCH_SUBSCRIPTION_MODELS` is an optional comma-separated
+  list of exact OpenCode Go IDs approved for the included subscription quota.
+
+Route status uses a user-local database shared by Officina and the Codex MCP
+adapter. It stores observations and timestamps, including the last successful
+response, a provider retry/reset hint where supplied, and the local cooldown.
+A rate-limit response with no quota code leaves the daily allowance unknown.
+
+#### Codex and Civilis
+
+Register the stdio adapter from a checkout with Officina dependencies
+installed. Use the absolute path and Node.js 22.19 or later.
+
+```sh
+codex mcp add caduceus_dispatch -- node /absolute/path/to/officina/scripts/caduceus-dispatch-mcp.mjs
+```
+
+In a new Codex session, the server exposes `dispatch_routes` and `dispatch`
+as MCP tools. The adapter applies the same environment file and route policy
+when the parent session uses Civilis. Results appear in Codex as tool calls.
+
 ## Cloud cache, Praetor, egress
 
 Cloud cache mode is automatic for non-local providers:

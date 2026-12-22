@@ -94,7 +94,7 @@ export default function (pi: ExtensionAPI) {
       "edit or write files. Each returns a concise report. Use this to gather",
       "information without cluttering your own context.",
       "Single: { task }. Parallel: { tasks: [{ label, task }] } (max 4).",
-      "For an approved cloud brief with no repository access, use { brief, model? }. Use dispatch_routes to inspect eligible models.",
+      "Use { brief, model? } for self-contained tasks approved for cloud processing. Caduceus selects a route by default. Use dispatch_routes to inspect eligible models.",
     ].join(" "),
     parameters: Type.Object({
       brief: Type.Optional(Type.String({

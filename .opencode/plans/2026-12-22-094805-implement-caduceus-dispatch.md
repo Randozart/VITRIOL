@@ -47,6 +47,7 @@ Officina JS/TS extension, dispatch docs and a local MCP command. Native Civilis 
 ## Results and evidence
 
 - Stage 1 adds `dispatch({brief, model?})` and `dispatch_routes`. The focused broker and legacy report tests passed using a fake gateway. A four-hour quota reset persisted across broker instances and a competing dispatch could not claim a busy model. The same test suite covers cancellation, billing allowlists, down-gateway errors, and explicit model selection.
+- Stage 2 adds the stdio MCP adapter using the pinned official SDK. The SDK client completed tool discovery, status, dispatch and cancellation against a disposable loopback gateway under Node 22.23.2. The production npm audit reports the same six findings against the old and new lockfiles. Final checks and any existing failures are recorded in `/tmp/vitriol-dispatch-evidence`. Live cloud routing still requires an approved gateway configuration, dedicated key and model allowlist.
 
 ## Change history
 

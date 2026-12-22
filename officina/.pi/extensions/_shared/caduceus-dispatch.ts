@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -50,7 +50,10 @@ interface Attempt {
 }
 
 class DispatchState {
-  constructor(private readonly db: DatabaseSync) {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
     db.exec(`
       PRAGMA busy_timeout = 1500;
       CREATE TABLE IF NOT EXISTS routes (
@@ -172,26 +175,31 @@ function explicitZeroPricing(raw: unknown): boolean {
 
 export class CaduceusDispatch {
   private readonly base: string | null;
+  private readonly apiKey: string | undefined;
   private readonly free: Set<string>;
   private readonly subscription: Set<string>;
+  private readonly deps: { fetcher: typeof fetch; now: () => number; statePath: string };
 
   constructor(
-    private readonly env: NodeJS.ProcessEnv = process.env,
-    private readonly deps = {
+    env: NodeJS.ProcessEnv = process.env,
+    deps = {
       fetcher: globalThis.fetch,
       now: Date.now,
       statePath: join(homedir(), ".vitriol", "officina", "dispatch.sqlite"),
     },
   ) {
+    this.deps = deps;
+    this.apiKey = env.OFFICINA_DISPATCH_API_KEY?.trim();
     const clean = (value?: string) => new Set((value ?? "").split(",").map((id) => id.trim()).filter(Boolean));
     this.free = clean(env.OFFICINA_DISPATCH_FREE_MODELS);
     this.subscription = clean(env.OFFICINA_DISPATCH_SUBSCRIPTION_MODELS);
-    this.base = env.OFFICINA_DISPATCH_API_KEY && (this.free.size || this.subscription.size)
+    this.base = this.apiKey && (this.free.size || this.subscription.size)
       ? gatewayUrl(env.OFFICINA_DISPATCH_GATEWAY ?? "http://127.0.0.1:20128/v1") : null;
   }
 
   private openState(): DispatchState {
     mkdirSync(dirname(this.deps.statePath), { recursive: true, mode: 0o700 });
+    closeSync(openSync(this.deps.statePath, "a", 0o600));
     return new DispatchState(new DatabaseSync(this.deps.statePath));
   }
 
@@ -202,7 +210,7 @@ export class CaduceusDispatch {
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: {
-        authorization: `Bearer ${this.env.OFFICINA_DISPATCH_API_KEY}`,
+        authorization: `Bearer ${this.apiKey}`,
         "content-type": "application/json",
         "X-OmniRoute-No-Cache": "true",
         "X-OmniRoute-Compression": "off",
@@ -228,8 +236,7 @@ export class CaduceusDispatch {
       signal?.throwIfAborted();
       return { state: "gateway_unavailable", routes: [] };
     }
-    const exact = exactModelIds(raw);
-    const physical = raw.filter((row) => exact.has((row as { id: string } | null)?.id ?? ""));
+    const physical = raw.filter((row) => exactModelIds([row]).size > 0);
     const zero = new Set(physical.filter(explicitZeroPricing).map((row) => (row as { id: string }).id));
     const candidates = applyPrefs(toolCandidates(physical, { freeOnly: false }), readPrefs());
     const state = this.openState();

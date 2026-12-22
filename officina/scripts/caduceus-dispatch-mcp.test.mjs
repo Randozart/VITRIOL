@@ -35,6 +35,7 @@ it("discovers and invokes both dispatch tools through MCP over stdio", async () 
       started();
       return;
     }
+    res.setHeader("x-ratelimit-remaining-requests", "0");
     res.end(JSON.stringify({ model, choices: [{ finish_reason: "stop", message: { content: "fixture report" } }] }));
   });
   const client = new Client({ name: "dispatch-fixture", version: "1.0.0" });
@@ -67,7 +68,7 @@ it("discovers and invokes both dispatch tools through MCP over stdio", async () 
       model, messages: [{ role: "user", content: "Public fixture" }], stream: false, max_tokens: 1024,
     }]);
     expect(await client.callTool({ name: "dispatch_routes" })).toMatchObject({
-      structuredContent: { routes: [{ id: model, observation: { outcome: "served" } }] },
+      structuredContent: { routes: [{ id: model, observation: { outcome: "served", limits: { requests: { remaining: 0, limit: null } } } }] },
     });
     for (const maxOutputTokens of [0, 8193, "4096", null]) {
       expect(await client.callTool({ name: "dispatch", arguments: { brief: "Example", maxOutputTokens } })).toMatchObject({ isError: true });

@@ -24,7 +24,36 @@ type Outcome =
   | "upstream_error"
   | "route_mismatch";
 
+type Counter = { limit: number | null; remaining: number | null };
+type Limits = { requests: Counter; tokens: Counter };
+
+function counter(limit: unknown, remaining: unknown): Counter {
+  const count = (raw: unknown) => {
+    if (typeof raw !== "number" && !(typeof raw === "string" && /^\d+$/.test(raw))) return null;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  };
+  const max = count(limit);
+  const left = count(remaining);
+  if (max !== null && left !== null && left > max) return { limit: null, remaining: null };
+  return { limit: max, remaining: left };
+}
+
+function reportedLimits(requests: Counter, tokens: Counter): Limits | null {
+  return [requests, tokens].some(({ limit, remaining }) => limit !== null || remaining !== null)
+    ? { requests, tokens } : null;
+}
+
+function readLimits(headers: Headers): Pick<Attempt, "limits"> {
+  const pair = (unit: string) => counter(
+    headers.get(`x-ratelimit-limit-${unit}`), headers.get(`x-ratelimit-remaining-${unit}`),
+  );
+  const limits = reportedLimits(pair("requests"), pair("tokens"));
+  return limits ? { limits } : {};
+}
+
 interface Observation {
+  limits: Limits | null;
   outcome: Outcome;
   observedAt: number;
   lastServedAt: number | null;
@@ -49,6 +78,7 @@ interface DispatchOptions {
 }
 
 interface Attempt {
+  limits?: Limits;
   model: string;
   outcome: Outcome;
   providerRetryAt: number | null;
@@ -68,16 +98,38 @@ class DispatchState {
         PRIMARY KEY (scope, model)
       );
     `);
+    // Older clients share this database. Serialize schema discovery and
+    // extension without replacing rows that may hold active leases.
+    const fields = ["request_limit", "request_remaining", "token_limit", "token_remaining"];
+    const columns = () => new Set(db.prepare("PRAGMA table_info(routes)").all().map(row => row.name));
+    const existing = columns();
+    if (fields.every(field => existing.has(field))) return;
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      const current = columns();
+      for (const field of fields) {
+        if (!current.has(field)) db.exec(`ALTER TABLE routes ADD COLUMN ${field} INTEGER`);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   status(scope: string, model: string, now: number): Pick<Route, "busy" | "observation"> {
     const row = this.db.prepare(`
-      SELECT lease_until, outcome, observed_at, last_served_at, provider_retry_at, cooldown_until
+      SELECT lease_until, outcome, observed_at, last_served_at, provider_retry_at, cooldown_until,
+        request_limit, request_remaining, token_limit, token_remaining
       FROM routes WHERE scope = ? AND model = ?
     `).get(scope, model);
     return {
       busy: Number(row?.lease_until) > now,
       observation: row?.outcome ? {
+        limits: reportedLimits(
+          counter(row.request_limit, row.request_remaining),
+          counter(row.token_limit, row.token_remaining),
+        ),
         outcome: row.outcome as Outcome,
         observedAt: Number(row.observed_at),
         lastServedAt: row.last_served_at as number | null,
@@ -103,7 +155,7 @@ class DispatchState {
         .run(scope, model, lease);
       return;
     }
-    const { outcome, providerRetryAt } = observation;
+    const { outcome, providerRetryAt, limits } = observation;
     const cooldown = outcome === "quota_exhausted"
       ? providerRetryAt ?? now + 60_000
       : outcome === "capacity" || outcome === "rate_limited"
@@ -111,9 +163,12 @@ class DispatchState {
         : null;
     this.db.prepare(`
       UPDATE routes SET lease_until = 0, outcome = ?, observed_at = ?, provider_retry_at = ?,
-        cooldown_until = ?, last_served_at = COALESCE(?, last_served_at)
+        cooldown_until = ?, last_served_at = COALESCE(?, last_served_at),
+        request_limit = ?, request_remaining = ?, token_limit = ?, token_remaining = ?
       WHERE scope = ? AND model = ? AND lease_until = ?
-    `).run(outcome, now, providerRetryAt, cooldown, outcome === "served" ? now : null, scope, model, lease);
+    `).run(outcome, now, providerRetryAt, cooldown, outcome === "served" ? now : null,
+      limits?.requests.limit ?? null, limits?.requests.remaining ?? null,
+      limits?.tokens.limit ?? null, limits?.tokens.remaining ?? null, scope, model, lease);
   }
 
   close(): void {
@@ -333,15 +388,19 @@ export class CaduceusDispatch {
       }
       const body = await readJson(response, maxTokens > DEFAULT_OUTPUT ? 256_000 : 64_000).catch(() => null);
       signal?.throwIfAborted();
-      if (!response.ok) return { observation: providerError(response.status, response.headers, body, this.deps.now()) };
+      const limits = readLimits(response.headers);
+      if (!response.ok) {
+        return { observation: { ...providerError(response.status, response.headers, body, this.deps.now()), ...limits } };
+      }
       const doc = body as { model?: unknown; choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> } | null;
       if (typeof doc?.model !== "string" || !Array.isArray(doc.choices)) return outcome("upstream_error");
       if (doc.model !== model && doc.model !== model.slice(model.indexOf("/") + 1)) return outcome("route_mismatch");
       const choice = doc.choices?.[0];
-      if (choice?.finish_reason === "length") return outcome("output_limit");
+      const observed = (result: Outcome) => ({ observation: { ...outcome(result).observation, ...limits } });
+      if (choice?.finish_reason === "length") return observed("output_limit");
       const report = choice?.message?.content;
       if (choice?.finish_reason !== "stop" || typeof report !== "string" || !report.trim()) return outcome("upstream_error");
-      return { ...outcome("served"), report };
+      return { ...observed("served"), report };
     } catch {
       signal?.throwIfAborted();
       return outcome("upstream_error");

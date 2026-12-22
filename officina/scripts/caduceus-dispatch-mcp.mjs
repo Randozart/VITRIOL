@@ -31,7 +31,7 @@ for (const key of [
 const tools = [
   {
     name: "dispatch_routes",
-    description: "List approved Caduceus model IDs, billing classes and observed route health for bounded cloud briefs.",
+    description: "List approved Caduceus model IDs, billing classes observed route health and reported request/token limits. Missing counters are unknown.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },

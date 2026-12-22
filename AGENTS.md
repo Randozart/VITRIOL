@@ -349,6 +349,13 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-22 13:19
+
+Officina Caduceus records optional gateway rate-limit counters separately
+from retry times. Preserve lease checks and unknown balances. See
+[dispatch guidance](officina/skills/tools/dispatch.md) and the
+[quota plan](.opencode/plans/2026-12-22-131703-dispatch-limit-evidence.md).
+
 ## Anchored summary — 2026-12-22 12:26
 
 Cleared all 167 open Dependabot alerts (93 npm, 69 pip, 5 rust) without

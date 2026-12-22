@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +52,61 @@ describe("Caduceus dispatch", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     rmSync(temp, { recursive: true, force: true });
+  });
+
+  it("preserves old leases and replaces quota evidence across clients", async () => {
+    const db = new DatabaseSync(join(temp, "dispatch.sqlite"));
+    db.exec(`CREATE TABLE routes (scope TEXT, model TEXT, lease_until INTEGER,
+      outcome TEXT, observed_at INTEGER, last_served_at INTEGER, provider_retry_at INTEGER,
+      cooldown_until INTEGER, PRIMARY KEY(scope, model))`);
+    db.prepare("INSERT INTO routes(scope,model,lease_until) VALUES(?,?,?)")
+      .run("http://127.0.0.1:20128/v1", free, now + 100);
+    db.close();
+    const first = broker(() => Response.json({ error: { code: "quota_exceeded" } }, {
+      status: 429, headers: {
+        "x-ratelimit-limit-requests": "100", "x-ratelimit-remaining-requests": "0",
+        "x-ratelimit-remaining-tokens": "500", "retry-after": "5", "x-private": "secret",
+      },
+    })).instance;
+    expect((await first.status()).routes[0].busy).toBe(true);
+    now += 101;
+    const limits = { requests: { limit: 100, remaining: 0 }, tokens: { limit: null, remaining: 500 } };
+    const failed = await first.dispatch({ brief, model: free });
+    expect(failed).toMatchObject({ attempts: [{ limits, providerRetryAt: now + 5000 }] });
+    expect(JSON.stringify(failed)).not.toContain("secret");
+    const next = broker(() => ok(free)).instance;
+    const routes = (await next.status()).routes;
+    expect(routes[0].observation).toMatchObject({ limits, observedAt: now });
+    expect(routes[1].observation).toBeNull();
+    now += 5001;
+    expect(await next.dispatch({ brief, model: free })).toMatchObject({ state: "completed" });
+    expect((await first.status()).routes[0].observation?.limits).toBeNull();
+  });
+
+  it.each(["-1", "3.5", "1e2", "1, 2", "9007199254740992", ""])("ignores invalid counters %s", async (bad) => {
+    const { instance } = broker(() => {
+      const result = ok(free);
+      result.headers.set("x-ratelimit-limit-requests", bad);
+      result.headers.set("x-ratelimit-remaining-requests", "2");
+      result.headers.set("x-ratelimit-limit-tokens", "5");
+      result.headers.set("x-ratelimit-remaining-tokens", "6");
+      return result;
+    });
+    expect(await instance.dispatch({ brief, model: free })).toMatchObject({
+      state: "completed", attempts: [{ limits: {
+        requests: { limit: null, remaining: 2 }, tokens: { limit: null, remaining: null },
+      } }],
+    });
+  });
+
+  it("does not attribute counters from a different model", async () => {
+    const { instance } = broker(() => {
+      const result = ok(second);
+      result.headers.set("x-ratelimit-limit-tokens", "42");
+      return result;
+    });
+    await instance.dispatch({ brief, model: free });
+    expect((await instance.status()).routes[0].observation).toMatchObject({ outcome: "route_mismatch", limits: null });
   });
 
   it("admits only named physical routes with the correct billing evidence", async () => {

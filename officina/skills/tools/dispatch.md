@@ -20,7 +20,15 @@ OPTIONAL: `cwd` (defaults to the current working directory).
 For a self-contained brief authorized for cloud processing, use
 `{brief, model?}`. The worker receives only the supplied text and has no
 repository tools. `dispatch_routes` shows eligible model IDs, the billing class
-and known cooldowns. With no model specified Caduceus chooses among the
+and known cooldowns. A route's `observation.limits` records the most recent
+reported request and token counts at `observedAt` for that gateway and model.
+Each pair has `limit` and `remaining`. Zero is meaningful. Null means unknown.
+The gateway may omit the four `x-ratelimit-{limit,remaining}-{requests,tokens}`
+headers. The provider may share a window across routes or accounts. No daily
+window is assumed. Use `providerRetryAt` and `cooldownUntil` separately.
+A dispatch attempt includes `limits` when available. Restart existing MCP
+clients after upgrading so they can record and display these observations.
+With no model specified Caduceus chooses among the
 operator-approved models. A workspace task uses the normal sub-coder path.
 
 RULES:

@@ -17,6 +17,12 @@ SINGLE: `task` (string) — one research question.
 PARALLEL: `tasks` — array of `{label, task}`, up to 4, run concurrently.
 OPTIONAL: `cwd` (defaults to the current working directory).
 
+For a self-contained brief authorized for cloud processing, use
+`{brief, model?}`. The worker receives only the supplied text and has no
+repository tools. `dispatch_routes` shows eligible model IDs, the billing class
+and known cooldowns. With no model specified Caduceus chooses among the
+operator-approved models. A workspace task uses the normal sub-coder path.
+
 RULES:
 - Give each parallel task a short, distinct `label` — it shows in the live tracker.
 - Ask narrow, answerable questions ("how does auth work in this repo?", not "do everything").

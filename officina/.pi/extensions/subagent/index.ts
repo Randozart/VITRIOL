@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
+import { CaduceusDispatch, MAX_BRIEF_BYTES } from "../_shared/caduceus-dispatch.ts";
 import {
   childFailed,
   runSubCoder,
@@ -66,6 +67,23 @@ export function buildContent(results: SubCoderResult[]): string {
 }
 
 export default function (pi: ExtensionAPI) {
+  const broker = () => new CaduceusDispatch();
+  pi.registerTool({
+    name: "dispatch_routes",
+    label: "Dispatch routes",
+    description: "List approved Caduceus brief models, billing class, and observed quota or cooldown. An absent observation means availability is unknown.",
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, signal) {
+      try {
+        const status = await broker().status(signal);
+        return { content: [{ type: "text", text: JSON.stringify(status) }], details: status };
+      } catch (error) {
+        signal?.throwIfAborted();
+        return { content: [{ type: "text", text: error instanceof Error ? error.message : "Dispatch status failed." }], details: {}, isError: true };
+      }
+    },
+  });
+
   pi.registerTool({
     name: "dispatch",
     label: "Dispatch sub-coder",
@@ -76,8 +94,16 @@ export default function (pi: ExtensionAPI) {
       "edit or write files. Each returns a concise report. Use this to gather",
       "information without cluttering your own context.",
       "Single: { task }. Parallel: { tasks: [{ label, task }] } (max 4).",
+      "For an approved cloud brief with no repository access, use { brief, model? }. Use dispatch_routes to inspect eligible models.",
     ].join(" "),
     parameters: Type.Object({
+      brief: Type.Optional(Type.String({
+        maxLength: MAX_BRIEF_BYTES,
+        description: "Self-contained text authorized for the configured cloud routes. The worker receives this text and has no tools.",
+      })),
+      model: Type.Optional(Type.String({
+        description: "Exact Caduceus model ID for a brief. Omit for automatic selection.",
+      })),
       task: Type.Optional(
         Type.String({ description: "A single research task (single mode)" }),
       ),
@@ -104,6 +130,23 @@ export default function (pi: ExtensionAPI) {
     }),
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      if (params.brief !== undefined || params.model !== undefined) {
+        try {
+          if (params.brief === undefined || params.task !== undefined || params.tasks !== undefined || params.cwd !== undefined) {
+            throw new Error("Provide brief and optional model for cloud dispatch.");
+          }
+          const result = await broker().dispatch({ brief: params.brief, model: params.model, signal });
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            details: { results: [] },
+            isError: result.state !== "completed",
+          };
+        } catch (error) {
+          signal?.throwIfAborted();
+          return { content: [{ type: "text", text: error instanceof Error ? error.message : "Dispatch failed." }], details: { results: [] }, isError: true };
+        }
+      }
+
       const hasSingle =
         typeof params.task === "string" && params.task.trim().length > 0;
       const hasTasks = Array.isArray(params.tasks) && params.tasks.length > 0;
@@ -227,6 +270,9 @@ export default function (pi: ExtensionAPI) {
     renderCall(args: any, theme: any) {
       const lines: string[] = [];
       const title = theme.fg("toolTitle", theme.bold("dispatch "));
+      if (typeof args.brief === "string") {
+        return makeComponent([title + (args.model || "Caduceus brief")]);
+      }
       if (Array.isArray(args.tasks) && args.tasks.length > 0) {
         lines.push(
           title + theme.fg("accent", `${args.tasks.length} sub-coders`),

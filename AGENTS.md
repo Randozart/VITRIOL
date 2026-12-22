@@ -349,6 +349,18 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-22 12:26
+
+Cleared all 167 open Dependabot alerts (93 npm, 69 pip, 5 rust) without
+dismissal or suppression: Rust lockfiles (rustls 0.23.46, cookie 0.18.3),
+Officina Pi 1.11.0 (semver 7.8.6 override; npm audit 0), engine Python pins
+(transformers 5.25.0, torch 2.13.0, pytest 9.0.3, urllib3 2.8.1, certifi
+2026.10.18, idna 3.15), and engine UI on SvelteKit 3.6.0 / Vite 8.4.5 /
+Storybook 10.6.11 (build, typecheck, 674 unit + 117 headless client tests,
+npm audit 0). Local mapping confirms 167/167 resolved. Commits `c68dbaf`,
+`da74f13`, `f2cbbdb`, `1f9060c`, `f244740`; not pushed.
+[Plan and evidence](.opencode/plans/2026-12-22-105257-dependabot-remediation.md).
+
 ## Anchored summary — 2026-12-22 10:14
 
 Live Caduceus dispatch is enabled with a dedicated restricted OmniRoute key and

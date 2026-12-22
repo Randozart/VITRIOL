@@ -69,6 +69,14 @@ it("discovers and invokes both dispatch tools through MCP over stdio", async () 
     expect(await client.callTool({ name: "dispatch_routes" })).toMatchObject({
       structuredContent: { routes: [{ id: model, observation: { outcome: "served" } }] },
     });
+    for (const maxOutputTokens of [0, 8193, "4096", null]) {
+      expect(await client.callTool({ name: "dispatch", arguments: { brief: "Example", maxOutputTokens } })).toMatchObject({ isError: true });
+    }
+    expect(calls).toHaveLength(1);
+    expect(await client.callTool({ name: "dispatch", arguments: { brief: "Example", maxOutputTokens: 3072 } })).toMatchObject({
+      structuredContent: { state: "completed", model },
+    });
+    expect(calls[1].max_tokens).toBe(3072);
     const abort = new AbortController();
     const run = client.callTool(
       { name: "dispatch", arguments: { brief: "Slow public brief" } },

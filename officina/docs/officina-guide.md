@@ -326,6 +326,14 @@ catalog match and each route's last observation. Pass `model` with an eligible
 ID to make one exact attempt. Ordinary `task` and `tasks` dispatch calls use
 the workspace child runner. Brief workers receive just the supplied text.
 
+MCP callers can request a larger report with `maxOutputTokens`, an integer
+from 1 through 8192 including model reasoning. The default remains 1024.
+The dispatcher caps the request by the model limit and remaining context.
+Effective budgets above 1024 allow 180 seconds per attempt instead of 45.
+Set the client timeout accordingly. Cancellation releases the route. A
+truncated answer fails with `output_limit` and no partial report. Restart an existing stdio client after an
+upgrade to discover the new field.
+
 Configure these values in `~/.vitriol/officina/env` or the launch environment.
 The key belongs in the user environment, outside the project.
 

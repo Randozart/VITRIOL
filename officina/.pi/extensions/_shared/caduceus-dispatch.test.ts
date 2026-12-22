@@ -118,7 +118,36 @@ describe("Caduceus dispatch", () => {
     expect(unavailable.fetcher).toHaveBeenCalledTimes(2);
   });
 
-  it("shares per-model admission and releases on cancellation", async () => {
+  it("reports a truncated answer without returning partial code or switching routes", async () => {
+    const { instance, fetcher } = broker(() => Response.json({
+      model: free, choices: [{ finish_reason: "length", message: { content: "partial" } }],
+    }));
+    const result = await instance.dispatch({ brief, maxOutputTokens: 2048 });
+    expect(result).toMatchObject({ state: "failed", attempts: [{ outcome: "output_limit" }] });
+    expect(result).not.toHaveProperty("report");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds larger reports by the requested, catalog and context limits", async () => {
+    const { instance, fetcher } = broker(() => ok(free));
+    for (const maxOutputTokens of [0, -1, 0.5, 8193, NaN]) {
+      await expect(instance.dispatch({ brief, maxOutputTokens })).rejects.toThrow(/maxOutputTokens/);
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    const run = async (maxOutputTokens: number) => {
+      const result = await instance.dispatch({ brief, model: free, maxOutputTokens });
+      expect(result.state).toBe("completed");
+      return JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body)).max_tokens;
+    };
+    expect(await run(2048)).toBe(2048);
+    expect(await run(8192)).toBe(4096 - Buffer.byteLength(brief) - 128);
+    const limited = broker(() => ok(go));
+    limited.fetcher.mockResolvedValueOnce(Response.json({ data: [entry(go, { max_output_tokens: 512 })] }));
+    expect((await limited.instance.dispatch({ brief, model: go, maxOutputTokens: 4096 })).state).toBe("completed");
+    expect(JSON.parse(String(limited.fetcher.mock.calls[1][1]?.body)).max_tokens).toBe(512);
+  });
+
+  it.each([1024, 2048])("shares admission and releases on cancellation at %i tokens", async (maxOutputTokens) => {
     const controller = new AbortController();
     let pending!: () => void;
     const started = new Promise<void>((resolve) => { pending = resolve; });
@@ -127,8 +156,9 @@ describe("Caduceus dispatch", () => {
       pending();
     }));
     const secondClient = broker(() => ok(free));
-    const request = first.instance.dispatch({ brief, model: free, signal: controller.signal });
+    const request = first.instance.dispatch({ brief, model: free, maxOutputTokens, signal: controller.signal });
     await started;
+    if (maxOutputTokens > 1024) now += 60_000;
     expect((await secondClient.instance.status()).routes[0].busy).toBe(true);
     expect((await secondClient.instance.dispatch({ brief, model: free })).state).toBe("no_eligible_route");
     const rejected = expect(request).rejects.toMatchObject({ name: "AbortError" });

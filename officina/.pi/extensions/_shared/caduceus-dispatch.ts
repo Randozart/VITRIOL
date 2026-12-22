@@ -6,9 +6,12 @@ import { exactModelIds, toolCandidates } from "./caduceus-catalog.ts";
 import { applyPrefs, readPrefs } from "./caduceus-prefs.ts";
 
 export const MAX_BRIEF_BYTES = 16_384;
-const MAX_OUTPUT = 1024;
-const REQUEST_MS = 45_000;
-const LEASE_MS = REQUEST_MS + 5_000;
+const DEFAULT_OUTPUT = 1024;
+export const MAX_OUTPUT = 8192;
+
+function requestMs(tokens: number): number {
+  return tokens > DEFAULT_OUTPUT ? 180_000 : 45_000;
+}
 
 type Outcome =
   | "served"
@@ -17,6 +20,7 @@ type Outcome =
   | "capacity"
   | "authentication"
   | "request_rejected"
+  | "output_limit"
   | "upstream_error"
   | "route_mismatch";
 
@@ -40,6 +44,7 @@ interface Route {
 interface DispatchOptions {
   brief: string;
   model?: string;
+  maxOutputTokens?: number;
   signal?: AbortSignal;
 }
 
@@ -82,8 +87,8 @@ class DispatchState {
     };
   }
 
-  claim(scope: string, model: string, now: number): number | undefined {
-    const until = now + LEASE_MS;
+  claim(scope: string, model: string, now: number, tokens: number): number | undefined {
+    const until = now + requestMs(tokens) + 5_000;
     const result = this.db.prepare(`
       INSERT INTO routes (scope, model, lease_until) VALUES (?, ?, ?)
       ON CONFLICT(scope, model) DO UPDATE SET lease_until = excluded.lease_until
@@ -259,7 +264,10 @@ export class CaduceusDispatch {
     }
   }
 
-  async dispatch({ brief, model, signal }: DispatchOptions) {
+  async dispatch({ brief, model, signal, maxOutputTokens = DEFAULT_OUTPUT }: DispatchOptions) {
+    if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > MAX_OUTPUT) {
+      throw new Error(`maxOutputTokens must be an integer from 1 to ${MAX_OUTPUT}.`);
+    }
     if (typeof brief !== "string" || !brief.trim() || Buffer.byteLength(brief) > MAX_BRIEF_BYTES) {
       throw new Error(`Provide a nonempty brief of at most ${MAX_BRIEF_BYTES} UTF-8 bytes.`);
     }
@@ -272,9 +280,14 @@ export class CaduceusDispatch {
       for (const route of inventory.routes) {
         signal?.throwIfAborted();
         if (model !== undefined && route.id !== model) continue;
-        const maxTokens = Math.min(MAX_OUTPUT, route.maxOutputTokens);
-        if (Buffer.byteLength(brief) + maxTokens + 128 > route.contextWindow) continue;
-        const lease = state.claim(this.base, route.id, this.deps.now());
+        // Preserve eligibility for ordinary calls. Larger requests can use
+        // remaining context without excluding previously eligible routes.
+        const available = route.contextWindow - Buffer.byteLength(brief) - 128;
+        const requested = Math.min(maxOutputTokens, route.maxOutputTokens);
+        if (available < Math.min(requested, DEFAULT_OUTPUT)) continue;
+        const maxTokens = Math.floor(Math.min(requested, available));
+        if (maxTokens < 1) continue;
+        const lease = state.claim(this.base, route.id, this.deps.now(), maxTokens);
         if (lease === undefined) continue;
         let attempt: Attempt | undefined;
         try {
@@ -306,7 +319,7 @@ export class CaduceusDispatch {
   }> {
     const outcome = (outcome: Outcome) => ({ observation: { outcome, providerRetryAt: null } });
     try {
-      const response = await this.request("chat/completions", REQUEST_MS, signal, {
+      const response = await this.request("chat/completions", requestMs(maxTokens), signal, {
         model, messages: [{ role: "user", content: brief }], stream: false, max_tokens: maxTokens,
       });
       const servedModel = response.headers.get("x-omniroute-model");
@@ -318,13 +331,14 @@ export class CaduceusDispatch {
         await response.body?.cancel();
         return outcome("route_mismatch");
       }
-      const body = await readJson(response, 64_000).catch(() => null);
+      const body = await readJson(response, maxTokens > DEFAULT_OUTPUT ? 256_000 : 64_000).catch(() => null);
       signal?.throwIfAborted();
       if (!response.ok) return { observation: providerError(response.status, response.headers, body, this.deps.now()) };
       const doc = body as { model?: unknown; choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> } | null;
       if (typeof doc?.model !== "string" || !Array.isArray(doc.choices)) return outcome("upstream_error");
       if (doc.model !== model && doc.model !== model.slice(model.indexOf("/") + 1)) return outcome("route_mismatch");
       const choice = doc.choices?.[0];
+      if (choice?.finish_reason === "length") return outcome("output_limit");
       const report = choice?.message?.content;
       if (choice?.finish_reason !== "stop" || typeof report !== "string" || !report.trim()) return outcome("upstream_error");
       return { ...outcome("served"), report };

@@ -302,23 +302,10 @@ import type * as PwaSvelteKit from '@vite-pwa/sveltekit';
 type SvelteKitPWAOptions = NonNullable<Parameters<typeof PwaSvelteKit.withPwa>[1]>;
 
 export const SVELTEKIT_PWA_OPTIONS: SvelteKitPWAOptions = {
-	maximumFileSizeToCacheInBytes: CACHE_SETTINGS.MAX_FILE_SIZE_BYTES,
 	devOptions: {
 		enabled: true,
 		suppressWarnings: true
 	},
-
-	// SvelteKit-specific options
-	kit: {
-		// Include version file for proper cache invalidation
-		includeVersionFile: true
-	},
-
-	// Strategy: generateSW - the plugin generates a service worker automatically
-	// using Workbox. For a custom SW, use 'injectManifest' instead.
-	// Manifest configuration
-	manifest: PWA_MANIFEST,
-
 	// Workbox configuration for generateSW strategy
 	generateSW: {
 		// Match all static assets in the build output.
@@ -359,5 +346,18 @@ export const SVELTEKIT_PWA_OPTIONS: SvelteKitPWAOptions = {
 				urlPattern: API_CACHING_PATTERNS.STATIC_API
 			}
 		]
-	}
+	},
+
+	// SvelteKit-specific options
+	kit: {
+		// Include version file for proper cache invalidation
+		includeVersionFile: true
+	},
+
+	// Strategy: generateSW - the plugin generates a service worker automatically
+	// using Workbox. For a custom SW, use 'injectManifest' instead.
+	// Manifest configuration
+	manifest: PWA_MANIFEST,
+
+	maximumFileSizeToCacheInBytes: CACHE_SETTINGS.MAX_FILE_SIZE_BYTES
 };

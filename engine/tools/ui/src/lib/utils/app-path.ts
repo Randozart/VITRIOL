@@ -7,5 +7,6 @@ import { asset } from '$app/paths';
  */
 export function appPath(path: string): string {
 	const relative = path.replace(/^\/+/, '');
+
 	return asset(relative as Parameters<typeof asset>[0]);
 }

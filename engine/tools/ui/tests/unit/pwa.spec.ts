@@ -88,6 +88,7 @@ describe('PWA Build Output', () => {
 
 		it('references an existing hashed workbox file', () => {
 			const match = swContent.match(/importScripts\("\.\/(workbox-[a-zA-Z0-9]+\.js)"\)/);
+
 			expect(match).toBeTruthy();
 			expect(existsSync(resolve(DIST_DIR, match![1]))).toBeTruthy();
 		});

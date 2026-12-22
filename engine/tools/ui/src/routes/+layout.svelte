@@ -2,7 +2,6 @@
 	import '../app.css';
 	import { browser } from '$app/env';
 	import { goto } from '$app/navigation';
-	import { appPath } from '$lib/utils/app-path';
 	import { page } from '$app/state';
 	import { SidebarNavigation } from '$lib/components/app';
 	import { PwaMetaTags, PwaRefreshAlert } from '$lib/components/pwa';
@@ -31,6 +30,7 @@
 		versionStore
 	} from '$lib/stores';
 	import { initStores } from '$lib/stores/init';
+	import { appPath } from '$lib/utils/app-path';
 	import { ModeWatcher } from 'mode-watcher';
 	import { untrack } from 'svelte';
 	import { onMount } from 'svelte';

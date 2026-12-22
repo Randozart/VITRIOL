@@ -1,9 +1,9 @@
 import { error } from '@sveltejs/kit';
 import { browser } from '$app/env';
-import { appPath } from '$lib/utils/app-path';
 import { HEADERS } from '$lib/constants';
 import { MimeTypeApplication } from '$lib/enums';
 import { settingsStore } from '$lib/stores/settings/index.svelte';
+import { appPath } from '$lib/utils/app-path';
 
 /**
  * Validates API key by making a request to the server props endpoint

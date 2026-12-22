@@ -5,12 +5,12 @@
  * No reactive state; consumed by toolsStore.
  */
 
-import { appPath } from '$lib/utils/app-path';
 import { API_TOOLS, HEADERS } from '$lib/constants';
 import { ToolResponseField } from '$lib/enums';
 import type { ServerToolInfo, ToolExecutionResult } from '$lib/types';
 import { apiFetch } from '$lib/utils';
 import { getJsonHeaders } from '$lib/utils/api-headers';
+import { appPath } from '$lib/utils/app-path';
 import { parseSseJsonStream, type SseJsonEvent } from '$lib/utils/sse';
 
 export class ToolsService {

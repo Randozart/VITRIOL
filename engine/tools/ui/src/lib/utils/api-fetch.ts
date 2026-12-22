@@ -1,6 +1,6 @@
 import { getAuthHeaders, getJsonHeaders } from './api-headers';
-import { appPath } from '$lib/utils/app-path';
 import { API_ABSOLUTE_URL_PROTOCOLS, ERROR_MESSAGES, HTTP_CODE_TO_STRING } from '$lib/constants';
+import { appPath } from '$lib/utils/app-path';
 
 /**
  * API Fetch Utilities

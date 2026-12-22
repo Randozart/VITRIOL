@@ -6,7 +6,6 @@
  * modelsStore and its status manager.
  */
 
-import { appPath } from '$lib/utils/app-path';
 import { API_MODELS, MODEL_ID } from '$lib/constants';
 import { ServerModelStatus } from '$lib/enums';
 import type { ParsedModelId } from '$lib/types/models';
@@ -18,6 +17,7 @@ import {
 	splitSseRecords
 } from '$lib/utils';
 import { getAuthHeaders } from '$lib/utils/api-headers';
+import { appPath } from '$lib/utils/app-path';
 
 export class ModelsService {
 	private static readonly SSE_RECONNECT_MS = 1000;

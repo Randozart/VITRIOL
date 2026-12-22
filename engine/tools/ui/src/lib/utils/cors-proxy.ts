@@ -2,8 +2,8 @@
  * CORS Proxy utility for routing requests through llama-server's CORS proxy.
  */
 
-import { appPath } from '$lib/utils/app-path';
 import { CORS_PROXY, CORS_PROXY_ENDPOINT } from '$lib/constants';
+import { appPath } from '$lib/utils/app-path';
 
 /**
  * Build a proxied URL that routes through llama-server's CORS proxy.

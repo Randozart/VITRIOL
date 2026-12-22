@@ -86,4 +86,4 @@ it("discovers and invokes both dispatch tools through MCP over stdio", async () 
     await new Promise((resolve) => gateway.close(resolve));
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 20_000);

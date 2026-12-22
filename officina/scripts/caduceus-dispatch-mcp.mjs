@@ -6,6 +6,11 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CaduceusDispatch, MAX_BRIEF_BYTES } from "../.pi/extensions/_shared/caduceus-dispatch.ts";
 import { ENV_FILE_PATH, parseEnvFile } from "../.pi/extensions/_shared/resolve-config.ts";
 
+process.stdout.on("error", (error) => {
+  if (error?.code === "EPIPE") process.exit(0);
+  throw error;
+});
+
 const env = { ...process.env };
 let file = {};
 try {

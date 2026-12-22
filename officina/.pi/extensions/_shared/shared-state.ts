@@ -5,7 +5,8 @@
 // rule this module enforces: a path is either SESSION-KEYED (safe by
 // construction), LAST-WRITER-WINS (accepted, because the value is a cache or a
 // single operator setting) or APPEND-ONLY (safe because readers tolerate
-// duplicates). Anything unclassified fails `shared-state.test.ts`, so new shared
+// duplicates), operator configuration or transactional. Anything unclassified
+// fails `shared-state.test.ts`, so new shared
 // state becomes a conscious decision instead of an accident.
 //
 // The test discovers names by scanning the sources for the literal
@@ -19,6 +20,8 @@ export type StateKind =
   | "last-writer-wins"
   /** Readers tolerate duplicates and re-read the tail. */
   | "append-only"
+  /** Atomic updates serialized by the database across processes. */
+  | "transactional"
   /** Operator-authored config; the last editor is the intent. */
   | "user-config";
 
@@ -52,6 +55,10 @@ export const SHARED_STATE: Record<string, SharedStateEntry> = {
   dream: {
     kind: "append-only",
     note: "dream-gen corpus-<hash>.jsonl; each hash is an immutable frozen corpus, old versions retained for rollback",
+  },
+  "dispatch.sqlite": {
+    kind: "transactional",
+    note: "Officina and MCP share route observations and expiring leases through atomic SQLite updates",
   },
 
   // ── caches: last writer wins, and a lost race costs one refresh ─────────

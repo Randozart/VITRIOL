@@ -349,6 +349,14 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-22 10:14
+
+Live Caduceus dispatch is enabled with a dedicated restricted OmniRoute key and
+ten approved routes. The registered Codex MCP adapter reports ten routes and
+served a public brief through `agnes/agnes-3.0-flash`; a fresh MCP client saw
+the persisted `served` observation, and an unlisted model received HTTP 403.
+[Implementation plan](.opencode/plans/2026-12-22-094805-implement-caduceus-dispatch.md).
+
 ## Anchored summary — 2026-12-22 09:55
 
 Officina dispatch accepts bounded cloud briefs through the Caduceus broker.

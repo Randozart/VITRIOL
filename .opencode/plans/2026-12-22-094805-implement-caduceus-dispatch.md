@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-22T09:48:05+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "completed"
 baseline_commit: "edbb58d34113aaaa41974564ae4d986504737902"
 supersedes: []
 superseded_by: []
@@ -48,7 +48,12 @@ Officina JS/TS extension, dispatch docs and a local MCP command. Native Civilis 
 
 - Stage 1 adds `dispatch({brief, model?})` and `dispatch_routes`. The focused broker and legacy report tests passed using a fake gateway. A four-hour quota reset persisted across broker instances and a competing dispatch could not claim a busy model. The same test suite covers cancellation, billing allowlists, down-gateway errors, and explicit model selection.
 - Stage 2 adds the stdio MCP adapter using the pinned official SDK. The SDK client completed tool discovery, status, dispatch and cancellation against a disposable loopback gateway under Node 22.23.2. The production npm audit reports the same six findings against the old and new lockfiles. Final checks and any existing failures are recorded in `/tmp/vitriol-dispatch-evidence`. Live cloud routing still requires an approved gateway configuration, dedicated key and model allowlist.
+- Live enablement: created the dedicated restricted OmniRoute key `caduceus-dispatch` and wrote the four `OFFICINA_DISPATCH_*` settings to `~/.vitriol/officina/env`; the existing `officina` key was preserved. The restricted key allows ten effective routes: seven free-tier routes (`agnes/agnes-3.0-flash`, two Aion routes, two Cohere routes, `glm/glm-4.7-flash`, `bytez/mistralai/Mistral-7B-Instruct-v0.3`) and three OpenCode Go subscription routes. A direct request for an unlisted model returned HTTP 403 without a provider call. The registered MCP adapter reported `ready`; a fresh client then dispatched the public test brief `Reply with exactly the two letters OK.` through `agnes/agnes-3.0-flash` (`free_tier`, report `OK`). A second fresh MCP process observed `served` for that route.
 
 ## Change history
 
 - 2026-12-22T09:48:05+01:00 — Plan created before implementation.
+
+- 2026-12-22T10:08:47+01:00 — Live enablement authorized by the operator (2026-12-22 "get to work"). Scope: create a dedicated restricted OmniRoute key, approve a small set of free models and the existing OpenCode Go subscription route, write dispatch settings to the operator env, and qualify one harmless brief. Preserve the existing Officina key and unrelated gateway settings. Restarting the workflow requires a backup and the gateway-side fallback restriction to remain effective for the dispatch key.
+
+- 2026-12-22T10:13:33+01:00 — Implementation and live qualification complete: ten approved routes, restricted-key rejection verified, and one harmless brief served through the registered MCP adapter on agnes/agnes-3.0-flash.

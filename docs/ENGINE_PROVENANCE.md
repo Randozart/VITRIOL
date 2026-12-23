@@ -58,6 +58,7 @@ Per-change rationale lives in `.opencode/plans/` and per-file
 | 2026-12-05 | PR #31185 `feat: external PLE file loading` | `--shard` / `--ple` extra GGUF shards; PLE-only shard overrides `per_layer_token_embd.weight`; a backbone split holding only that tensor may be absent; `convert_hf_to_gguf.py --ple-only / --no-ple` + `GGUFWriter(tensor_filter=)` | `common/arg.cpp`, `common/common.{h,cpp}`, `common/fit.{h,cpp}`, `common/speculative.cpp`, `src/llama-model-loader.cpp`, `tools/fit-params`, `tools/llama-bench`, `tools/server/server-models.cpp`, `conversion/base.py`, `convert_hf_to_gguf.py`, `gguf-py/gguf/gguf_writer.py`, `docs/models.md` |
 | 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; adapted from Unsloth llama.cpp mix `b12588-mix-c0c3de8`, MIT, carrying upstream llama.cpp #32217 Inkling 2) | `GGML_OP_ESCHA_MOE` / `ggml_escha_moe` (per-expert 2-D `rin`/`rout`, routed `x [IC, n_x, n_tokens]`, `ids [n_ids, n_tokens]`), CUDA + CPU dispatch, CPU extra-buffer `supports_op` all-source scan, suffix-aware loader probe/op selection, Inkling 2 Escha MoE FFN and Unsloth loop layout (`num_loops` / `loop.core_*`, `loop_res_query` / `loop_kv_res_query`, physical-layer aliasing via `loop_layer`/`loop_visit`) | `ggml/include/ggml.h`, `ggml/src/ggml.c`, `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml/src/ggml-cpu/{ggml-cpu.c,ggml-cpu.cpp,ops.cpp,ops.h}`, `src/llama-arch.{cpp,h}`, `src/llama-hparams.{cpp,h}`, `src/llama-model-loader.cpp`, `src/llama-model.h`, `src/models/{inkling2.cpp,models.h}` |
 | 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; `common/chat.cpp` Inkling 2 stray-call postprocessor ports TensorFold `inkling_reply.zig`, Apache-2.0, Copyright 2026 TensorFold contributors) | Inkling 2 chat/tokenizer contract: `<|content_model_end_sampling|>` EOG entry (`src/llama-vocab.cpp`), Inkling 2 specialized PEG parser (`common_chat_params_init_inkling`), `common_chat_templates_effort_is_thinking_switch`, preserved tokens/delimiters/reasoning-effort switch, server reasoning-effort handling and `inkling_stray_calls` plumbing | `common/chat.cpp`, `common/chat.h`, `tools/server/server-common.cpp`, `tools/server/server-schema.cpp`, `src/llama-vocab.cpp` |
+| 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; Escha GEMV arithmetic from exllamav3, MIT, Copyright (c) 2025 Turboderp) | Routed Escha MoE prefill path (`escha_moe_prefill_kernel`, one expert block, 32/64 rows, tensor-core MMA) and routed GEMV path (`ggml_cuda_escha_moe_gemv`, 8-row chunks), dispatch from `ggml_cuda_op_escha_moe` before the fallback block kernels; `GGML_ESCHA_MOE_PREFILL`/`GGML_ESCHA_MOE_GEMV` switches | `ggml/src/ggml-cuda/escha-moe-prefill.{cu,cuh}`, `ggml/src/ggml-cuda/escha-gemv.{cu,cuh}`, `ggml/src/ggml-cuda/escha-moe.cu` |
 
 Rationale for porting: Qwen4/engram models ship the 20B per-layer embedding
 table (the "engram") as a separate GGUF at a different precision, so the
@@ -85,3 +86,12 @@ and logged `special_eos_id is not in special_eog_ids`. The parser is ported from
 `kintsugi-engine de9d7a669` (MIT), including the `inkling_stray` postprocessor (TensorFold,
 Apache-2.0, attribution retained in `common/chat.cpp`). Verified by the chat/tool/stream gates in
 `.opencode/plans/2026-12-23-1426-inkling2-200k-tiered-kv-plan.md` and `test-chat`/`test-chat-*`.
+
+Rationale for the Escha MoE fast paths: the reference engine's newer routed experts path
+routes batches through the prefill kernel (>=128 tokens) or routed GEMV (all batch sizes,
+8-row MMA chunks) and only falls back to the block kernels otherwise. Our initial port
+carried only the older fallback kernels, so Inkling prefill was ~10-11 tok/s. Ported from
+the same reference `de9d7a669` (MIT; exllamav3 GEMV kernels MIT, Turboderp attribution
+retained in `escha-gemv.cu`). Same-bits-per-row contract pinned by the reference
+`test-escha-moe --invariant` design; local gate: `ctest -R escha`, fixed-prompt parity
+between old fallback (env-disabled) and new paths, plus GPU1 benchmark.

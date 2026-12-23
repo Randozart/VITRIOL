@@ -1,5 +1,6 @@
 #include "common.cuh"
 #include "escha-moe.cuh"
+#include "escha-moe-prefill.cuh"
 #include "escha-gemv.cuh"
 #include "mmid.cuh"
 #include "mma.cuh"
@@ -416,6 +417,15 @@ void ggml_cuda_op_escha_moe(ggml_backend_cuda_context & ctx, ggml_tensor * dst) 
     const int n_tokens = ids->ne[1];
     const int n_rows   = n_ids*n_tokens;
     const int n_ocb    = OC/ESCHA_NT;
+
+    // batches of more than 8 tokens: the prefill kernel (escha-moe-prefill.cu), the same bits per row as the GEMV path
+    if (ids->ne[1] > 8 && ggml_cuda_escha_moe_prefill(ctx, dst)) {
+        return;
+    }
+    // the exllamav3 GEMV kernel with the expert of each row (escha-gemv.cu); the block kernels below are the fallback
+    if (ggml_cuda_escha_moe_gemv(ctx, dst)) {
+        return;
+    }
 
     // reuse only pays once a block can expect a decent share of ESCHA_ROWS rows for
     // its expert. below that the sliced kernel wins, and at batch 1 it is the only

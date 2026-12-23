@@ -14,7 +14,15 @@ Apache-2.0 OR MIT; see LICENSE and LICENSE-MIT).
 This product includes a ported implementation from the Kintsugi-Inkling-2-Mini engine
 source (https://github.com/professorpalmer/Kintsugi-Inkling-2-Mini, MIT License; adapted
 from Unsloth's llama.cpp mix b12588-mix-c0c3de8, MIT License) for the Inkling 2 Mini
-Escha MoE projections and loop layout. The MIT license text is in engine/LICENSE.
+Escha MoE projections and loop layout, and for the Inkling 2 chat/tokenizer contract
+(including the specialized template parser and `<|content_model_end_sampling|>` EOG
+handling). The MIT license text is in engine/LICENSE.
+
+The Inkling 2 stray tool-call postprocessor in `engine/common/chat.cpp` is derived from
+TensorFold (https://github.com/ashhart/TensorFold), Copyright 2026 TensorFold
+contributors, licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). The attribution comments are retained in the
+source file.
 
 This product includes the OmniRoute local AI gateway
 (https://github.com/diegosouzapw/OmniRoute), Copyright (c) 2026

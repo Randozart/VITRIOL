@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <exception>
 #include <functional>
@@ -3488,6 +3489,694 @@ static common_chat_params common_chat_params_init_muse_glimmer(const common_chat
     return data;
 }
 
+// PROVENANCE: Inkling chat/template contract ported from kintsugi-engine de9d7a669 (MIT)
+// (common/chat.cpp: is_inkling_template, effort switch, common_chat_params_init_inkling, inkling_stray).
+// inkling_stray also carries the TensorFold Apache-2.0 attribution in its header comment below.
+static bool is_inkling_template(const std::string & src) {
+    return src.find("<|message_user|>") != std::string::npos &&
+           src.find("<|content_image|>") != std::string::npos;
+}
+
+// True when the template has no thinking switch and its reasoning_effort is the switch (Inkling: effort none = no
+// thinking). The server then lets a thinking-off request drop a default reasoning_effort (see server-common.cpp).
+bool common_chat_templates_effort_is_thinking_switch(const struct common_chat_templates * tmpls) {
+    if (!tmpls || !tmpls->template_default) {
+        return false;
+    }
+    return is_inkling_template(tmpls->template_default->source()) ||
+           (tmpls->template_tool_use && is_inkling_template(tmpls->template_tool_use->source()));
+}
+
+// The assistant turn is a list of blocks, all closed by <|end_message|>:
+//   <|message_model|><|content_thinking|>...<|end_message|>
+//   <|message_model|><|content_text|>...<|end_message|>
+//   <|message_model|>NAME<|content_invoke_tool_json|>{"name":"NAME","args":{...}}<|end_message|>
+static common_chat_params common_chat_params_init_inkling(const common_chat_template &          tmpl,
+                                                          const autoparser::generation_params & inputs_in) {
+    // Inkling's template has no thinking switch: its reasoning_effort kwarg (none = 0 ... max = 0.99) does it, and an
+    // unset effort renders as 0.9. Thinking off (enable_thinking false, or a top-level reasoning_effort "none", which the
+    // server turns into enable_thinking false and no kwarg) would otherwise think at 0.9; here it becomes effort "none".
+    // An explicit reasoning_effort kwarg always wins. (Not in Unsloth's build: there thinking off renders 0.9.)
+    autoparser::generation_params inputs = inputs_in;
+    if (!inputs.enable_thinking) {
+        if (!inputs.extra_context.is_object()) {
+            inputs.extra_context = json::object();
+        }
+        if (!inputs.extra_context.contains("reasoning_effort") || inputs.extra_context.at("reasoning_effort").is_null()) {
+            inputs.extra_context["reasoning_effort"] = "none";
+        }
+    }
+
+    common_chat_params data;
+
+    data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
+    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
+    data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
+    data.supports_thinking = true;
+
+    const std::string HEADER    = "<|message_model|>";
+    const std::string THINK     = "<|content_thinking|>";
+    const std::string TEXT      = "<|content_text|>";
+    const std::string TOOL_JSON = "<|content_invoke_tool_json|>";
+    const std::string END       = "<|end_message|>";
+
+    data.preserved_tokens = { HEADER, THINK, TEXT, TOOL_JSON, END };
+
+    data.thinking_start_tag = THINK;
+    data.thinking_end_tags  = { END };
+
+    data.message_delimiters = {
+        { COMMON_CHAT_ROLE_ASSISTANT, HEADER               },
+        { COMMON_CHAT_ROLE_USER,      "<|message_user|>"   },
+        { COMMON_CHAT_ROLE_SYSTEM,    "<|message_system|>" },
+        { COMMON_CHAT_ROLE_TOOL,      "<|message_tool|>"   },
+    };
+
+    if (inputs.has_continuation()) {
+        const auto & msg = inputs.continue_msg;
+
+        data.generation_prompt.clear();
+        if (!msg.reasoning_content.empty()) {
+            data.generation_prompt = HEADER + THINK + msg.reasoning_content;
+        }
+        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
+            if (!data.generation_prompt.empty()) {
+                data.generation_prompt += END;
+            }
+            data.generation_prompt += HEADER + TEXT + msg.render_content();
+        }
+
+        data.prompt += data.generation_prompt;
+    }
+
+    const bool has_tools           = inputs.tools.is_array() && !inputs.tools.empty();
+    // as upstream #32381 (Aldehir Rojas): a json_object response_format with no schema ({}) also gets the JSON grammar
+    const bool has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
+    const bool use_tools           = has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
+    const bool extract_reasoning   = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
+
+    // a request that declares no tools (any tool_choice with tools declared reads as before): see
+    // common_chat_inkling_stray. The parser below does not change; only the final read of a reply adds to its content.
+    data.inkling_stray_calls = !has_tools && !has_response_format && common_chat_inkling_stray_enabled();
+
+    auto parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
+        auto header = p.literal(HEADER);
+        auto end    = p.literal(END);
+
+        auto think    = p.literal(THINK);
+        auto thinking = p.rule("thinking", extract_reasoning ? think + p.reasoning(p.until(END)) + end :
+                                                               p.atomic(p.content(think)) + p.content(p.until(END) + end));
+        auto text     = p.rule("text", p.literal(TEXT) + p.content(p.until(END)) + end);
+
+        if (has_response_format) {
+            auto response_format = p.rule("response-format", p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema)));
+            return p.zero_or_more(header + thinking) + header + p.literal(TEXT) + response_format + end;
+        }
+
+        auto blocks = p.zero_or_more(header + (thinking | text));
+
+        if (!use_tools) {
+            return blocks;
+        }
+
+        auto   tool_choice = p.choice();
+        size_t tool_index  = 0;
+        foreach_function(inputs.tools, [&](const json & tool) {
+            const auto & function = tool.at("function");
+            std::string  name     = function.at("name");
+
+            auto open = p.tool_name(p.literal(name)) + p.literal(TOOL_JSON) + p.literal("{\"name\":" + json(name).dump() + ",\"args\":");
+            auto args = p.tool_args(p.json());
+
+            tool_choice |= p.rule("tool-" + std::to_string(tool_index++), p.tool(p.tool_open(open) + args + p.tool_close(p.literal("}")) + end));
+        });
+
+        // tool calls are the last blocks of the turn
+        auto calls      = inputs.parallel_tool_calls ? tool_choice + p.zero_or_more(header + tool_choice) : tool_choice;
+        auto tool_calls = header + p.trigger_rule("tool-calls", calls);
+
+        if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+            return blocks + tool_calls;
+        }
+
+        return blocks + p.optional(tool_calls);
+    });
+
+    data.parser = parser.save();
+
+    if (has_response_format || use_tools) {
+        data.grammar_lazy = !has_response_format && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+        data.grammar      = build_grammar([&](const common_grammar_builder & builder) {
+            foreach_function(inputs.tools, [&](const json & tool) {
+                const auto & function = tool.at("function");
+                auto         schema   = function.contains("parameters") ? function.at("parameters") : json::object();
+                builder.resolve_refs(schema);
+            });
+            if (has_response_format) {
+                auto schema = inputs.json_schema;
+                builder.resolve_refs(schema);
+            }
+            parser.build_grammar(builder, data.grammar_lazy);
+        });
+
+        if (data.grammar_lazy) {
+            // a header followed by text and not by a content token is a tool call, the grammar starts at the name
+            data.grammar_triggers = {
+                { COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, "<\\|message_model\\|>([^<])" },
+            };
+            // Inkling 1: the first header is in the generation prompt, and a lazy grammar does not get the prompt.
+            // an output that starts with no content token is a tool call. not for a continuation, it starts with text
+            if (!inputs.has_continuation()) {
+                data.grammar_triggers.push_back({ COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL, "[^<]+" });
+            }
+        }
+    }
+
+    return data;
+}
+
+// Inkling 2: tool-call blocks on a request that declares no tools (INKLING_STRAY_CALLS; on unless set to 0).
+//
+// Asked for a fenced code block with no tools declared, Inkling 2 Mini often ends its text block after one sentence and
+// writes its first action as a tool-call block: a <|message_model|> header with no content tag that holds the code,
+// or a named <|message_model|>NAME<|content_invoke_tool_json|>{"name":..,"args":{..}} call. The block parser above has
+// no rule for such a block on a request with no tools, so it stops there and the client gets only the sentence.
+// The rules here are those of patch 0050 of Mia's AI Lab's Inkling 2 Mini recipe for TensorFold, which reads the rest
+// of the reply with vLLM's Inkling state table: code becomes a fenced ```python or ```bash block (a lone call `f(x)`
+// from a header becomes `print(f(x))`, because the model writes it as a REPL line); a call with no code stays as text
+// under one note line; a block that already holds a fence, or a header that does not read as code, is kept as written.
+// Differences from 0050: thinking blocks after the stop are not added to the reasoning, and the read ends at a special
+// token that has no place in the table (for example <|message_user|>), so no Inkling tag reaches the content.
+// The state machine below is a C++ port, with the changes above, of TensorFold's zig/src/server/inkling_reply.zig
+// (Inkling 2 reply parser by ajensenwaud, TensorFold PR #4124) and of 0050's inkling_stray.zig. TensorFold:
+// https://github.com/ashhart/TensorFold, Copyright 2026 TensorFold contributors, Apache License 2.0.
+namespace inkling_stray {
+
+static const char * const MODEL        = "<|message_model|>";
+static const char * const TEXT         = "<|content_text|>";
+static const char * const THINKING     = "<|content_thinking|>";
+static const char * const END          = "<|end_message|>";
+static const char * const END_SAMPLING = "<|content_model_end_sampling|>";
+static const char * const TOOL_JSON    = "<|content_invoke_tool_json|>";
+static const char * const TOOL_TEXT    = "<|content_invoke_tool_text|>";
+static const char * const TOOL_ERROR   = "<|content_tool_error|>";
+
+enum marker { M_MODEL, M_TEXT, M_THINKING, M_END, M_END_SAMPLING, M_TOOL_JSON, M_TOOL_TEXT, M_TOOL_ERROR, M_NONE };
+enum state { S_HEADER, S_CONTENT, S_REASONING, S_TOOL, S_NONE };
+
+static const char * const WS = " \t\r\n";
+
+static bool is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static bool is_alnum(char c) { return is_alpha(c) || (c >= '0' && c <= '9'); }
+static bool is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+
+static std::string trim(const std::string & s, const char * chars = WS) {
+    const size_t b = s.find_first_not_of(chars);
+    if (b == std::string::npos) {
+        return "";
+    }
+    return s.substr(b, s.find_last_not_of(chars) - b + 1);
+}
+
+static std::string trim_end(const std::string & s, const char * chars = WS) {
+    const size_t e = s.find_last_not_of(chars);
+    return e == std::string::npos ? "" : s.substr(0, e + 1);
+}
+
+static bool starts_with(const std::string & s, const std::string & p) { return s.compare(0, p.size(), p) == 0; }
+static bool ends_with(const std::string & s, const std::string & p) {
+    return s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0;
+}
+
+static bool eq_nocase(const std::string & a, const std::string & b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') { x = (char) (x - 'A' + 'a'); }
+        if (y >= 'A' && y <= 'Z') { y = (char) (y - 'A' + 'a'); }
+        if (x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static const std::vector<std::string> CODE_KEYS    = { "code", "python", "script", "source", "command", "cmd", "input" };
+static const std::vector<std::string> PYTHON_NAMES = { "python", "ipython", "py", "code", "code_block", "code_interpreter",
+                                                       "execute_code", "run_code", "run_python", "python_exec", "exec",
+                                                       "execute", "jupyter", "repl" };
+static const std::vector<std::string> SHELL_NAMES  = { "bash", "shell", "sh", "zsh", "terminal", "run_shell_command",
+                                                       "shell_command", "run_command", "execute_command" };
+
+static bool among(const std::vector<std::string> & list, const std::string & s) {
+    for (const auto & x : list) {
+        if (eq_nocase(x, s)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The separator between what content holds so far and a rendered block.
+static std::string sep(const std::string & before) {
+    if (before.empty() || ends_with(before, "\n\n")) {
+        return "";
+    }
+    return ends_with(before, "\n") ? "\n" : "\n\n";
+}
+
+static std::string fenced(const std::string & before, const std::string & lang, const std::string & code) {
+    return sep(before) + "```" + lang + "\n" + trim_end(code) + "\n```\n";
+}
+
+// Whether s holds a whole fenced block a code-block client reads: ```, a language word, a line break, then ```.
+static bool has_fence(const std::string & s) {
+    size_t from = 0;
+    size_t at;
+    while ((at = s.find("```", from)) != std::string::npos) {
+        size_t i = at + 3;
+        while (i < s.size() && (is_alnum(s[i]) || s[i] == '_' || s[i] == '-' || s[i] == '+')) {
+            i++;
+        }
+        if (i < s.size() && s[i] == '\n' && s.find("```", i) != std::string::npos) {
+            return true;
+        }
+        from = at + 3;
+    }
+    return false;
+}
+
+static bool identifier(const std::string & s) {
+    if (s.empty() || !(is_alpha(s[0]) || s[0] == '_')) {
+        return false;
+    }
+    for (char c : s) {
+        if (!(is_alnum(c) || c == '_' || c == '-' || c == '.')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The end of a dotted name a.b_c.d at the start of s (0 when there is none).
+static size_t dotted(const std::string & s) {
+    size_t i = 0;
+    while (true) {
+        if (i >= s.size() || !(is_alpha(s[i]) || s[i] == '_')) {
+            return (i > 0 && s[i - 1] == '.') ? i - 1 : i;
+        }
+        while (i < s.size() && (is_alnum(s[i]) || s[i] == '_')) {
+            i++;
+        }
+        if (i < s.size() && s[i] == '.') {
+            i++;
+        } else {
+            return i;
+        }
+    }
+}
+
+// Whether the first line of text reads as a Python statement: a keyword start, a call, an index or an assignment.
+static bool looks_python(const std::string & text) {
+    const size_t nl    = text.find('\n');
+    const std::string first = trim(nl == std::string::npos ? text : text.substr(0, nl), " \t\r");
+    static const char * const starts[] = { "print(", "import ", "from ", "def ", "class ", "for ", "while ", "if ", "with ",
+                                           "try:", "return ", "async ", "await ", "#", "@" };
+    for (const char * p : starts) {
+        if (starts_with(first, p)) {
+            return true;
+        }
+    }
+    const size_t n = dotted(first);
+    if (n == 0 || n >= first.size()) {
+        return false;
+    }
+    if (first[n] == '(' || first[n] == '[') {
+        return true;
+    }
+    size_t i = n;
+    while (i < first.size() && first[i] == ' ') {
+        i++;
+    }
+    if (i + 1 < first.size() && std::string("+-*/%|&").find(first[i]) != std::string::npos && first[i + 1] == '=') {
+        return true;
+    }
+    return i < first.size() && first[i] == '=' && (i + 1 >= first.size() || first[i + 1] != '=');
+}
+
+// One line that is a single call a.b(...): its first parenthesis closes at its last character (strings skipped).
+static bool bare_call(const std::string & body) {
+    if (body.find('\n') != std::string::npos || starts_with(body, "print(")) {
+        return false;
+    }
+    const size_t n = dotted(body);
+    if (n == 0 || n >= body.size() || body[n] != '(' || body.back() != ')') {
+        return false;
+    }
+    size_t depth = 0;
+    for (size_t i = n; i < body.size(); i++) {
+        const char c = body[i];
+        if (c == '\'' || c == '"') {
+            i++;
+            while (i < body.size() && body[i] != c) {
+                i += body[i] == '\\' ? 2 : 1;
+            }
+            if (i >= body.size()) {
+                return false;
+            }
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+            depth++;
+        }
+        if (c == ')' || c == ']' || c == '}') {
+            if (depth == 0) {
+                return false;
+            }
+            depth--;
+            if (depth == 0) {
+                return i == body.size() - 1;
+            }
+        }
+    }
+    return false;
+}
+
+// The JSON string value after the first "key" + ':' in s, decoded; false when there is none.
+static bool string_after(const std::string & s, const std::string & key, std::string & out) {
+    const std::string quoted = "\"" + key + "\"";
+    size_t from = 0;
+    size_t at;
+    while ((at = s.find(quoted, from)) != std::string::npos) {
+        from = at + quoted.size();
+        size_t i = from;
+        while (i < s.size() && is_space(s[i])) {
+            i++;
+        }
+        if (i >= s.size() || s[i] != ':') {
+            continue;
+        }
+        i++;
+        while (i < s.size() && is_space(s[i])) {
+            i++;
+        }
+        if (i >= s.size() || s[i] != '"') {
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < s.size() && s[j] != '"') {
+            j += s[j] == '\\' ? 2 : 1;
+        }
+        if (j >= s.size()) {
+            return false;
+        }
+        const auto lit = json::parse_no_throw(s.substr(i, j + 1 - i));
+        if (lit.is_discarded() || !lit.is_string()) {
+            return false;
+        }
+        out = lit.get<std::string>();
+        return true;
+    }
+    return false;
+}
+
+struct found {
+    std::string key;
+    std::string code;
+    std::string lang;
+    bool        has_lang = false;
+};
+
+// {"name": .., "args": {..}} read as JSON: the first code-named string argument, or, for a code tool, the only one.
+static bool strict(const std::string & payload, bool code_tool, found & f) {
+    const auto doc = json::parse_no_throw(payload);
+    if (doc.is_discarded() || !doc.is_object() || !doc.contains("args")) {
+        return false;
+    }
+    const auto & args = doc.at("args");
+    if (!args.is_object()) {
+        return false;
+    }
+    if (args.contains("language") && args.at("language").is_string()) {
+        f.lang     = args.at("language").get<std::string>();
+        f.has_lang = true;
+    }
+    for (const auto & k : CODE_KEYS) {
+        if (args.contains(k) && args.at(k).is_string()) {
+            f.key  = k;
+            f.code = args.at(k).get<std::string>();
+            return true;
+        }
+    }
+    if (code_tool && args.size() == 1) {
+        const auto & v = *args.begin();
+        if (v.is_string()) {
+            f.key  = "";
+            f.code = v.get<std::string>();
+            return true;
+        }
+    }
+    return false;
+}
+
+// A payload that is not JSON (a cut or mis-sampled envelope): the first code-named string member found by a scan.
+static bool lenient(const std::string & payload, found & f) {
+    f.has_lang = string_after(payload, "language", f.lang);
+    for (const auto & k : CODE_KEYS) {
+        std::string v;
+        if (string_after(payload, k, v)) {
+            f.key  = k;
+            f.code = v;
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::string language(const std::string & tool, const found & f) {
+    if (f.has_lang) {
+        if (among({ "python", "py", "python3" }, f.lang)) {
+            return "python";
+        }
+        if (among({ "bash", "sh", "shell", "zsh" }, f.lang)) {
+            return "bash";
+        }
+    }
+    if (among(PYTHON_NAMES, tool)) {
+        return "python";
+    }
+    const bool shell = among(SHELL_NAMES, tool) || f.key == "command" || f.key == "cmd";
+    // a shell call often carries python (the model's own channel choice): it runs only as python
+    return (shell && !looks_python(trim(f.code))) ? "bash" : "python";
+}
+
+// A header-only block's text as a fenced python block; false to keep it as written.
+static bool header(const std::string & before, const std::string & text, std::string & out) {
+    std::string body = trim(text);
+    // the name slot's word alone on the first line ("code", "python"): the tool the model meant, not code
+    const size_t nl = body.find('\n');
+    if (nl != std::string::npos && among(PYTHON_NAMES, trim(body.substr(0, nl), " \t\r"))) {
+        body = trim(body.substr(nl + 1));
+    }
+    if (has_fence(body)) {
+        return false;  // a client reads that block as it is
+    }
+    // a lone closing fence at the end: the model closes a block it never opened
+    size_t fences = 0;
+    for (size_t at = body.find("```"); at != std::string::npos; at = body.find("```", at + 3)) {
+        fences++;
+    }
+    if (fences == 1 && ends_with(body, "```")) {
+        body = trim_end(body.substr(0, body.size() - 3));
+    }
+    if (body.empty() || body.find("```") != std::string::npos || !looks_python(body)) {
+        return false;
+    }
+    out = fenced(before, "python", bare_call(body) ? "print(" + body + ")" : body);
+    return true;
+}
+
+// A named call's block (named: the header text before the tag, payload: the JSON after it) as a fenced block when it
+// carries code, else as text under a note; false to keep the payload as written (it holds a fence).
+static bool call(const std::string & before, const std::string & named, const std::string & payload, std::string & out) {
+    if (has_fence(payload)) {
+        return false;
+    }
+    std::string tool = trim(named);
+    if (!identifier(tool)) {
+        if (!string_after(payload, "name", tool)) {
+            tool.clear();
+        }
+    }
+    const bool code_tool = among(PYTHON_NAMES, tool) || among(SHELL_NAMES, tool);
+    found f;
+    if (strict(payload, code_tool, f) || lenient(payload, f)) {
+        if (!trim(f.code).empty()) {
+            const bool known_key = f.key != "input" && !f.key.empty();
+            if (code_tool || known_key) {
+                out = fenced(before, language(tool, f), f.code);
+                return true;
+            }
+        }
+    }
+    const std::string note = tool.empty() ? std::string("(tool call not run: this request declares no tools)\n") :
+                                            "(tool call `" + tool + "` not run: this request declares no tools)\n";
+    out = sep(before) + note + payload + "\n";
+    return true;
+}
+
+static marker marker_at(const std::string & s, size_t i, size_t & len) {
+    static const std::pair<const char *, marker> all[] = {
+        { MODEL, M_MODEL }, { TEXT, M_TEXT }, { THINKING, M_THINKING }, { END, M_END }, { END_SAMPLING, M_END_SAMPLING },
+        { TOOL_JSON, M_TOOL_JSON }, { TOOL_TEXT, M_TOOL_TEXT }, { TOOL_ERROR, M_TOOL_ERROR },
+    };
+    for (const auto & [text, m] : all) {
+        const size_t n = strlen(text);
+        if (s.compare(i, n, text) == 0) {
+            len = n;
+            return m;
+        }
+    }
+    return M_NONE;
+}
+
+// vLLM's Inkling table: the next state for a marker, or S_NONE where the table has no entry.
+static state next(state s, marker m) {
+    switch (m) {
+        case M_END:
+        case M_END_SAMPLING: return S_CONTENT;
+        case M_MODEL:        return (s == S_CONTENT || s == S_HEADER) ? S_HEADER : S_NONE;
+        case M_TEXT:
+        case M_TOOL_TEXT:
+        case M_TOOL_ERROR:   return (s == S_CONTENT || s == S_HEADER) ? S_CONTENT : S_NONE;
+        case M_THINKING:     return s == S_TOOL ? S_NONE : S_REASONING;
+        case M_TOOL_JSON:    return s == S_TOOL ? S_NONE : S_TOOL;
+        default:             return S_NONE;
+    }
+}
+
+// A special token's spelling `<|name|>` at i (an Inkling marker or another one, such as <|message_user|>).
+static bool special_at(const std::string & s, size_t i) {
+    if (s.compare(i, 2, "<|") != 0) {
+        return false;
+    }
+    size_t j = i + 2;
+    while (j < s.size() && ((s[j] >= 'a' && s[j] <= 'z') || s[j] == '_')) {
+        j++;
+    }
+    return j > i + 2 && s.compare(j, 2, "|>") == 0;
+}
+
+}  // namespace inkling_stray
+
+bool common_chat_inkling_stray_enabled() {
+    const char * e = getenv("INKLING_STRAY_CALLS");
+    return e == nullptr || inkling_stray::trim(e, " ") != "0";
+}
+
+std::string common_chat_inkling_stray(const std::string & content, const std::string & rest, bool after_block, size_t & n_blocks) {
+    using namespace inkling_stray;
+    n_blocks = 0;
+
+    std::string out = content;  // all content so far: each rendered block is separated from it
+    std::string header_text, payload, named;
+    // the state where the block parser stopped: after a closed block, or at the reply's start (vLLM: a header)
+    state st     = after_block ? S_CONTENT : S_HEADER;
+    bool  opened = after_block;  // a block with a content tag came before: a later header with none is an action
+    bool  marked = false;        // the open header began at a <|message_model|> marker
+
+    auto stray_header = [&]() { return marked && opened; };
+    auto close_tool   = [&]() {
+        n_blocks++;
+        std::string text;
+        out += call(out, named, payload, text) ? text : payload;
+    };
+    auto close_header = [&]() {
+        if (stray_header()) {
+            n_blocks++;
+            std::string text;
+            out += header(out, header_text, text) ? text : header_text;
+        } else {
+            out += header_text;
+        }
+        opened = true;
+    };
+    auto open_buf = [&]() -> std::string * {
+        switch (st) {
+            case S_HEADER:  return &header_text;
+            case S_CONTENT: return &out;
+            case S_TOOL:    return &payload;
+            default:        return nullptr;  // reasoning: not added here
+        }
+    };
+
+    size_t i = 0;
+    while (i < rest.size()) {
+        if (rest[i] == '<') {
+            size_t len = 0;
+            const marker m  = marker_at(rest, i, len);
+            const state  to = m == M_NONE ? S_NONE : next(st, m);
+            if (to != S_NONE) {
+                i += len;
+                if (st == S_TOOL && to == S_CONTENT) {
+                    close_tool();
+                }
+                if (st == S_HEADER && (m == M_END || m == M_END_SAMPLING)) {
+                    close_header();
+                }
+                if (to == S_TOOL) {
+                    named = st == S_HEADER ? header_text : "";
+                }
+                if (to == S_HEADER) {
+                    marked = true;
+                }
+                if (m != M_MODEL && m != M_END && m != M_END_SAMPLING) {
+                    opened = true;
+                }
+                if (to == S_HEADER || st == S_HEADER) {
+                    header_text.clear();
+                }
+                if (to == S_TOOL) {
+                    payload.clear();
+                }
+                st = to;
+                continue;
+            }
+            if (special_at(rest, i)) {
+                // a special token with no place here (another role's turn, a marker out of order): the read ends
+                st = S_NONE;
+                break;
+            }
+        }
+        size_t stop = rest.find('<', i + 1);
+        if (stop == std::string::npos) {
+            stop = rest.size();
+        }
+        if (auto * buf = open_buf()) {
+            buf->append(rest, i, stop - i);
+        }
+        i = stop;
+    }
+    // the reply ended inside a header (the token limit, or no end marker): its text as a block that closed there
+    if (st == S_HEADER && !header_text.empty()) {
+        if (stray_header()) {
+            n_blocks++;
+            std::string text;
+            out += header(out, header_text, text) ? text : header_text;
+        } else {
+            out += header_text;
+        }
+    }
+    // a tool block the reply ended inside is not shown (as 0050: its payload is cut)
+    if (n_blocks == 0) {
+        return "";
+    }
+    return out.substr(content.size());
+}
+
+
 static json common_chat_extra_context() {
     json ctx = json::object();
     std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
@@ -3508,6 +4197,12 @@ std::optional<common_chat_params> common_chat_try_specialized_template(
         src.find("[ARGS]") != std::string::npos && src.find("[CALL_ID]") == std::string::npos) {
         LOG_DBG("Using specialized template: Ministral/Magistral Large 3\n");
         return common_chat_params_init_ministral_3(tmpl, params);
+    }
+
+    // Inkling 1 and 2 (Thinking Machines) - message blocks with <|content_*|> parts
+    if (is_inkling_template(src)) {
+        LOG_DBG("Using specialized template: Inkling\n");
+        return common_chat_params_init_inkling(tmpl, params);
     }
 
     // GPT-OSS - has unique channel-based structure that needs dedicated handler
@@ -3911,6 +4606,18 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
         mapper = std::make_unique<common_chat_peg_mapper>(msg);
     }
     mapper->from_ast(ctx.ast, result);
+
+    // Inkling 2 with no tools declared: a tool-call block where the parser stopped goes to the content. Only the final
+    // read adds it, so a stream gets it as its last content delta (the partial reads never change).
+    if (params.inkling_stray_calls && !is_partial && result.success() && result.end < effective_input.size()) {
+        size_t n_blocks = 0;
+        const std::string added = common_chat_inkling_stray(msg.content, effective_input.substr(result.end), result.end > 0, n_blocks);
+        if (n_blocks > 0) {
+            msg.content += added;
+            LOG_WRN("inkling2: a reply on a request with no tools wrote %zu tool-call block(s); returned in content as a "
+                    "fenced block or a noted call (INKLING_STRAY_CALLS=0: as before)\n", n_blocks);
+        }
+    }
 
     if (ctx.is_debug()) {
         fprintf(stderr, "\nAST for %s parse:\n%s\n", is_partial ? "partial" : "full", ctx.ast.dump().c_str());

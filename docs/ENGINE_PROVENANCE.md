@@ -57,6 +57,7 @@ Per-change rationale lives in `.opencode/plans/` and per-file
 |---|---|---|---|
 | 2026-12-05 | PR #31185 `feat: external PLE file loading` | `--shard` / `--ple` extra GGUF shards; PLE-only shard overrides `per_layer_token_embd.weight`; a backbone split holding only that tensor may be absent; `convert_hf_to_gguf.py --ple-only / --no-ple` + `GGUFWriter(tensor_filter=)` | `common/arg.cpp`, `common/common.{h,cpp}`, `common/fit.{h,cpp}`, `common/speculative.cpp`, `src/llama-model-loader.cpp`, `tools/fit-params`, `tools/llama-bench`, `tools/server/server-models.cpp`, `conversion/base.py`, `convert_hf_to_gguf.py`, `gguf-py/gguf/gguf_writer.py`, `docs/models.md` |
 | 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; adapted from Unsloth llama.cpp mix `b12588-mix-c0c3de8`, MIT, carrying upstream llama.cpp #32217 Inkling 2) | `GGML_OP_ESCHA_MOE` / `ggml_escha_moe` (per-expert 2-D `rin`/`rout`, routed `x [IC, n_x, n_tokens]`, `ids [n_ids, n_tokens]`), CUDA + CPU dispatch, CPU extra-buffer `supports_op` all-source scan, suffix-aware loader probe/op selection, Inkling 2 Escha MoE FFN and Unsloth loop layout (`num_loops` / `loop.core_*`, `loop_res_query` / `loop_kv_res_query`, physical-layer aliasing via `loop_layer`/`loop_visit`) | `ggml/include/ggml.h`, `ggml/src/ggml.c`, `ggml/src/ggml-cuda/ggml-cuda.cu`, `ggml/src/ggml-cpu/{ggml-cpu.c,ggml-cpu.cpp,ops.cpp,ops.h}`, `src/llama-arch.{cpp,h}`, `src/llama-hparams.{cpp,h}`, `src/llama-model-loader.cpp`, `src/llama-model.h`, `src/models/{inkling2.cpp,models.h}` |
+| 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; `common/chat.cpp` Inkling 2 stray-call postprocessor ports TensorFold `inkling_reply.zig`, Apache-2.0, Copyright 2026 TensorFold contributors) | Inkling 2 chat/tokenizer contract: `<|content_model_end_sampling|>` EOG entry (`src/llama-vocab.cpp`), Inkling 2 specialized PEG parser (`common_chat_params_init_inkling`), `common_chat_templates_effort_is_thinking_switch`, preserved tokens/delimiters/reasoning-effort switch, server reasoning-effort handling and `inkling_stray_calls` plumbing | `common/chat.cpp`, `common/chat.h`, `tools/server/server-common.cpp`, `tools/server/server-schema.cpp`, `src/llama-vocab.cpp` |
 
 Rationale for porting: Qwen4/engram models ship the 20B per-layer embedding
 table (the "engram") as a separate GGUF at a different precision, so the
@@ -74,3 +75,13 @@ the MIT-licensed reference engine published alongside the model
 preserved: the dense `ESCHA_MUL_MAT` op and the upstream `inkling2_loop` layout (IQ4_NL) are
 untouched. Tests/gates: `tests/test-escha-mul-mat.cpp` (dense) and the runtime gates in
 `.opencode/plans/2026-12-23-1130-inkling2-escha-port-verification.md`.
+
+Rationale for the Inkling 2 chat/tokenizer port: the GGUF's embedded Jinja template uses
+the Inkling 2 message blocks (`<|message_model|>`, `<|content_thinking|>`, `<|content_text|>`,
+`<|end_message|>`) and selects thinking effort through `reasoning_effort` rather than an
+`enable_thinking` switch. Without the specialized PEG parser and the
+`<|content_model_end_sampling|>` EOG entry, the server leaked `<|end_message|>` into content
+and logged `special_eos_id is not in special_eog_ids`. The parser is ported from
+`kintsugi-engine de9d7a669` (MIT), including the `inkling_stray` postprocessor (TensorFold,
+Apache-2.0, attribution retained in `common/chat.cpp`). Verified by the chat/tool/stream gates in
+`.opencode/plans/2026-12-23-1426-inkling2-200k-tiered-kv-plan.md` and `test-chat`/`test-chat-*`.

@@ -3,12 +3,11 @@
 #pragma once
 
 #include "common.h"
-#include "peg-parser.h"
+#include "jinja/caps.h"
 #include "jinja/parser.h"
 #include "jinja/runtime.h"
-#include "jinja/caps.h"
-
 #include "json.h"
+#include "peg-parser.h"
 
 #include <chrono>
 #include <functional>
@@ -49,18 +48,18 @@ struct common_chat_msg_content_part {
 };
 
 struct common_chat_template {
-    jinja::program prog;
-    std::string bos_tok;
-    std::string eos_tok;
-    std::string src;
+    jinja::program     prog;
+    std::string        bos_tok;
+    std::string        eos_tok;
+    std::string        src;
     chat_template_caps caps;
 
     common_chat_template(const std::string & src, const std::string & bos_token, const std::string & eos_token) {
         jinja::lexer lexer;
-        auto lexer_res = lexer.tokenize(src);
-        this->prog = jinja::parse_from_tokens(lexer_res);
+        auto         lexer_res = lexer.tokenize(src);
+        this->prog             = jinja::parse_from_tokens(lexer_res);
 
-        this->src = lexer_res.source;
+        this->src     = lexer_res.source;
         this->bos_tok = bos_token;
         this->eos_tok = eos_token;
 
@@ -69,12 +68,12 @@ struct common_chat_template {
     }
 
     const std::string & source() const { return src; }
+
     const std::string & bos_token() const { return bos_tok; }
+
     const std::string & eos_token() const { return eos_tok; }
 
-    chat_template_caps original_caps() const {
-        return caps;
-    }
+    chat_template_caps original_caps() const { return caps; }
 };
 
 struct common_chat_msg {
@@ -155,20 +154,16 @@ const char *     common_chat_role_to_string(common_chat_role role);
 
 struct common_chat_msg_span {
     common_chat_role role = COMMON_CHAT_ROLE_UNKNOWN;
-    std::size_t pos = 0;
-    std::size_t len = 0;
+    std::size_t      pos  = 0;
+    std::size_t      len  = 0;
 
-    bool valid() const {
-        return role != COMMON_CHAT_ROLE_UNKNOWN;
-    }
+    bool valid() const { return role != COMMON_CHAT_ROLE_UNKNOWN; }
 };
 
 struct common_chat_msg_spans {
     std::vector<common_chat_msg_span> spans;
 
-    void add(common_chat_role role, size_t pos, size_t len) {
-        spans.push_back({ role, pos, len });
-    }
+    void add(common_chat_role role, size_t pos, size_t len) { spans.push_back({ role, pos, len }); }
 
     bool is_user_start(int32_t pos) const {
         for (auto it = spans.begin(); it != spans.end(); ++it) {
@@ -199,11 +194,10 @@ struct common_chat_msg_delimiters {
     std::vector<common_chat_msg_delimiter> delimiters;
 
     common_chat_msg_delimiters() = default;
+
     common_chat_msg_delimiters(std::initializer_list<common_chat_msg_delimiter> delims) : delimiters(delims) {}
 
-    void add(common_chat_role role, const std::string & delimiter) {
-        delimiters.push_back({ role, delimiter });
-    }
+    void add(common_chat_role role, const std::string & delimiter) { delimiters.push_back({ role, delimiter }); }
 
     void tokenize(const llama_vocab * vocab);
 
@@ -237,7 +231,6 @@ enum common_chat_format {
     COMMON_CHAT_FORMAT_COUNT,  // Not a format, just the # formats
 };
 
-
 // Continuation method provided via `continue_final_message`
 enum common_chat_continuation {
     COMMON_CHAT_CONTINUATION_NONE,
@@ -247,22 +240,23 @@ enum common_chat_continuation {
 };
 
 struct common_chat_templates_inputs {
-    std::vector<common_chat_msg>          messages;
-    std::string                           grammar;
-    std::string                           json_schema;
-    bool                                  add_generation_prompt  = true;
-    common_chat_continuation              continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
-    bool                                  use_jinja              = true;
+    std::vector<common_chat_msg>  messages;
+    std::string                   grammar;
+    std::string                   json_schema;
+    bool                          add_generation_prompt  = true;
+    common_chat_continuation      continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
+    bool                          use_jinja              = true;
     // Parameters below only supported when use_jinja is true
-    std::vector<common_chat_tool>         tools;
-    common_chat_tool_choice               tool_choice         = COMMON_CHAT_TOOL_CHOICE_AUTO;
-    bool                                  parallel_tool_calls = false;
-    common_reasoning_format               reasoning_format    = COMMON_REASONING_FORMAT_NONE; // TODO: refactor this to "bool enable_thinking"
-    bool                                  enable_thinking     = true;
-    std::chrono::system_clock::time_point now                 = std::chrono::system_clock::now();
+    std::vector<common_chat_tool> tools;
+    common_chat_tool_choice       tool_choice         = COMMON_CHAT_TOOL_CHOICE_AUTO;
+    bool                          parallel_tool_calls = false;
+    common_reasoning_format       reasoning_format =
+        COMMON_REASONING_FORMAT_NONE;  // TODO: refactor this to "bool enable_thinking"
+    bool                                  enable_thinking = true;
+    std::chrono::system_clock::time_point now             = std::chrono::system_clock::now();
     std::map<std::string, std::string>    chat_template_kwargs;
-    bool                                  add_bos = false;
-    bool                                  add_eos = false;
+    bool                                  add_bos            = false;
+    bool                                  add_eos            = false;
     bool                                  force_pure_content = false;
 };
 
@@ -270,9 +264,9 @@ struct common_chat_params {
     common_chat_format                  format = COMMON_CHAT_FORMAT_CONTENT_ONLY;
     std::string                         prompt;
     std::string                         grammar;
-    bool                                grammar_lazy         = false;
+    bool                                grammar_lazy = false;
     std::string                         generation_prompt;
-    bool                                supports_thinking    = false;
+    bool                                supports_thinking = false;
     std::string                         thinking_start_tag;  // e.g., "<think>"
     std::vector<std::string>            thinking_end_tags;   // e.g., "</think>"
     std::vector<common_grammar_trigger> grammar_triggers;
@@ -280,25 +274,31 @@ struct common_chat_params {
     std::vector<std::string>            additional_stops;
     std::string                         parser;
     common_chat_msg_delimiters          message_delimiters;
+    // Inkling 2, a request with no tools: a tool-call block in the reply goes to the content (INKLING_STRAY_CALLS)
+    bool                                inkling_stray_calls = false;
 };
 
 // per-message parsing syntax
 // should be derived from common_chat_params
 struct common_chat_parser_params {
-    common_chat_format      format               = COMMON_CHAT_FORMAT_CONTENT_ONLY;
-    common_reasoning_format reasoning_format     = COMMON_REASONING_FORMAT_NONE; // TODO: refactor this to "bool parse_reasoning"
+    common_chat_format      format = COMMON_CHAT_FORMAT_CONTENT_ONLY;
+    common_reasoning_format reasoning_format =
+        COMMON_REASONING_FORMAT_NONE;  // TODO: refactor this to "bool parse_reasoning"
     // Whether reasoning_content should be inlined in the content (e.g. for reasoning_format=deepseek in stream mode)
-    bool                    reasoning_in_content = false;
-    std::string             generation_prompt;
-    bool                    parse_tool_calls     = true;
-    bool                    is_continuation      = false;
-    bool                    echo                 = false;  // Include assistant prefilled msg in output
-    bool                    debug                = false;  // Enable debug output for PEG parser
-    common_peg_arena        parser               = {};
-    common_chat_parser_params() = default;
+    bool             reasoning_in_content = false;
+    std::string      generation_prompt;
+    bool             parse_tool_calls    = true;
+    bool             is_continuation     = false;
+    bool             echo                = false;  // Include assistant prefilled msg in output
+    bool             debug               = false;  // Enable debug output for PEG parser
+    common_peg_arena parser              = {};
+    bool             inkling_stray_calls = false;  // see common_chat_params
+    common_chat_parser_params()          = default;
+
     common_chat_parser_params(const common_chat_params & chat_params) {
-        format  = chat_params.format;
-        generation_prompt = chat_params.generation_prompt;
+        format              = chat_params.format;
+        generation_prompt   = chat_params.generation_prompt;
+        inkling_stray_calls = chat_params.inkling_stray_calls;
     }
 };
 
@@ -338,7 +338,10 @@ std::string common_chat_format_example(const struct common_chat_templates *     
 
 const char *    common_chat_format_name(common_chat_format format);
 common_chat_msg common_chat_parse(const std::string & input, bool is_partial, const common_chat_parser_params & params);
-common_chat_msg common_chat_peg_parse(const common_peg_arena & src_parser, const std::string & input, bool is_partial, const common_chat_parser_params & params);
+common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_parser,
+                                      const std::string &               input,
+                                      bool                              is_partial,
+                                      const common_chat_parser_params & params);
 
 // used by arg and server
 const char *            common_reasoning_format_name(common_reasoning_format format);
@@ -347,6 +350,22 @@ common_reasoning_format common_reasoning_format_from_name(const std::string & fo
 common_chat_tool_choice common_chat_tool_choice_parse_oaicompat(const std::string & tool_choice);
 
 bool common_chat_templates_support_enable_thinking(const common_chat_templates * chat_templates);
+
+// the template's reasoning_effort is its thinking switch (no enable_thinking): Inkling
+bool common_chat_templates_effort_is_thinking_switch(const struct common_chat_templates * tmpls);
+
+// Inkling 2 on a request that declares no tools: the model may still write its action as a tool-call block (a
+// <|message_model|> header with no content tag that holds code, or a named <|content_invoke_tool_json|> call). The
+// block parser stops there and drops the rest. This reads that rest (`rest`, from where the parser stopped) and returns
+// the text to add to `content`: code as a fenced ```python / ```bash block, another call as text under one note line
+// (the rules of TensorFold patch 0050). `after_block`: the parser read one or more blocks before `rest`. `n_blocks`:
+// the tool-call blocks found; when it is 0 the result is empty and the reply stays as the parser read it.
+// INKLING_STRAY_CALLS=0 turns it off (the server then reads every reply as before).
+std::string common_chat_inkling_stray(const std::string & content,
+                                      const std::string & rest,
+                                      bool                after_block,
+                                      size_t &            n_blocks);
+bool        common_chat_inkling_stray_enabled();
 
 // Parses a JSON array of messages in OpenAI's chat completion API format.
 std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const common_json & messages);
@@ -364,26 +383,23 @@ std::string common_chat_tools_reminder(const std::vector<common_chat_tool> & too
 common_chat_continuation common_chat_continuation_parse(const common_json & value);
 
 // DEPRECATED: only used in tests
-common_json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg> & msgs, bool concat_typed_text = false);
+common_json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg> & msgs,
+                                               bool                                 concat_typed_text = false);
 
 common_json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool> & tools);
 
 // get template caps, useful for reporting to server /props endpoint
 std::map<std::string, bool> common_chat_templates_get_caps(const common_chat_templates * chat_templates);
 
-std::string common_chat_template_direct_apply(
-    const common_chat_template & tmpl,
-    const autoparser::generation_params & inputs);
+std::string common_chat_template_direct_apply(const common_chat_template &          tmpl,
+                                              const autoparser::generation_params & inputs);
 
-std::string common_chat_template_generation_prompt(
-    const common_chat_template &          tmpl,
-    const autoparser::generation_params & inputs);
+std::string common_chat_template_generation_prompt(const common_chat_template &          tmpl,
+                                                   const autoparser::generation_params & inputs);
 
-std::optional<common_chat_params> common_chat_try_specialized_template(
-        const common_chat_template &          tmpl,
-        const std::string &                   src,
-        autoparser::generation_params & params);
-
+std::optional<common_chat_params> common_chat_try_specialized_template(const common_chat_template &    tmpl,
+                                                                       const std::string &             src,
+                                                                       autoparser::generation_params & params);
 
 // specialized per-task preset
 struct common_chat_prompt_preset {

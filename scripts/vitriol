@@ -189,11 +189,17 @@ config_fingerprint() {
     [[ -n "${CFG_CACHE_REUSE:-}" && "${CFG_CACHE_REUSE:-0}" != "0" ]] && fp="$fp creuse=$CFG_CACHE_REUSE"
     # Mirror the serve path's conditional fields so blessed-vs-launch
     # diffs stay clean (only REAL differences show up).
+    [[ "${CFG_SPLIT_MODE:-layer}" == "row" ]] && fp="$fp sm=row"
     [[ -n "${CFG_RPC_SERVERS:-}" ]] && fp="$fp rpc=$CFG_RPC_SERVERS"
+    [[ -n "${CFG_SPEC_DRAFT_TYPE_K:-}" ]] && fp="$fp dkv=${CFG_SPEC_DRAFT_TYPE_K}/${CFG_SPEC_DRAFT_TYPE_V:-f16}"
+    [[ "${CFG_LOOKUP:-0}" -gt 0 ]] && fp="$fp lk=${CFG_LOOKUP}"
+    [[ "${CFG_KV_VRAM_CELLS:-0}" -gt 0 ]] && fp="$fp kvc=${CFG_KV_VRAM_CELLS}"
     [[ -n "${CFG_SLOT_CONTEXT:-}" ]] && fp="$fp slots=$CFG_SLOT_CONTEXT"
     [[ -n "${CFG_SLOT_SAVE_PATH:-}" ]] && fp="$fp ssp=1"
-    [[ -n "${CFG_CACHE_RAM:-}" ]] && fp="$fp cram=$CFG_CACHE_RAM"
+    [[ "${CFG_PRESERVE_REASONING:-0}" =~ ^[01]$ ]] && fp="$fp pr=${CFG_PRESERVE_REASONING}"
+    [[ "${CFG_CACHE_RAM:-}" != "" ]] && fp="$fp cram=$CFG_CACHE_RAM"
     [[ -n "${CFG_CACHE_MAX_GB:-}" ]] && fp="$fp cmax=$CFG_CACHE_MAX_GB"
+    [[ "${CFG_CTX_RESIZE:-0}" == "1" ]] && fp="$fp cxr=1"
     [[ -n "${CFG_CHAT_TEMPLATE:-}" ]] && fp="$fp ct=$(basename "$CFG_CHAT_TEMPLATE")"
     [[ -n "${CFG_MMPROJ:-}" && -f "${CFG_MMPROJ:-}" ]] && fp="$fp vis=on"
     [[ "${CFG_CACHE_IDLE_SLOTS:-on}" == "off" ]] && fp="$fp cis=0"
@@ -203,6 +209,8 @@ config_fingerprint() {
     [[ "${CFG_PREDICTIVE_PREFETCH:-off}" == "on" ]] && fp="$fp pf=1"
     [[ -n "${CFG_LRU_MB_GPU:-}" ]] && fp="$fp lrug=${CFG_LRU_MB_GPU}"
     [[ "${CFG_MMAP:-off}" == "on" ]] && fp="$fp mmap=on"
+    [[ -n "${CFG_SHARD:-}" ]] && fp="$fp shard=$CFG_SHARD"
+    [[ -n "${CFG_HEAD2:-}" ]] && fp="$fp h2=$CFG_HEAD2"
     printf '%s' "$fp"
 }
 

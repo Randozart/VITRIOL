@@ -117,8 +117,26 @@ Accessed via `vitriol config` at the terminal. All settings are persisted to `~/
 
 ## Kintsugi on GPU1
 
+The daily driver since 2026-12-23 is the in-tree profile
+`kintsugi-inkling2-mini`. `vitriol config load kintsugi-inkling2-mini`
+selects the 204,800-token Inkling 2 Mini profile (EXL3/Escha, q4_0 KV,
+host-tiered KV at `vram_cells=131072`, `ubatch=256`). It serves **Lapis
+Occultus** on GPU1 via the in-tree `engine/build/bin/vitriol-server` (no
+`launcher =` key).
+
+```bash
+vitriol config load kintsugi-inkling2-mini
+vitriol service restart   # or systemd stop + start; TERM the live MainPID
+```
+
+The sidecar follows the running server, using
+`/scratch/kvtier-inkling2` for slot state. The in-tree profile is a user
+profile (not bundled); legacy rollback: `~/.vitriol/config.bak-pre-band256-20261223`.
+
+## Kintsugi on GPU1 (superseded; rollback profiles)
+
 `vitriol config load kintsugi-reference-gpu1` selects the 229,376-token
-Kintsugi-27B reference profile. It serves **Lapis Occultus** on GPU1
+**superseded** Kintsugi-27B reference profile (rollback). It serves **Lapis Occultus** on GPU1
 with MTP and lookup drafting and 112,640 GPU-resident KV cells. The
 launcher uses the local runtime and chat template under
 `~/kintsugi/Kintsugi-27B`. Set `VITRIOL_KINTSUGI_REFERENCE_DIR` to point

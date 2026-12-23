@@ -162,14 +162,27 @@ Each plan records invariants, baseline, acceptance criteria and rollback.
 [Speculation](.opencode/plans/2026-11-27-092725-adaptive-speculation.md) ·
 [Selective KV](.opencode/plans/2026-11-27-092725-selective-historical-kv.md).
 
-## Kintsugi 224K daily driver — 2026-11-27 08:27
+## Kintsugi 224K daily driver — 2026-11-27 08:27 (superseded 2026-12-23)
 
-The selected `kintsugi-reference-gpu1` profile serves Lapis on GPU1 with
-229,376 tokens, MTP and separate autosave state. Production Lapis routed a
-request locally, and new Officina sessions default to it. An isolated
-forking-unit restart restored and reused 4,767 tokens. The 65K DFlash2
-profile is available as `kintsugi-gpu1`.
+The selected `kintsugi-reference-gpu1` profile served Lapis on GPU1 with 229,376
+tokens, MTP and separate autosave state. Superseded by the in-tree Inkling 2 Mini
+profile (see below). Production Lapis routed a request locally and new Officina
+sessions defaulted to it; the 65K DFlash2 profile is `kintsugi-gpu1`.
 [Plan](.opencode/plans/2026-11-27-081932-kintsugi-224k-daily-driver.md).
+
+## Inkling 2 Mini daily driver — 2026-12-23 19:30
+
+The selected `kintsugi-inkling2-mini` profile serves Lapis on GPU1 with 204,800
+tokens, q4_0 KV, `vram_cells=131072`, `ubatch=256`, host 204,800-token tiered KV
+and in-tree `engine/build/bin/vitriol-server`. Prefill ≈545 tok/s (fresh
+1676-token prompt), decode ≈33-39 t/s. Production is live on GPU1 (MainPID
+1416586); autosave follows with `/scratch/kvtier-inkling2`. New Officina sessions
+still default to `officina/lapis` (unchanged) — no alias changes. Profile is a
+user profile (not bundled); rollback copy:
+`~/.vitriol/config.bak-pre-band256-20261223`. Profile meta and blessed fingerprint
+re-pinned to the in-tree operating point.
+[Verification](.opencode/plans/2026-12-23-1823-inkling2-perf-parity-verification.md) ·
+[Research](.opencode/plans/2026-12-23-1924-default-vitriol-profile-research.md).
 
 ## Inkling context ceiling — 2026-11-26 22:53
 

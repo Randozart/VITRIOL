@@ -33,6 +33,7 @@
 #include "ggml-cuda/diagmask.cuh"
 #include "ggml-cuda/diag.cuh"
 #include "ggml-cuda/fattn.cuh"
+#include "ggml-cuda/fattn-banded.cuh"
 #include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/getrows.cuh"
 #include "ggml-cuda/im2col.cuh"
@@ -2694,6 +2695,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_FLASH_ATTN_EXT:
             ggml_cuda_flash_attn_ext(ctx, dst);
+            break;
+        case GGML_OP_FLASH_ATTN_EXT_BANDED:
+            ggml_cuda_flash_attn_ext_banded(ctx, dst);
             break;
         case GGML_OP_CROSS_ENTROPY_LOSS:
             ggml_cuda_cross_entropy_loss(ctx, dst);
@@ -6155,6 +6159,8 @@ static bool ggml_backend_cuda_device_supports_op_inner(ggml_backend_dev_t dev, c
                 op->type == GGML_TYPE_F32;
         case GGML_OP_FLASH_ATTN_EXT:
             return ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
+        case GGML_OP_FLASH_ATTN_EXT_BANDED:
+            return ggml_cuda_flash_attn_ext_banded_supported(dev_ctx->device, op);
         case GGML_OP_TURBO_WHT:
             return op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_CROSS_ENTROPY_LOSS:
@@ -6754,3 +6760,30 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
 }
 
 GGML_BACKEND_DL_IMPL(ggml_backend_cuda_reg)
+
+// VITRIOL: this fork's tiered KV maps host pages directly into the CUDA VA range, so the
+// banded attention op reads them in place; the reference engine's copy-engine staging hooks
+// are not present. Report no host tail for staging and keep the direct pointer.
+void * ggml_cuda_tier_stage(const void * ptr, size_t nbytes, cudaStream_t stream) {
+    GGML_UNUSED(ptr);
+    GGML_UNUSED(nbytes);
+    GGML_UNUSED(stream);
+    return nullptr;
+}
+
+bool ggml_cuda_tier_fa_begin(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, void ** K_alias, void ** V_alias) {
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(dst);
+    if (K_alias) { *K_alias = nullptr; }
+    if (V_alias) { *V_alias = nullptr; }
+    return false;
+}
+
+void ggml_cuda_tier_fa_end(ggml_backend_cuda_context & ctx) {
+    GGML_UNUSED(ctx);
+}
+
+int64_t ggml_cuda_tier_first_host_cell(const ggml_tensor * t) {
+    GGML_UNUSED(t);
+    return -1;
+}

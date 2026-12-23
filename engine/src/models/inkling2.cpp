@@ -697,24 +697,33 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int                      
 
         ggml_tensor * sinks = build_lora_mm(layer.attn_sink_proj, inputs[0]);
 
-        // project r on the bias table first, then gather by distance: only the gathered bias is n_kv x n_tokens x n_head
-        ggml_tensor * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
+        const float   kq_scale = 1.0f / sqrtf(n_embd_head);
+        ggml_tensor * attn_out = nullptr;
+        if (!is_swa && n_tokens > 32 && cparams.flash_attn) {
+            attn_out = build_attn_banded_rel(inp, Qcur, Kcur, Vcur, Rcur, layer.attn_rel_bias, sinks, kq_scale, il);
+        }
 
-        // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
-        table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
-        table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));
+        if (attn_out == nullptr) {
+            // project r on the bias table first, then gather by distance: only the gathered bias is n_kv x n_tokens x n_head
+            ggml_tensor * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
 
-        ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
-        kq_b               = ggml_reshape_4d(ctx0, kq_b, n_head, n_kv, n_tokens / n_stream, n_stream);
-        kq_b               = ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
-        cb(kq_b, "kq_b", il);
+            // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
+            table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
+            table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));
 
-        // the sink logit already lives in the bias table, so attention takes zeros; share one
-        // tensor across all layers instead of allocating a fresh zero vector per layer per pass
-        GGML_ASSERT(sinks_zero != nullptr && (int64_t) sinks_zero->ne[0] == n_head);
-        sinks = sinks_zero;
+            ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
+            kq_b               = ggml_reshape_4d(ctx0, kq_b, n_head, n_kv, n_tokens / n_stream, n_stream);
+            kq_b               = ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
+            cb(kq_b, "kq_b", il);
 
-        cur = build_attn(inp, nullptr, nullptr, nullptr, Qcur, Kcur, Vcur, kq_b, sinks, 1.0f / sqrtf(n_embd_head), il);
+            // the sink logit already lives in the bias table, so attention takes zeros; share one
+            // tensor across all layers instead of allocating a fresh zero vector per layer per pass
+            GGML_ASSERT(sinks_zero != nullptr && (int64_t) sinks_zero->ne[0] == n_head);
+            sinks = sinks_zero;
+
+            attn_out = build_attn(inp, nullptr, nullptr, nullptr, Qcur, Kcur, Vcur, kq_b, sinks, kq_scale, il);
+        }
+        cur = attn_out;
 
         cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, build_lora_mm(layer.wqkv_gate, inputs[0])));
         cur = convolve(build_lora_mm(layer.wo, cur), layer.attn_post_conv, nullptr, state, history, recr,

@@ -1,3 +1,7 @@
+// VITRIOL: this fork has no GGML_TYPE_Q3_0 (Unsloth Inkling cache type); disable the optional branch.
+#ifndef GGML_TYPE_Q3_0
+#define GGML_TYPE_Q3_0 (GGML_TYPE_COUNT)
+#endif
 #include "common.cuh"
 #include "cp-async.cuh"
 #include "mma.cuh"
@@ -363,6 +367,217 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages(
 }
 
 // ------------------------------------------------------------------------------------------------------------------
+
+// Dequantize one q4_0 block (32 weights) given its scale and the 16 nibble bytes as 4 words, store 16 half2. As for
+// q3_0: each weight pair is built as a half2 from 1024 + q (mantissa bits), minus 1032, times d. The half multiply
+// rounds the exact product d*(q - 8) once, the same value as dequantize_q4_0 -> half, so the tile stays bit-identical
+// to a to_fp16 pass over the cache.
+static __device__ __forceinline__ void flash_attn_ext_f16_store_q4_0_block(
+        half2 * const __restrict__ dst, const float d, const uint32_t q0, const uint32_t q1, const uint32_t q2, const uint32_t q3) {
+    const uint32_t q[4] = {q0, q1, q2, q3};
+    const half2 d2    = __float2half2_rn(d);   // exact: d came from an f16 scale
+    const half2 c1032 = __float2half2_rn(1032.0f);
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        const uint32_t v   = q[m];
+        // bytes 0, 1 and 2, 3 into the low byte of each 16-bit lane; low nibbles are weights 4m..4m+3, high nibbles
+        // are weights 16+4m..16+4m+3
+        const uint32_t x01 = __byte_perm(v, 0, 0x4140);
+        const uint32_t x23 = __byte_perm(v, 0, 0x4342);
+        const uint32_t a = ( x01       & 0x000F000Fu) | 0x64006400u;
+        const uint32_t b = ( x23       & 0x000F000Fu) | 0x64006400u;
+        const uint32_t c = ((x01 >> 4) & 0x000F000Fu) | 0x64006400u;
+        const uint32_t e = ((x23 >> 4) & 0x000F000Fu) | 0x64006400u;
+        dst[    2*m    ] = __hmul2(__hsub2(*(const half2 *) &a, c1032), d2);
+        dst[    2*m + 1] = __hmul2(__hsub2(*(const half2 *) &b, c1032), d2);
+        dst[8 + 2*m    ] = __hmul2(__hsub2(*(const half2 *) &c, c1032), d2);
+        dst[8 + 2*m + 1] = __hmul2(__hsub2(*(const half2 *) &e, c1032), d2);
+    }
+}
+
+// Dequantize one q3_0 block (32 weights) given its scale, the 8 low-bit bytes as 2 words and the 4 high-bit bytes as
+// 1 word (layout in ggml-common.h), store 16 half2. Each pair of weights is built as a half2 directly: the 3-bit codes go
+// into the low mantissa bits of 1024.0 (0x6400), so the half is 1024 + q exactly; minus 1028 gives q - 4 exactly, and
+// one half multiply by d rounds the exact product d*(q - 4) once, the same value as the float path rounded to half
+// (bit-exact with dequantize_q3_0 -> half), with no int/float conversions.
+static __device__ __forceinline__ void flash_attn_ext_f16_store_q3_0_block(
+        half2 * const __restrict__ dst, const float d, const uint32_t l0, const uint32_t l1, const uint32_t h) {
+    const uint32_t l[2] = {l0, l1};
+    const half2 d2   = __float2half2_rn(d);   // exact: d came from an f16 scale
+    const half2 c1028 = __float2half2_rn(1028.0f);
+#pragma unroll
+    for (int j = 0; j < 32; j += 2) {
+        // weights j, j+1: low bits in bytes j%4, j%4+1 of word l[(j%8)/4] at shift 2*(j/8); high bit in bytes j%4,
+        // j%4+1 of h at shift j/4. The byte permute puts the two bytes into the low byte of each 16-bit lane.
+        const uint32_t sel = (j % 4) == 0 ? 0x4140 : 0x4342;
+        const uint32_t lo  = (__byte_perm(l[(j%8)/4], 0, sel) >> (2*(j/8))) & 0x00030003u;
+        const uint32_t hi  = ((__byte_perm(h,         0, sel) >> (j/4))     & 0x00010001u) << 2;
+        const uint32_t v   = lo | hi | 0x64006400u;
+        dst[j/2] = __hmul2(__hsub2(*(const half2 *) &v, c1028), d2);
+    }
+}
+
+// Dequantize one q8_0 block (32 weights) given its scale and the 32 int8 bytes as 8 words, store 16 half2. Each weight
+// pair as a half2 from 1024 + (q + 128) (the sign bit flipped, 8 mantissa bits), minus 1152, times d: bit-exact with
+// the float path (d*q is exact in f32 and rounded to half once either way).
+static __device__ __forceinline__ void flash_attn_ext_f16_store_q8_0_block(
+        half2 * const __restrict__ dst, const float d, const uint32_t * const __restrict__ q) {
+    const half2 d2    = __float2half2_rn(d);   // exact: d came from an f16 scale
+    const half2 c1152 = __float2half2_rn(1152.0f);
+#pragma unroll
+    for (int m = 0; m < 8; ++m) {
+        const uint32_t v = q[m];
+        const uint32_t a = (__byte_perm(v, 0, 0x4140) ^ 0x00800080u) | 0x64006400u;
+        const uint32_t b = (__byte_perm(v, 0, 0x4342) ^ 0x00800080u) | 0x64006400u;
+        dst[2*m    ] = __hmul2(__hsub2(*(const half2 *) &a, c1152), d2);
+        dst[2*m + 1] = __hmul2(__hsub2(*(const half2 *) &b, c1152), d2);
+    }
+}
+
+// 32-bit words in one block pair (64 weights) of a q4_0 / q3_0 / q8_0 K or V cache.
+template<ggml_type type_KV>
+static constexpr __host__ __device__ int flash_attn_ext_f16_pair_words() {
+    return type_KV == GGML_TYPE_Q4_0 ? 9 : (type_KV == GGML_TYPE_Q3_0 ? 7 : 17);
+}
+
+// Dequantizes one block pair, read as aligned words w, into 32 half2 at dst.
+template<ggml_type type_KV>
+static __device__ __forceinline__ void flash_attn_ext_f16_store_pair_q(half2 * const __restrict__ dst, const uint32_t * const w) {
+    constexpr int bs = 32;
+    if constexpr (type_KV == GGML_TYPE_Q4_0) {
+        // block 0: d = bytes 0-1, qs = bytes 2-17. block 1: d = bytes 18-19, qs = bytes 20-35 (= w5..w8).
+        const float d0 = __half2float(__ushort_as_half((unsigned short) (w[0] & 0xFFFF)));
+        const float d1 = __half2float(__ushort_as_half((unsigned short) (w[4] >> 16)));
+        flash_attn_ext_f16_store_q4_0_block(dst, d0,
+            __byte_perm(w[0], w[1], 0x5432), __byte_perm(w[1], w[2], 0x5432),
+            __byte_perm(w[2], w[3], 0x5432), __byte_perm(w[3], w[4], 0x5432));
+        flash_attn_ext_f16_store_q4_0_block(dst + bs/2, d1, w[5], w[6], w[7], w[8]);
+    } else if constexpr (type_KV == GGML_TYPE_Q3_0) {
+        // block 0: d = bytes 0-1, low bits = bytes 2-9, high bits = bytes 10-13.
+        // block 1: d = bytes 14-15, low bits = bytes 16-23 (= w4, w5), high bits = bytes 24-27 (= w6).
+        const float d0 = __half2float(__ushort_as_half((unsigned short) (w[0] & 0xFFFF)));
+        const float d1 = __half2float(__ushort_as_half((unsigned short) (w[3] >> 16)));
+        flash_attn_ext_f16_store_q3_0_block(dst, d0,
+            __byte_perm(w[0], w[1], 0x5432), __byte_perm(w[1], w[2], 0x5432), __byte_perm(w[2], w[3], 0x5432));
+        flash_attn_ext_f16_store_q3_0_block(dst + bs/2, d1, w[4], w[5], w[6]);
+    } else {
+        // block 0: d = bytes 0-1, qs = bytes 2-33. block 1: d = bytes 34-35, qs = bytes 36-67 (= w9..w16).
+        const float d0 = __half2float(__ushort_as_half((unsigned short) (w[0] & 0xFFFF)));
+        const float d1 = __half2float(__ushort_as_half((unsigned short) (w[8] >> 16)));
+        uint32_t q0[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            q0[k] = __byte_perm(w[k], w[k + 1], 0x5432);
+        }
+        flash_attn_ext_f16_store_q8_0_block(dst,        d0, q0);
+        flash_attn_ext_f16_store_q8_0_block(dst + bs/2, d1, w + 9);
+    }
+}
+
+// Loads a [nbatch_fa x ne] tile of a q4_0 / q8_0 / q3_0 K or V cache and dequantizes it into the F16 shared tile, in
+// the same layout the F16 loader produces. KV points at byte 0 of tile row 0, e0 / ne are the element offset and count
+// within a row (multiples of 64), stride_KV is the row stride in bytes. Each thread handles two adjacent blocks
+// (64 weights): a q4_0 pair is 36 bytes, a q8_0 pair 68 bytes and a q3_0 pair 28 bytes, all 4-byte aligned at even
+// block offsets, so the pair is read as aligned 32-bit words and the odd block's bytes are realigned with byte permutes.
+template<ggml_type type_KV, int stride_tile, int nwarps, int nbatch_fa, bool oob_check>
+static __device__ __forceinline__ void flash_attn_ext_f16_load_tile_q(
+        const char * const __restrict__ KV, half2 * const __restrict__ tile_KV,
+        const int e0, const int ne, const int stride_KV, const int i_sup) {
+    static_assert(type_KV == GGML_TYPE_Q4_0 || type_KV == GGML_TYPE_Q8_0 || type_KV == GGML_TYPE_Q3_0, "unsupported quantized K/V type");
+    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+    constexpr int nthreads  = nwarps*warp_size;
+    constexpr int bs        = 32;                                 // weights per block, all types
+    constexpr int ts        = type_KV == GGML_TYPE_Q4_0 ? 18 : (type_KV == GGML_TYPE_Q3_0 ? 14 : 34); // bytes per block
+    constexpr int nwords    = 2*ts/4;                             // 32-bit words per block pair: 9, 7 or 17
+    static_assert((2*ts) % 4 == 0, "block pair is not word aligned");
+
+    const int pairs_per_row = ne / (2*bs);
+    const int ntotal        = nbatch_fa * pairs_per_row;
+
+    for (int t = threadIdx.y*warp_size + threadIdx.x; t < ntotal; t += nthreads) {
+        const int i  = t / pairs_per_row;
+        const int p  = t - i*pairs_per_row;
+        half2 * dst = tile_KV + i*stride_tile + p*bs; // 2 blocks = 64 weights = 32 half2 per pair
+
+        if (oob_check && i >= i_sup) {
+#pragma unroll
+            for (int k = 0; k < bs; ++k) {
+                dst[k] = make_half2(0.0f, 0.0f);
+            }
+            continue;
+        }
+
+        const uint32_t * src = (const uint32_t *) (KV + int64_t(i)*stride_KV + ((e0 + p*2*bs)/bs)*ts);
+        uint32_t w[nwords];
+#pragma unroll
+        for (int k = 0; k < nwords; ++k) {
+            w[k] = __ldg(src + k);
+        }
+        flash_attn_ext_f16_store_pair_q<type_KV>(dst, w);
+    }
+}
+
+// The two halves of flash_attn_ext_f16_load_tile_q for a full row tile (e0 = 0, ne elements): fetch reads the words of
+// each thread's block pairs into registers, store dequantizes them into the F16 shared tile. Between the two calls the
+// loads stay in flight, so other work can hide their latency.
+template<ggml_type type_KV, int nwarps, int nbatch_fa, int ne>
+static constexpr __device__ int flash_attn_ext_f16_pair_slots() {
+    constexpr int nthreads = nwarps*ggml_cuda_get_physical_warp_size();
+    return (nbatch_fa*(ne/64) + nthreads - 1) / nthreads;
+}
+
+template<ggml_type type_KV, int nwarps, int nbatch_fa, int ne, bool oob_check, int ns, int nw>
+static __device__ __forceinline__ void flash_attn_ext_f16_fetch_tile_q(
+        const char * const __restrict__ KV, uint32_t (&w)[ns][nw], const int stride_KV, const int i_sup) {
+    constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
+    constexpr int nthreads      = nwarps*warp_size;
+    constexpr int ts            = type_KV == GGML_TYPE_Q4_0 ? 18 : (type_KV == GGML_TYPE_Q3_0 ? 14 : 34);
+    constexpr int pairs_per_row = ne/64;
+    constexpr int ntotal        = nbatch_fa*pairs_per_row;
+    static_assert(nw == flash_attn_ext_f16_pair_words<type_KV>(), "bad word count");
+#pragma unroll
+    for (int s = 0; s < ns; ++s) {
+        const int t = s*nthreads + threadIdx.y*warp_size + threadIdx.x;
+        const int i = t / pairs_per_row;
+        const int p = t - i*pairs_per_row;
+        if ((ntotal % nthreads != 0 && t >= ntotal) || (oob_check && i >= i_sup)) {
+            continue;
+        }
+        const uint32_t * src = (const uint32_t *) (KV + int64_t(i)*stride_KV + 2*p*ts);
+#pragma unroll
+        for (int k = 0; k < nw; ++k) {
+            w[s][k] = __ldg(src + k);
+        }
+    }
+}
+
+template<ggml_type type_KV, int stride_tile, int nwarps, int nbatch_fa, int ne, bool oob_check, int ns, int nw>
+static __device__ __forceinline__ void flash_attn_ext_f16_store_tile_q(
+        half2 * const __restrict__ tile_KV, const uint32_t (&w)[ns][nw], const int i_sup) {
+    constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
+    constexpr int nthreads      = nwarps*warp_size;
+    constexpr int pairs_per_row = ne/64;
+    constexpr int ntotal        = nbatch_fa*pairs_per_row;
+#pragma unroll
+    for (int s = 0; s < ns; ++s) {
+        const int t = s*nthreads + threadIdx.y*warp_size + threadIdx.x;
+        const int i = t / pairs_per_row;
+        const int p = t - i*pairs_per_row;
+        if (ntotal % nthreads != 0 && t >= ntotal) {
+            continue;
+        }
+        half2 * dst = tile_KV + i*stride_tile + p*32;
+        if (oob_check && i >= i_sup) {
+#pragma unroll
+            for (int k = 0; k < 32; ++k) {
+                dst[k] = make_half2(0.0f, 0.0f);
+            }
+            continue;
+        }
+        flash_attn_ext_f16_store_pair_q<type_KV>(dst, w[s]);
+    }
+}
+
 
 template<int stride_tile, bool swz, int nwarps, int nbatch_fa, bool use_cp_async, bool oob_check, bool use_sparse>
 static __device__ __forceinline__ void flash_attn_ext_f16_load_tile(

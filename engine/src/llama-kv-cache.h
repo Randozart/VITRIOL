@@ -20,7 +20,7 @@ struct llama_context;
 
 class llama_kv_cache : public llama_memory_i {
     friend class llama_kv_cache_context;
-public:
+  public:
     struct stream_copy_info {
         bool empty() const {
             assert(ssrc.size() == sdst.size());
@@ -41,8 +41,8 @@ public:
         uint32_t s0;
         uint32_t s1;
 
-        std::vector<llama_seq_id> strm; // [ns]
-        std::vector<idx_vec_t>    idxs; // [ns]
+        std::vector<llama_seq_id> strm;  // [ns]
+        std::vector<idx_vec_t>    idxs;  // [ns]
 
         uint32_t head() const {
             GGML_ASSERT(idxs.size() == 1);
@@ -63,17 +63,11 @@ public:
             return idxs[0].size();
         }
 
-        size_t n_stream() const {
-            return strm.size();
-        }
+        size_t n_stream() const { return strm.size(); }
 
-        bool empty() const {
-            return idxs.empty();
-        }
+        bool empty() const { return idxs.empty(); }
 
-        void clear() {
-            idxs.clear();
-        }
+        void clear() { idxs.clear(); }
 
         // check if indices are contiguous starting from head()
         bool is_contiguous() const {
@@ -98,25 +92,24 @@ public:
     // TODO: refactor the memory instances to not depend on `llama_model`
     //       instead pass all necessary info (e.g. hparams, dev layers, arch, etc.) directly
     //       likely through `struct llama_memory_params`
-    llama_kv_cache(
-            const llama_model & model,
-          const llama_hparams & hparams,
-                    ggml_type   type_k,
-                    ggml_type   type_v,
-                         bool   v_trans,
-                         bool   offload,
-                         bool   unified,
-                     uint32_t   kv_size,
-                     uint32_t   n_seq_max,
-                     uint32_t   n_pad,
-                     uint32_t   n_swa,
-               llama_swa_type   swa_type,
-               llama_memory_t   mem_other,
-        const layer_filter_cb & filter,
-        const  layer_reuse_cb & reuse,
-        const  layer_share_cb & share,
-        // a model can hold more than one cache, so the tensor names have to stay unique
-                 const char *   name_tag = "");
+    llama_kv_cache(const llama_model &     model,
+                   const llama_hparams &   hparams,
+                   ggml_type               type_k,
+                   ggml_type               type_v,
+                   bool                    v_trans,
+                   bool                    offload,
+                   bool                    unified,
+                   uint32_t                kv_size,
+                   uint32_t                n_seq_max,
+                   uint32_t                n_pad,
+                   uint32_t                n_swa,
+                   llama_swa_type          swa_type,
+                   llama_memory_t          mem_other,
+                   const layer_filter_cb & filter,
+                   const layer_reuse_cb &  reuse,
+                   const layer_share_cb &  share,
+                   // a model can hold more than one cache, so the tensor names have to stay unique
+                   const char *            name_tag = "");
 
     ~llama_kv_cache() = default;
 
@@ -124,10 +117,7 @@ public:
     // llama_memory_i
     //
 
-    llama_memory_context_ptr init_batch(
-            llama_batch_allocr & balloc,
-            uint32_t n_ubatch,
-            bool embd_all) override;
+    llama_memory_context_ptr init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) override;
 
     llama_memory_context_ptr init_full() override;
 
@@ -137,11 +127,11 @@ public:
 
     void clear(bool data) override;
 
-    bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
-    void seq_cp  (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) override;
-    void seq_keep(llama_seq_id seq_id)                                                          override;
-    void seq_add (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1, llama_pos shift) override;
-    void seq_div (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1, int d) override;
+    bool seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) override;
+    void seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) override;
+    void seq_keep(llama_seq_id seq_id) override;
+    void seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) override;
+    void seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, int d) override;
 
     llama_pos seq_pos_min(llama_seq_id seq_id) const override;
     llama_pos seq_pos_max(llama_seq_id seq_id) const override;
@@ -151,13 +141,13 @@ public:
     // state write/load
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
-    void state_read (llama_io_read_i  & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) override;
+    void state_read(llama_io_read_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) override;
 
     //
     // llama_kv_cache specific API
     //
 
-    uint32_t get_size()     const;
+    uint32_t get_size() const;
     uint32_t get_n_stream() const;
 
     bool get_has_shift() const;
@@ -166,7 +156,7 @@ public:
     ggml_type type_v() const;
 
     std::vector<uint32_t> get_layer_ids() const;
-    ggml_tensor * get_k_storage(int32_t il) const;
+    ggml_tensor *         get_k_storage(int32_t il) const;
 
     const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
 
@@ -174,12 +164,11 @@ public:
     // a cache that mirrors another one (the qwen4exp indexer) must not search for its own cells: two searches agree only by luck
     //   sinfos_out: if set, filled with the layout used; a stream with no cells leaves an empty entry
     //   sinfos_in : if set, the layout to use instead of searching. one entry per stream, cell count must match the blob
-    void state_read_sinfo(
-            llama_io_read_i & io,
-               llama_seq_id   seq_id,
-      llama_state_seq_flags   flags,
-          slot_info_vec_t *   sinfos_out,
-    const slot_info_vec_t *   sinfos_in);
+    void state_read_sinfo(llama_io_read_i &       io,
+                          llama_seq_id            seq_id,
+                          llama_state_seq_flags   flags,
+                          slot_info_vec_t *       sinfos_out,
+                          const slot_info_vec_t * sinfos_in);
 
     //
     // graph_build API
@@ -187,13 +176,24 @@ public:
 
     uint32_t get_n_kv(const slot_info & sinfo) const;
 
+    // Inkling 2 banded attention: number of leading KV cells whose positions are contiguous with the ubatch tail (0 = not eligible)
+    uint32_t get_n_kv_pos_contiguous(const slot_info & sinfo, const llama_ubatch & ubatch) const;
+
     // get views of the current state of the cache
     ggml_tensor * get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
     ggml_tensor * get_v(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
 
     // store k_cur and v_cur in the cache based on the provided head location
-    ggml_tensor * cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * k_idxs, int32_t il, const slot_info & sinfo) const;
-    ggml_tensor * cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * v_idxs, int32_t il, const slot_info & sinfo) const;
+    ggml_tensor * cpy_k(ggml_context *    ctx,
+                        ggml_tensor *     k_cur,
+                        ggml_tensor *     k_idxs,
+                        int32_t           il,
+                        const slot_info & sinfo) const;
+    ggml_tensor * cpy_v(ggml_context *    ctx,
+                        ggml_tensor *     v_cur,
+                        ggml_tensor *     v_idxs,
+                        int32_t           il,
+                        const slot_info & sinfo) const;
 
     //
     // preparation API
@@ -259,7 +259,7 @@ public:
 
     void set_input_k_shift(ggml_tensor * dst) const;
 
-    void set_input_kq_mask   (ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const;
+    void set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const;
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     // inkling2: raw query-to-cell distance, clamped to extent (extent for empty/future/far cells)
     void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
@@ -278,8 +278,8 @@ public:
     // note: used by n-gram input embeddings
     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
 
-private:
-    const llama_model & model;
+  private:
+    const llama_model &   model;
     const llama_hparams & hparams;
 
     struct kv_layer {
@@ -347,13 +347,13 @@ private:
     ggml_tensor * v_probe_acc     = nullptr;
     ggml_tensor * v_probe_out     = nullptr;
     bool          v_probe_pending = false;
-    uint32_t      v_probe_layers  = 0;   // layers scored this pass
-    uint32_t      v_probe_strm    = 0;   // kv stream of the scored sequence
-    uint64_t      v_evicted_total = 0;   // cells ejected since boot
+    uint32_t      v_probe_layers  = 0;  // layers scored this pass
+    uint32_t      v_probe_strm    = 0;  // kv stream of the scored sequence
+    uint64_t      v_evicted_total = 0;  // cells ejected since boot
 
     // cooperative-VRAM policy (see vitriol_policy_set)
-    std::atomic<float>   v_floor_sc {0.0f};
-    std::atomic<int32_t> v_protect {2048};
+    std::atomic<float>   v_floor_sc{ 0.0f };
+    std::atomic<int32_t> v_protect{ 2048 };
 
     // eager sweep for one stream; server thread only (mutates cells)
     uint32_t vitriol_sweep_stream(uint32_t s, float floor_sc, int32_t protect);
@@ -368,37 +368,39 @@ private:
     size_t size_k_bytes() const;
     size_t size_v_bytes() const;
 
-    ggml_tensor * build_rope_shift(
-            const llama_cparams & cparams,
-                   ggml_context * ctx,
-                    ggml_tensor * cur,
-                    ggml_tensor * shift,
-                    ggml_tensor * rot,
-                    ggml_tensor * factors,
-                          float   freq_base,
-                          float   freq_scale,
-                       uint32_t   il) const;
+    ggml_tensor * build_rope_shift(const llama_cparams & cparams,
+                                   ggml_context *        ctx,
+                                   ggml_tensor *         cur,
+                                   ggml_tensor *         shift,
+                                   ggml_tensor *         rot,
+                                   ggml_tensor *         factors,
+                                   float                 freq_base,
+                                   float                 freq_scale,
+                                   uint32_t              il) const;
 
-    ggml_cgraph * build_graph_shift(
-               llm_graph_result * res,
-                  llama_context * lctx) const;
+    ggml_cgraph * build_graph_shift(llm_graph_result * res, llama_context * lctx) const;
 
     struct cell_ranges_t {
         uint32_t strm;
 
-        std::vector<std::pair<uint32_t, uint32_t>> data; // ranges, from inclusive, to exclusive
+        std::vector<std::pair<uint32_t, uint32_t>> data;  // ranges, from inclusive, to exclusive
     };
 
     void state_write_meta(llama_io_write_i & io, const cell_ranges_t & cr, llama_seq_id seq_id = -1) const;
     void state_write_data(llama_io_write_i & io, const cell_ranges_t & cr) const;
 
     // sinfo_in, when set, replaces the find_slot call: the cells are given by the caller
-    bool state_read_meta(llama_io_read_i & io, uint32_t strm, uint32_t cell_count,       slot_info & sinfo, llama_seq_id dest_seq_id = -1, const slot_info * sinfo_in = nullptr);
+    bool state_read_meta(llama_io_read_i & io,
+                         uint32_t          strm,
+                         uint32_t          cell_count,
+                         slot_info &       sinfo,
+                         llama_seq_id      dest_seq_id = -1,
+                         const slot_info * sinfo_in    = nullptr);
     bool state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo);
 };
 
 class llama_kv_cache_context : public llama_memory_context_i {
-public:
+  public:
     // some shorthands
     using slot_info_vec_t  = llama_kv_cache::slot_info_vec_t;
     using stream_copy_info = llama_kv_cache::stream_copy_info;
@@ -407,21 +409,13 @@ public:
     llama_kv_cache_context(llama_memory_status status);
 
     // used to create a full-cache context
-    llama_kv_cache_context(
-            llama_kv_cache * kv);
+    llama_kv_cache_context(llama_kv_cache * kv);
 
     // used to create an update context
-    llama_kv_cache_context(
-            llama_kv_cache * kv,
-            llama_context * lctx,
-            bool do_shift,
-            stream_copy_info sc_info);
+    llama_kv_cache_context(llama_kv_cache * kv, llama_context * lctx, bool do_shift, stream_copy_info sc_info);
 
     // used to create a batch processing context from a batch
-    llama_kv_cache_context(
-            llama_kv_cache * kv,
-            slot_info_vec_t sinfos,
-            std::vector<llama_ubatch> ubatches);
+    llama_kv_cache_context(llama_kv_cache * kv, slot_info_vec_t sinfos, std::vector<llama_ubatch> ubatches);
 
     virtual ~llama_kv_cache_context();
 
@@ -429,7 +423,7 @@ public:
     // llama_memory_context_i
     //
 
-    bool next()  override;
+    bool next() override;
     bool apply() override;
 
     llama_memory_status  get_status() const override;
@@ -440,6 +434,7 @@ public:
     //
 
     uint32_t get_n_kv() const;
+    uint32_t get_n_kv_pos_contiguous() const;
 
     // VITRIOL: current fill ratio (used/size) of the active stream's cells,
     // in [0,1]. Used by the attention probe to skip scoring while the cache
@@ -479,8 +474,8 @@ public:
     void set_input_k_idxs(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     void set_input_v_idxs(ggml_tensor * dst, const llama_ubatch * ubatch) const;
 
-    void set_input_k_shift   (ggml_tensor * dst) const;
-    void set_input_kq_mask   (ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const;
+    void set_input_k_shift(ggml_tensor * dst) const;
+    void set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const;
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     // inkling2: raw query-to-cell distance, clamped to extent (extent for empty/future/far cells)
     void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
@@ -491,11 +486,11 @@ public:
     // see llama_kv_cache::get_prev_tokens()
     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
 
-private:
+  private:
     llama_memory_status status;
 
     llama_kv_cache * kv;
-    llama_context * lctx;
+    llama_context *  lctx;
 
     //
     // update context

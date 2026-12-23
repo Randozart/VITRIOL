@@ -574,6 +574,7 @@ enum ggml_op {
     GGML_OP_FILL,
 
     GGML_OP_FLASH_ATTN_EXT,
+    GGML_OP_FLASH_ATTN_EXT_BANDED,
     GGML_OP_FLASH_ATTN_BACK,
     GGML_OP_SSM_CONV,
     GGML_OP_SSM_SCAN,
@@ -2163,6 +2164,42 @@ GGML_API struct ggml_tensor * ggml_flash_attn_ext(struct ggml_context * ctx,
                                                   float                 scale,
                                                   float                 max_bias,
                                                   float                 logit_softcap);
+
+// flash attention with an additive banded relative-position bias, applied after scale, no dense bias tensor:
+//   rel_logits: [rel_extent, n_head, n_batch, ne3]; rel_dist = q_idx + (n_kv - n_batch) - kv_idx
+//   score += rel_logits[rel_dist, head, q_idx, batch] iff 0 <= rel_dist < rel_extent
+// sinks (ggml_flash_attn_ext_add_sinks) may be per head [n_head] or per query [n_head, n_batch, 1 or ne3]
+// k / v have ne3 = q's ne3 or 1 (one K/V for every batch b: a unified cache with the sequence check of the
+// token positions below)
+GGML_API struct ggml_tensor * ggml_flash_attn_ext_banded(struct ggml_context * ctx,
+                                                         struct ggml_tensor *  q,
+                                                         struct ggml_tensor *  k,
+                                                         struct ggml_tensor *  v,
+                                                         struct ggml_tensor *  mask,
+                                                         struct ggml_tensor *  rel_logits,
+                                                         float                 scale,
+                                                         int64_t               rel_extent);
+
+// implicit mask of a banded op (no mask tensor, src[3] NULL): cell kv_idx is visible for query q_idx iff
+// 0 <= rel_dist < window (rel_dist as above); INT32_MAX = causal, the window size for sliding-window layers.
+// 0 (the default) = the mask tensor decides. Stored in op_params[4].
+GGML_API void    ggml_flash_attn_ext_banded_set_window(struct ggml_tensor * a, int32_t window);
+GGML_API int32_t ggml_flash_attn_ext_banded_get_window(const struct ggml_tensor * a);
+
+// token positions for a banded op over a K/V view whose cell order does not follow position (a ring cache):
+//   pos_q  I32 [n_batch, n_stream]: the position of each query      (src[7])
+//   pos_kv I32 [n_kv,    n_stream]: the position held by each cell, -1 for an empty cell (src[5])
+// then rel_dist = pos_q[q_idx] - pos_kv[kv_idx] replaces the tail rule above; a cell is visible iff
+// pos_kv >= 0 and 0 <= rel_dist < window. Needs the implicit window (set_window > 0, no mask tensor).
+// The stream of batch b is b % n_stream.
+// the band bias from its factors instead of rel_logits: rel(d, head, q) = sum_c table[c, d] * rcur[c, head, q]
+//   table F32 or F16 [d_rel, rel_extent] (src[6]), rcur F32 [d_rel, n_head, n_batch, 1] (src[8])
+GGML_API void ggml_flash_attn_ext_banded_set_rel_factors(struct ggml_tensor * a,
+                                                         struct ggml_tensor * table,
+                                                         struct ggml_tensor * rcur);
+GGML_API void ggml_flash_attn_ext_banded_set_pos(struct ggml_tensor * a,
+                                                 struct ggml_tensor * pos_q,
+                                                 struct ggml_tensor * pos_kv);
 
 GGML_API void ggml_flash_attn_ext_set_prec(struct ggml_tensor * a, enum ggml_prec prec);
 

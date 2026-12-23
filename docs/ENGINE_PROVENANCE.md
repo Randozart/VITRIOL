@@ -60,6 +60,7 @@ Per-change rationale lives in `.opencode/plans/` and per-file
 | 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; `common/chat.cpp` Inkling 2 stray-call postprocessor ports TensorFold `inkling_reply.zig`, Apache-2.0, Copyright 2026 TensorFold contributors) | Inkling 2 chat/tokenizer contract: `<|content_model_end_sampling|>` EOG entry (`src/llama-vocab.cpp`), Inkling 2 specialized PEG parser (`common_chat_params_init_inkling`), `common_chat_templates_effort_is_thinking_switch`, preserved tokens/delimiters/reasoning-effort switch, server reasoning-effort handling and `inkling_stray_calls` plumbing | `common/chat.cpp`, `common/chat.h`, `tools/server/server-common.cpp`, `tools/server/server-schema.cpp`, `src/llama-vocab.cpp` |
 | 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; Escha GEMV arithmetic from exllamav3, MIT, Copyright (c) 2025 Turboderp) | Routed Escha MoE prefill path (`escha_moe_prefill_kernel`, one expert block, 32/64 rows, tensor-core MMA) and routed GEMV path (`ggml_cuda_escha_moe_gemv`, 8-row chunks), dispatch from `ggml_cuda_op_escha_moe` before the fallback block kernels; `GGML_ESCHA_MOE_PREFILL`/`GGML_ESCHA_MOE_GEMV` switches | `ggml/src/ggml-cuda/escha-moe-prefill.{cu,cuh}`, `ggml/src/ggml-cuda/escha-gemv.{cu,cuh}`, `ggml/src/ggml-cuda/escha-moe.cu` |
 | 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; adapted from Unsloth llama.cpp mix `b12588-mix-c0c3de8`, MIT | Inkling 2 fused ops on CUDA: `GGML_OP_L2_CLIP`, `GGML_OP_INKLING_CONV`, `GGML_OP_INKLING_MIX`, `GGML_OP_INKLING_LOOP_GATE`, and `GGML_GLU_OP_SITU`/`ggml_situ_split`; `inkling2.cpp` graph uses fused paths with `LLAMA_INKLING_FUSED` mask (default 15) and `LLAMA_SITU_UNFUSED` A/B fallback | `ggml/include/ggml.h`, `ggml/src/ggml.c`, `ggml/src/ggml-cuda/{l2clip,inkling-conv,inkling-mix,inkling-loop-gate}.{cu,cuh}`, `ggml/src/ggml-cuda/{unary.cu,unary.cuh,ggml-cuda.cu}`, `src/models/inkling2.cpp` |
+| 2026-12-23 | Kintsugi-Inkling-2-Mini v1.0.2 engine-src `de9d7a669` (MIT; adapted from Unsloth llama.cpp mix `b12588-mix-c0c3de8`, MIT) | Banded relative-position flash attention (`GGML_OP_FLASH_ATTN_EXT_BANDED`, builders/setters, CUDA prefill/decode kernels `fattn-banded*`, quant tile helper additions in `fattn-mma-f16.cuh`), KV contiguous-position helper `get_n_kv_pos_contiguous`, and `inkling2.cpp` global-attention banded path for ubatches >32; VITRIOL direct-host tier reads keep the in-place VA (tier staging hooks return no-op/nullptr). | `ggml/include/ggml.h`, `ggml/src/ggml.c`, `ggml/src/ggml-cuda/{fattn-banded.cu,fattn-banded.cuh,fattn-banded-dec.cu,fattn-banded-dec.cuh,fattn-mma-f16.cuh,ggml-cuda.cu}`, `src/llama-graph.{cpp,h}`, `src/llama-kv-cache.{cpp,h}`, `src/models/inkling2.cpp` |
 
 Rationale for porting: Qwen4/engram models ship the 20B per-layer embedding
 table (the "engram") as a separate GGUF at a different precision, so the
@@ -96,3 +97,12 @@ the same reference `de9d7a669` (MIT; exllamav3 GEMV kernels MIT, Turboderp attri
 retained in `escha-gemv.cu`). Same-bits-per-row contract pinned by the reference
 `test-escha-moe --invariant` design; local gate: `ctest -R escha`, fixed-prompt parity
 between old fallback (env-disabled) and new paths, plus GPU1 benchmark.
+
+Rationale for the fused Inkling ops and banded attention: the reference engine's Inkling
+module fuses clip/conv/mix/loop-gate and SITU into single kernels (1 kernel per MoE call
+instead of 9-11), and replaces the dense per-head relative-position bias at prefill with
+banded attention kernels that build/apply the band bias without the n_kv×n_tokens×heads
+tensor. Ported from `de9d7a669` (MIT; Unsloth mix MIT). Our fork's tiered KV maps host
+pages directly into the CUDA VA, so the reference copy-engine staging hooks are stubbed
+and the banded kernels read the VA in place. Verified by fixed-prompt SHA parity across
+`ubatch` 32/128/256/512 (204,800 context, q4_0 KV, GPU1) and existing ctest gates.

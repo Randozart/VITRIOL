@@ -12249,6 +12249,90 @@ void ggml_compute_forward_escha_mul_mat(
     }
 }
 
+// ggml_compute_forward_escha_moe
+//
+// MoE sibling of ggml_compute_forward_escha_mul_mat: one row is one
+// (token, expert slot) pair and the rotations are per expert.
+
+void ggml_compute_forward_escha_moe(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * code = dst->src[0];
+    const ggml_tensor * rin  = dst->src[1];
+    const ggml_tensor * rout = dst->src[2];
+    const ggml_tensor * lut  = dst->src[3];
+    const ggml_tensor * dep  = dst->src[4];
+    const ggml_tensor * x    = dst->src[5];
+    const ggml_tensor * ids  = dst->src[6];
+
+    const int64_t nct           = code->ne[1];
+    const int64_t nit           = code->ne[2];
+    const int64_t OC            = nct*16;
+    const int64_t IC            = nit*16;
+    const int64_t tile_stride   = code->ne[0];
+    const int64_t expert_stride = nit*nct*tile_stride;
+
+    ggml_escha_geom g = {
+        /*.code        =*/ (const int16_t *) code->data,
+        /*.dep         =*/ (const int16_t *) dep->data,
+        /*.nct         =*/ nct,
+        /*.nit         =*/ nit,
+        /*.tile_stride =*/ tile_stride,
+    };
+
+    const ggml_fp16_t * rin_d  = (const ggml_fp16_t *) rin->data;
+    const ggml_fp16_t * rout_d = (const ggml_fp16_t *) rout->data;
+
+    // lut stays a src so an existing file still loads and a codebook other than A
+    // can be added without a format change; codebook A is computed, not read.
+    GGML_UNUSED(lut);
+
+    const int64_t n_ids = ids->ne[0];
+    const int64_t nrows = n_ids*ids->ne[1];
+
+    const int64_t dr = (nrows + params->nth - 1)/params->nth;
+    const int64_t r0 = dr*params->ith;
+    const int64_t r1 = MIN(r0 + dr, nrows);
+
+    float * wdata = (float *) params->wdata + (IC + OC + 256)*params->ith;
+    float * u     = wdata;
+    float * acc   = u   + IC;
+    float * tile  = acc + OC;
+
+    for (int64_t ir = r0; ir < r1; ++ir) {
+        const int64_t it = ir / n_ids;
+        const int64_t is = ir % n_ids;
+
+        const int32_t e = *(const int32_t *) ((const char *) ids->data + is*ids->nb[0] + it*ids->nb[1]);
+        GGML_ASSERT(e >= 0 && e < code->ne[3]);
+
+        const float * xr = (const float *) ((const char *) x->data + (is % x->ne[1])*x->nb[1] + it*x->nb[2]);
+
+        const ggml_fp16_t * rin_e  = rin_d  + e*IC;
+        const ggml_fp16_t * rout_e = rout_d + e*OC;
+
+        for (int64_t i = 0; i < IC; ++i) {
+            u[i] = xr[i]*GGML_CPU_FP16_TO_FP32(rin_e[i]);
+        }
+        ggml_escha_hadamard_128(u, IC);
+
+        memset(acc, 0, OC*sizeof(float));
+
+        const int16_t * code_e = (const int16_t *) code->data + e*expert_stride;
+        for (int64_t i = 0; i < nit; ++i) {
+            g.code = code_e + i*nct*g.tile_stride;
+            ggml_escha_acc_slice(g, u + i*16, acc, tile);
+        }
+
+        ggml_escha_hadamard_128(acc, OC);
+
+        float * out = (float *) ((char *) dst->data + is*dst->nb[1] + it*dst->nb[2]);
+        for (int64_t c = 0; c < OC; ++c) {
+            out[c] = acc[c]*GGML_CPU_FP16_TO_FP32(rout_e[c]);
+        }
+    }
+}
+
 // ggml_compute_forward_lightning_indexer
 
 void ggml_compute_forward_lightning_indexer(

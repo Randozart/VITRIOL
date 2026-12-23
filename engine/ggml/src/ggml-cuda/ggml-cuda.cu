@@ -2703,6 +2703,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_GATED_DELTA_NET:
             ggml_cuda_op_gated_delta_net(ctx, dst);
             break;
+        case GGML_OP_ESCHA_MOE:
+            ggml_cuda_op_escha_moe(ctx, dst);
+            break;
         case GGML_OP_ESCHA_MUL_MAT:
             ggml_cuda_op_escha_mul_mat(ctx, dst);
             break;
@@ -6099,6 +6102,7 @@ static bool ggml_backend_cuda_device_supports_op_inner(ggml_backend_dev_t dev, c
         case GGML_OP_GATED_LINEAR_ATTN:
         case GGML_OP_RWKV_WKV7:
             return true;
+        case GGML_OP_ESCHA_MOE:
         case GGML_OP_ESCHA_MUL_MAT:
             // Escha decode needs I16 code + F16 rotations/tables; every backend
             // that gets here has them, but the op is CUDA-only for now.

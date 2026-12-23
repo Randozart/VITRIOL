@@ -1039,31 +1039,11 @@ const struct ggml_tensor * llama_model_loader::check_tensor_dims(
 }
 
 // checks if the weight tensor can be used with the specified buffer type and device
-static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w, ggml_op op, ggml_backend_buffer_type_t buft, ggml_backend_dev_t dev) {
+static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w, ggml_op op, ggml_backend_buffer_type_t buft, ggml_backend_dev_t dev, const char * suffix = nullptr) {
     GGML_ASSERT(w != nullptr);
 
     if (op == GGML_OP_NONE) {
         return true;
-    }
-
-    // A coded projection's tensors are declared under their arch name -- attn_q.escha_code,
-    // attn_q.escha_rin -- so llama.cpp infers GGML_OP_MUL_MAT from the name and probes a
-    // matmul against an I16 weight. No backend accepts that, the probe answers "no", and
-    // every coded weight lands in CPU_Mapped: 9.8 GB of a 10.5 GB model ran on the CPU
-    // while -ngl 99 reported 66/66 layers offloaded. Reclassify by element type before the
-    // probe so the question asked is the one the graph will actually execute.
-    //
-    // I16 is unambiguous: the dense path never uses it for a matmul weight. The fp16
-    // rotations need a guard because a 1-D fp16 tensor is otherwise possible -- but a 1-D
-    // *matmul* weight whose length is a multiple of the 128-wide Hadamard block, and is
-    // not the 65536-entry codebook, does not occur outside this format.
-    if (op == GGML_OP_MUL_MAT) {
-        const int w_nd = ggml_n_dims(w);
-        const bool coded = w->type == GGML_TYPE_I16
-                        || (w->type == GGML_TYPE_F16 && w_nd == 1 && w->ne[0] % 128 == 0 && w->ne[0] != 65536);
-        if (coded) {
-            op = GGML_OP_ESCHA_MUL_MAT;
-        }
     }
 
     // Sized for 8 in the upstream probe. The Escha probe builds up to five substitute
@@ -1106,37 +1086,57 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
             {
                 // The probe has to see w inside the op, otherwise a repacking buffer
                 // type claims the tensor and then refuses the op at graph time.
-                //
-                // Upstream passes the tensor-name suffix in to tell code/rin/rout apart.
-                // This fork's weight_buft_supported has no suffix parameter, so the role
-                // is inferred from w's own type and rank instead. That is enough for the
-                // probe: all it decides is whether this buffer type can back this tensor
-                // for this op, and a shape-valid instantiation answers that. The real
-                // dimensions arrive when the graph is built.
-                const int  nd      = ggml_n_dims(w);
-                const bool is_code = w->type == GGML_TYPE_I16 && nd == 3;
-                const bool is_dep  = w->type == GGML_TYPE_I16 && nd == 2;
-                const bool is_rot  = w->type == GGML_TYPE_F16 && nd == 1 && w->ne[0] != 65536;
+                GGML_ASSERT(suffix != nullptr);
 
-                // A rotation is either [IC] or [OC]; which one is not recoverable from the
-                // shape alone, and does not need to be. Reading it as IC and mirroring the
-                // length into OC keeps the probe shape-valid either way: both lengths are
-                // multiples of 128 for every projection in the format. w cannot stand in for
-                // both rin and rout, because the op asserts each one's element count against
-                // its own dimension and the two are only equal when IC == OC.
-                const int64_t IC = is_code ? w->ne[2]*16 : (is_rot ? w->ne[0] : 2048);
-                const int64_t OC = is_code ? w->ne[1]*16 : (is_rot ? w->ne[0] :  512);
+                const bool is_code = strcmp(suffix, "escha_code") == 0;
+                const bool is_rin  = strcmp(suffix, "escha_rin")  == 0;
+                const bool is_rout = strcmp(suffix, "escha_rout") == 0;
+
+                // dimensions w does not pin down get a shape the op accepts
                 const int64_t n_code = is_code ? w->ne[0] : 32;
+                const int64_t IC     = is_code ? w->ne[2]*16 : (is_rin  ? w->ne[0] : 2048);
+                const int64_t OC     = is_code ? w->ne[1]*16 : (is_rout ? w->ne[0] :  512);
 
-                ggml_tensor * code = is_code ? w : ggml_new_tensor_3d(ctx, GGML_TYPE_I16, n_code, OC/16, IC/16);
-                ggml_tensor * rin  = is_rot  ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, IC);
-                ggml_tensor * rout = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, OC);
-                ggml_tensor * lut  = (w->type == GGML_TYPE_F16 && w->ne[0] == 65536) ? w
+                ggml_tensor * code = is_code ? w : ggml_new_tensor_4d(ctx, GGML_TYPE_I16, n_code, OC/16, IC/16, 1);
+                ggml_tensor * rin  = is_rin  ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, IC);
+                ggml_tensor * rout = is_rout ? w : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, OC);
+                ggml_tensor * lut  = strcmp(suffix, "escha_lut") == 0 ? w
                                    : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, 65536);
-                ggml_tensor * dep  = is_dep  ? w : ggml_new_tensor_2d(ctx, GGML_TYPE_I16, 16, 256);
+                ggml_tensor * dep  = strncmp(suffix, "escha_dep", 9) == 0 ? w
+                                   : ggml_new_tensor_2d(ctx, GGML_TYPE_I16, 16, 256);
 
                 ggml_tensor * b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, IC, 512);
                 op_tensor = ggml_escha_mul_mat(ctx, code, rin, rout, lut, dep, b);
+            } break;
+        case GGML_OP_ESCHA_MOE:
+            {
+                GGML_ASSERT(suffix != nullptr);
+                const int64_t n_ids = hparams.n_expert_used_max();
+                GGML_ASSERT(n_ids > 0);
+
+                const bool is_code = strcmp(suffix, "escha_code") == 0;
+                const bool is_rin  = strcmp(suffix, "escha_rin")  == 0;
+                const bool is_rout = strcmp(suffix, "escha_rout") == 0;
+
+                // dimensions w does not pin down get a shape the op accepts
+                const int64_t n_code = is_code ? w->ne[0] : 32;
+                const int64_t E      = is_code ? w->ne[3]
+                                     : (is_rin || is_rout ? w->ne[1]
+                                                          : (hparams.n_expert > 0 ? hparams.n_expert : 1));
+                const int64_t IC     = is_code ? w->ne[2]*16 : (is_rin  ? w->ne[0] : 2048);
+                const int64_t OC     = is_code ? w->ne[1]*16 : (is_rout ? w->ne[0] :  512);
+
+                ggml_tensor * code = is_code ? w : ggml_new_tensor_4d(ctx, GGML_TYPE_I16, n_code, OC/16, IC/16, E);
+                ggml_tensor * rin  = is_rin  ? w : ggml_new_tensor_2d(ctx, GGML_TYPE_F16, IC, E);
+                ggml_tensor * rout = is_rout ? w : ggml_new_tensor_2d(ctx, GGML_TYPE_F16, OC, E);
+                ggml_tensor * lut  = strcmp(suffix, "escha_lut") == 0 ? w
+                                   : ggml_new_tensor_1d(ctx, GGML_TYPE_F16, 65536);
+                ggml_tensor * dep  = strncmp(suffix, "escha_dep", 9) == 0 ? w
+                                   : ggml_new_tensor_2d(ctx, GGML_TYPE_I16, 16, 256);
+
+                ggml_tensor * b   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, IC, 1, 512);
+                ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_ids, 512);
+                op_tensor = ggml_escha_moe(ctx, code, rin, rout, lut, dep, b, ids);
             } break;
         case GGML_OP_ADD:
             {
@@ -1238,12 +1238,12 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
 }
 
 // find the first buffer type in the list that can use the tensor
-static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, ggml_op op, const buft_list_t * buft_list) {
+static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, ggml_op op, const buft_list_t * buft_list, const char * suffix = nullptr) {
     GGML_ASSERT(!buft_list->empty());
     for (const auto & cur : *buft_list) {
         ggml_backend_dev_t cur_dev = cur.first;
         ggml_backend_buffer_type_t cur_buft = cur.second;
-        if (weight_buft_supported(hparams, tensor, op, cur_buft, cur_dev)) {
+        if (weight_buft_supported(hparams, tensor, op, cur_buft, cur_dev, suffix)) {
             return cur_buft;
         }
     }
@@ -1360,9 +1360,19 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }
 
         // tensors with "bias" suffix are always used with GGML_OP_ADD or GGML_OP_ADD_ID;
-        // embedded-adapter ".lora_a"/".lora_b" tensors are always used with GGML_OP_MUL_MAT_ID
+        // embedded-adapter ".lora_a"/".lora_b" tensors are always used with GGML_OP_MUL_MAT_ID;
+        // ".escha_*" sidecars replace the expert matmul entirely, so they follow the escha op
+        // rather than the MUL_MAT_ID declared for the exps they hang off.
+        // A model is either routed or dense, so n_expert picks the escha flavour. The shared
+        // codec tables carry no suffix and reach here with info.op set to ESCHA_MOE.
+        const bool is_escha_dense = hparams.n_expert == 0;
+
         ggml_op op;
-        if (tn.suffix != nullptr && strcmp(tn.suffix, "bias") == 0) {
+        if (tn.suffix != nullptr && strncmp(tn.suffix, "escha_", 6) == 0) {
+            op = is_escha_dense ? GGML_OP_ESCHA_MUL_MAT : GGML_OP_ESCHA_MOE;
+        } else if (info.op == GGML_OP_ESCHA_MOE && is_escha_dense) {
+            op = GGML_OP_ESCHA_MUL_MAT;
+        } else if (tn.suffix != nullptr && strcmp(tn.suffix, "bias") == 0) {
             op = info.op == GGML_OP_MUL_MAT_ID ? GGML_OP_ADD_ID : GGML_OP_ADD;
         } else if (hparams.router_layer >= 0 && tn.suffix != nullptr &&
                 (strcmp(tn.suffix, "lora_a") == 0 || strcmp(tn.suffix, "lora_b") == 0)) {
@@ -1370,6 +1380,12 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         } else {
             op = info.op;
         }
+
+        // the escha probe needs to know which slot this tensor fills; the shared codec
+        // tables carry no suffix, so fall back to their bare name
+        const char * escha_role = (op == GGML_OP_ESCHA_MOE || op == GGML_OP_ESCHA_MUL_MAT)
+            ? (tn.suffix ? tn.suffix : ggml_get_name(t_meta))
+            : nullptr;
 
         // sanity checks
         if (info.layer == LLM_TENSOR_LAYER_INPUT || info.layer == LLM_TENSOR_LAYER_OUTPUT) {
@@ -1428,7 +1444,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 if (std::regex_search(tensor_name, pattern)) {
                     if (overrides->buft == ggml_backend_cpu_buffer_type()) {
                         // when overriding to a CPU buffer, consider the extra buffer types
-                        buft = select_weight_buft(hparams, t_meta, op, buft_list_cpu);
+                        buft = select_weight_buft(hparams, t_meta, op, buft_list_cpu, escha_role);
                         if (use_mmap) {
                             static std::once_flag once;
                             std::call_once(once, [] {
@@ -1455,13 +1471,13 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // See .opencode/plans/vitriol-tiered-streaming-2026-10-16.md.
         if (!buft && vitriol_loader_stream_mode() && op == GGML_OP_MUL_MAT_ID
                 && tn.str().find("_exps") != std::string::npos) {
-            buft = select_weight_buft(hparams, t_meta, op, buft_list_cpu);
+            buft = select_weight_buft(hparams, t_meta, op, buft_list_cpu, escha_role);
             LLAMA_LOG_WARN("%s: VITRIOL expert routing %s -> %s\n", __func__,
                 tn.str().c_str(), buft ? ggml_backend_buft_name(buft) : "NULL");
         }
 
         if (!buft) {
-            buft = select_weight_buft(hparams, t_meta, op, buft_list);
+            buft = select_weight_buft(hparams, t_meta, op, buft_list, escha_role);
             if (!buft) {
                 throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", tn.str().c_str()));
             }

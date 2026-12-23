@@ -2084,13 +2084,17 @@ struct llama_model_falcon_h1 : public llama_model_base {
 // Adapted to the fork: the graph_nodes_per_tensor() override was dropped because the frozen
 // llama_model_base has no such virtual.
 struct llama_model_inkling2 : public llama_model_base {
+    // 0 = conventional weights; 1 = FFN expert projections are trellis-coded.
+    uint32_t escha_version = 0;
+
     llama_model_inkling2(const struct llama_model_params & params) : llama_model_base(params) {}
 
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
+    void post_arch_tensors(llama_model_loader & ml) override;
 
-    // the layers stored in the file
-    int n_layer_phys() const override { return hparams.n_layer(); }
+    // the layers stored in the file (looped layout: the visits of the core share its weights)
+    int n_layer_phys() const override { return (int) hparams.n_layer_weights(); }
 
     // message controllers of the q, k, v and ffn inputs of a looped layer (inkling2_loop)
     enum { LOOP_CTRL_Q, LOOP_CTRL_K, LOOP_CTRL_V, LOOP_CTRL_FFN, LOOP_CTRL_COUNT };
@@ -2114,6 +2118,8 @@ struct llama_model_inkling2 : public llama_model_base {
                                llm_graph_input_rs * inp,
                                int64_t              offset);
         ggml_tensor * control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl);
+        ggml_tensor * control_layer(ggml_tensor * cur, ggml_tensor * message, const llama_layer & layer, int module);
+        ggml_tensor * build_escha_moe_ffn(ggml_tensor * cur, const llama_layer & layer, int il);
 
       protected:
         // the helpers alone, a derived graph builds its own body

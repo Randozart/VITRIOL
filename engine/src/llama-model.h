@@ -279,6 +279,11 @@ struct llama_layer {
     struct ggml_tensor * attn_res_query   = nullptr;
     struct ggml_tensor * ffn_post_conv    = nullptr;
     struct ggml_tensor * ffn_res_query    = nullptr;
+
+    // inkling2 loop layout (Unsloth mix): per-core-layer message controllers
+    struct ggml_tensor * loop_down[4]     = {};
+    struct ggml_tensor * loop_gain[4]     = {};
+    struct ggml_tensor * loop_forget[4]   = {};
     struct ggml_tensor * attn_q_a_norm    = nullptr;
     struct ggml_tensor * attn_kv_a_norm   = nullptr;
     struct ggml_tensor * attn_sub_norm    = nullptr;
@@ -356,6 +361,10 @@ struct llama_layer {
     llm_escha_exps ffn_gate_escha;
     llm_escha_exps ffn_up_escha;
     llm_escha_exps ffn_down_escha;
+
+    // Escha MoE expert projections (4-D codes, per-expert 2-D rotations)
+    llm_escha_exps ffn_gate_up_exps_escha;
+    llm_escha_exps ffn_down_exps_escha;
 
     llm_escha_exps wq_escha;
     llm_escha_exps wk_escha;
@@ -670,6 +679,10 @@ struct llama_model {
     struct ggml_tensor * escha_lut    = nullptr;
     struct ggml_tensor * escha_dep_k2 = nullptr;
     struct ggml_tensor * escha_dep_k3 = nullptr;
+
+    // inkling2 loop layout (Unsloth mix): cross-pass query rows, 2 per core layer
+    struct ggml_tensor * loop_res_query    = nullptr;
+    struct ggml_tensor * loop_kv_res_query = nullptr;
     struct ggml_tensor * type_embd  = nullptr;
     struct ggml_tensor * pos_embd   = nullptr;
     struct ggml_tensor * tok_norm   = nullptr;

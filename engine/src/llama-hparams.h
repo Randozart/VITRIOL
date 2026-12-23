@@ -74,6 +74,13 @@ struct llama_hparams {
     uint32_t n_layer_all;
     uint32_t n_layer_nextn = 0;
 
+    // inkling2 looped layers (Unsloth's loop layout, llama.cpp mix b12588-mix-c0c3de8):
+    // block_count counts the logical visits; the first n_layer_weights() blocks carry weights
+    uint32_t loop_core_start = 0;
+    uint32_t loop_core_end   = 0;
+    uint32_t loop_n_pass     = 0;
+    uint32_t loop_gate_rank  = 0;
+
     // granite-switch: index of the single-head "router" KV layer that encodes
     // per-token adapter selection. -1 when the model has no such layer.
     int32_t  router_layer    = -1;
@@ -486,6 +493,12 @@ struct llama_hparams {
 
     // number of effective layers (excludes nextn layers)
     uint32_t n_layer() const;
+
+    // inkling2 looped layers: the visits of a core layer share its weights
+    uint32_t loop_n_extra() const;
+    uint32_t loop_layer(uint32_t il) const;   // physical layer index of logical visit il
+    uint32_t loop_visit(uint32_t ip) const;   // first logical visit of physical layer ip
+    uint32_t n_layer_weights() const;         // layers that carry weight tensors
 
     // note that this function uses different SWA parameters from those in the hparams
     // note: inlined on purpose for performance reasons

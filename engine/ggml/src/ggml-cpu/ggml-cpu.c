@@ -2103,6 +2103,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_gated_delta_net(params, tensor);
             } break;
+        case GGML_OP_ESCHA_MOE:
+            {
+                ggml_compute_forward_escha_moe(params, tensor);
+            } break;
         case GGML_OP_ESCHA_MUL_MAT:
             {
                 ggml_compute_forward_escha_mul_mat(params, tensor);
@@ -2303,6 +2307,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_COUNT_EQUAL:
         case GGML_OP_SOLVE_TRI:
         case GGML_OP_GATED_DELTA_NET:
+        case GGML_OP_ESCHA_MOE:
         case GGML_OP_ESCHA_MUL_MAT:
         case GGML_OP_DSV4_HC_COMB:
         case GGML_OP_DSV4_HC_PRE:
@@ -3052,6 +3057,7 @@ struct ggml_cplan ggml_graph_plan(
                         const int64_t per_thread = S_v + (K > 1 ? S_v * S_v : 0);
                         cur = per_thread * sizeof(float) * n_tasks;
                     } break;
+                case GGML_OP_ESCHA_MOE:
                 case GGML_OP_ESCHA_MUL_MAT:
                     {
                         // rotated input, accumulator, and one decoded 16x16 tile

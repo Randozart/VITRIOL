@@ -597,6 +597,7 @@ extern "C" {
 
         GGML_OP_TURBO_WHT,
 
+        GGML_OP_ESCHA_MOE,
         GGML_OP_ESCHA_MUL_MAT,
 
         GGML_OP_COUNT,
@@ -2837,6 +2838,32 @@ extern "C" {
             struct ggml_tensor  * lut,
             struct ggml_tensor  * dep,
             struct ggml_tensor  * x);
+
+    // Escha trellis projection (ESCHAM 2/3-bit code) -- routed MoE sibling of
+    // ggml_escha_mul_mat.
+    //
+    //   y = T128( (T128(x * rin) @ decode(code)) * rout )
+    //
+    // rin/rout are per-expert, which is why this cannot be expressed as a ggml
+    // quant type.
+    //
+    //   code : [16*K, OC/16, IC/16, n_expert] i16, K = 2 or 3
+    //   rin  : [IC, n_expert]                 f16
+    //   rout : [OC, n_expert]                 f16
+    //   lut  : [65536]                        f16  trellis codebook, shared by all K
+    //   dep  : [16, 256]                      i16  payload bit index per code bit
+    //   x    : [IC, n_x, n_tokens]            f32, broadcast over slots when n_x < n_ids
+    //   ids  : [n_ids, n_tokens]              i32
+    //   res  : [OC, n_ids, n_tokens]          f32
+    GGML_API struct ggml_tensor * ggml_escha_moe(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * code,
+            struct ggml_tensor  * rin,
+            struct ggml_tensor  * rout,
+            struct ggml_tensor  * lut,
+            struct ggml_tensor  * dep,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * ids);
 
     // AdamW optimizer step
     // Paper: https://arxiv.org/pdf/1711.05101v3.pdf

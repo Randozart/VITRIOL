@@ -6668,6 +6668,10 @@ struct ggml_tensor * ggml_dsv4_hc_post(
 // Escha MoE projection: y = T128( (T128(x * rin) @ decode(code)) * rout )
 // with routed experts, ids [n_ids, n_tokens], and per-expert rin/rout.
 //
+// PROVENANCE: inspiration -- Kintsugi-Inkling-2-Mini v1.0.2 engine-src de9d7a669
+// (MIT; adapted from Unsloth's mix b12588-mix-c0c3de8): per-expert rotations and
+// the routed-batch contract. See ggml.h for the shape block.
+//
 // The assertions ARE the format's contract: a model whose tensors do not match
 // them is not an Escha checkpoint, and failing here is far cheaper than decoding
 // garbage and getting plausible-looking text out of it.

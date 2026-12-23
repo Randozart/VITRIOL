@@ -2842,6 +2842,10 @@ extern "C" {
     // Escha trellis projection (ESCHAM 2/3-bit code) -- routed MoE sibling of
     // ggml_escha_mul_mat.
     //
+    // PROVENANCE: inspiration -- Kintsugi-Inkling-2-Mini v1.0.2 engine-src
+    // de9d7a669 (MIT, llama.cpp fork; adapted from Unsloth's mix b12588-mix-c0c3de8,
+    // MIT): the per-expert rotation layout. Re-derived for this tree; not copied.
+    //
     //   y = T128( (T128(x * rin) @ decode(code)) * rout )
     //
     // rin/rout are per-expert, which is why this cannot be expressed as a ggml

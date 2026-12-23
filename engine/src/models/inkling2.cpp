@@ -5,6 +5,10 @@
 // archs") + 29b52d39 ("model : Inkling 2 Mini"). Transplanted into the frozen fork; the
 // prec_policy.set_acc(output, F32) call was dropped because the fork has no prec_policy
 // API -- output accumulation stays the backend default.
+// The Escha MoE FFN wiring and the Unsloth loop layout (num_loops / loop.core_*,
+// loop_res_query / loop_kv_res_query, per-layer loop controllers) are ported from
+// Kintsugi-Inkling-2-Mini v1.0.2 engine-src de9d7a669 (MIT; adapted from Unsloth's
+// llama.cpp mix b12588-mix-c0c3de8, MIT, which carries upstream llama.cpp #32217).
 
 void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
     // Escha trellis-coded checkpoints: 0 = conventional weights, 1 = FFN expert projections are coded.

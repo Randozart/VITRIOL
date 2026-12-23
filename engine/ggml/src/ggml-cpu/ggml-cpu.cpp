@@ -432,6 +432,7 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
     // check extra buffer types
     // note: all sources are checked -- ggml_escha_moe carries weights as far out as src[4],
     // and missing one lets a repacking buffer type claim a tensor it cannot repack
+    // (ported from Kintsugi-Inkling-2-Mini v1.0.2 engine-src de9d7a669, MIT)
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         if (op->src[i] && op->src[i]->buffer &&
             ggml_backend_cpu_is_extra_buffer_type(op->src[i]->buffer->buft)) {

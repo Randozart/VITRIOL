@@ -11,6 +11,11 @@ docs/ENGINE_PROVENANCE.md for the import record.
 VITRIOL's own code is dual-licensed under Apache-2.0 OR MIT (SPDX:
 Apache-2.0 OR MIT; see LICENSE and LICENSE-MIT).
 
+This product includes a ported implementation from the Kintsugi-Inkling-2-Mini engine
+source (https://github.com/professorpalmer/Kintsugi-Inkling-2-Mini, MIT License; adapted
+from Unsloth's llama.cpp mix b12588-mix-c0c3de8, MIT License) for the Inkling 2 Mini
+Escha MoE projections and loop layout. The MIT license text is in engine/LICENSE.
+
 This product includes the OmniRoute local AI gateway
 (https://github.com/diegosouzapw/OmniRoute), Copyright (c) 2026
 diegosouzapw, licensed under the MIT License. Officina's "Caduceus"

@@ -69,6 +69,10 @@
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/gated_delta_net.cuh"
 #include "ggml-cuda/escha-moe.cuh"
+#include "ggml-cuda/l2clip.cuh"
+#include "ggml-cuda/inkling-conv.cuh"
+#include "ggml-cuda/inkling-mix.cuh"
+#include "ggml-cuda/inkling-loop-gate.cuh"
 #include "ggml-cuda/dsv4-hc.cuh"
 #include "ggml-cuda/set.cuh"
 #include "ggml-cuda/set-rows.cuh"
@@ -2531,6 +2535,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
                 case GGML_GLU_OP_GEGLU_QUICK:
                     ggml_cuda_op_geglu_quick(ctx, dst);
                     break;
+                case GGML_GLU_OP_SITU:
+                    ggml_cuda_op_situ(ctx, dst);
+                    break;
                 case GGML_GLU_OP_SWIGLU_CLAMP:
                     ggml_cuda_op_swiglu_clamp(ctx, dst);
                     break;
@@ -2708,6 +2715,18 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_ESCHA_MUL_MAT:
             ggml_cuda_op_escha_mul_mat(ctx, dst);
+            break;
+        case GGML_OP_L2_CLIP:
+            ggml_cuda_op_l2_clip(ctx, dst);
+            break;
+        case GGML_OP_INKLING_CONV:
+            ggml_cuda_op_inkling_conv(ctx, dst);
+            break;
+        case GGML_OP_INKLING_MIX:
+            ggml_cuda_op_inkling_mix(ctx, dst);
+            break;
+        case GGML_OP_INKLING_LOOP_GATE:
+            ggml_cuda_op_inkling_loop_gate(ctx, dst);
             break;
         case GGML_OP_DSV4_HC_COMB:
             ggml_cuda_op_dsv4_hc_comb(ctx, dst);
@@ -5728,6 +5747,9 @@ static bool ggml_backend_cuda_device_supports_op_inner(ggml_backend_dev_t dev, c
                 case GGML_GLU_OP_GEGLU_QUICK:
                 case GGML_GLU_OP_SWIGLU_CLAMP:
                     return ggml_is_contiguous_1(op->src[0]);
+                case GGML_GLU_OP_SITU:
+                    return op->src[1] != nullptr && op->src[0]->type == GGML_TYPE_F32 &&
+                        ggml_is_contiguous_1(op->src[0]) && ggml_is_contiguous_1(op->src[1]);
                 default:
                     return false;
             }
@@ -6107,6 +6129,13 @@ static bool ggml_backend_cuda_device_supports_op_inner(ggml_backend_dev_t dev, c
             // Escha decode needs I16 code + F16 rotations/tables; every backend
             // that gets here has them, but the op is CUDA-only for now.
             return true;
+        case GGML_OP_L2_CLIP:
+        case GGML_OP_INKLING_CONV:
+            return true;
+        case GGML_OP_INKLING_MIX:
+            return op->src[0]->ne[1] <= 4;
+        case GGML_OP_INKLING_LOOP_GATE:
+            return op->src[2]->ne[1] <= 1024;
         case GGML_OP_GATED_DELTA_NET:
             //TODO: enable once MUSA compiler is solved https://github.com/ggml-org/llama.cpp/pull/19504#issuecomment-4018634327
 #ifdef GGML_USE_MUSA

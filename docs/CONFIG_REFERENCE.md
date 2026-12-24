@@ -229,8 +229,10 @@ window:
 
 Daily-lane settings (2026-12-24): `context = 184320`, `slot_context = 184320`,
 `parallel = 2`, `vram_cells = 65536` (GPU1; the host tier holds the rest).
-`ctx_checkpoints = 8` on the daily lane (one checkpoint ≈ 48.7 MiB host;
-8 × 8,192 = 65,536 tokens of in-session overshoot cover).
+`ctx_checkpoints = 8` on both lanes (GPU1 and the GPU0 SM-capped lane; one
+checkpoint ≈ 48.7 MiB host; 8 × 8,192 = 65,536 tokens of in-session overshoot
+cover — Inkling2's hybrid/SWA memory needs a checkpoint older than
+`pos_next − n_swa`, so a 1-entry ring forced a full re-prefill every GPU0 turn).
 
 Related hardening shipped 2026-12-24:
 - `ggml_gallocr_reserve_n` failure now fails closed (no SEGV on a NULL buffer

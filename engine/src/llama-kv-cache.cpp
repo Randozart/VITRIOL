@@ -1431,7 +1431,12 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
 }
 
 // Inkling 2 (Unsloth's llama.cpp mix b12588-mix-c0c3de8, MIT)
-uint32_t llama_kv_cache::get_n_kv_pos_contiguous(const slot_info & sinfo, const llama_ubatch & ubatch) const {
+uint32_t llama_kv_cache::get_n_kv_pos_contiguous(const slot_info &    sinfo,
+                                                 const llama_ubatch & ubatch,
+                                                 uint32_t *           cell_start) const {
+    if (cell_start != nullptr) {
+        *cell_start = 0;
+    }
     if (sinfo.n_stream() != 1 || ubatch.n_seqs_unq != 1 || ubatch.n_tokens == 0 || ubatch.pos == nullptr ||
         ubatch.n_seq_id == nullptr || ubatch.seq_id == nullptr || ubatch.seq_id[0] == nullptr) {
         return 0;
@@ -1466,13 +1471,35 @@ uint32_t llama_kv_cache::get_n_kv_pos_contiguous(const slot_info & sinfo, const 
         }
     }
 
+    // 2026-12-24: a unified KV pool places each sequence in its own cell run,
+    // which need not start at cell 0 (second slot, restored states). Find the
+    // cell holding position 0 of this sequence and accept any contiguous run
+    // from there: cells [c0, c0 + pos_max] hold positions 0..pos_max in order.
+    // The banded graph offsets its K/V views to c0. (cell index == pos only
+    // when the sequence owns the head of the pool; the old check accepted just
+    // that one layout, pushing every other slot to the dense O(n_kv*ub*heads)
+    // bias path - 3.3 GiB reserve at 66k, cudaMalloc OOM.)
+    uint32_t c0 = UINT32_MAX;
+    for (uint32_t c = 0; c < cells.size(); ++c) {
+        if (!cells.is_empty(c) && cells.pos_get(c) == 0 && cells.seq_has(c, seq_id)) {
+            c0 = c;
+            break;
+        }
+    }
+    if (c0 == UINT32_MAX || (uint64_t) c0 + (uint64_t) pos_max >= (uint64_t) cells.size()) {
+        return 0;
+    }
     for (llama_pos pos = 0; pos <= pos_max; ++pos) {
-        if (cells.is_empty(pos) || cells.pos_get(pos) != pos || !cells.seq_has(pos, seq_id)) {
+        const uint32_t c = c0 + (uint32_t) pos;
+        if (cells.is_empty(c) || cells.pos_get(c) != pos || !cells.seq_has(c, seq_id)) {
             return 0;
         }
     }
 
-    return pos_max + 1;
+    if (cell_start != nullptr) {
+        *cell_start = c0;
+    }
+    return (uint32_t) pos_max + 1;
 }
 
 ggml_tensor * llama_kv_cache::get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const {
@@ -2043,6 +2070,30 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
             data[i * n_kv + j]     = distance >= 0 && distance < (int64_t) extent ? int32_t(distance) : int32_t(extent);
         }
     }
+    ggml_backend_tensor_set(dst, data.data(), 0, ggml_nbytes(dst));
+}
+
+void llama_kv_cache::set_input_pos_kv(ggml_tensor * dst, const llama_ubatch * ubatch) const {
+    GGML_ASSERT(dst->type == GGML_TYPE_I32);
+
+    // 2026-12-24: per-cell positions for the banded attention's position path.
+    // Cells not owned by this ubatch's sequence are -1 (never visible).
+    const int64_t        n_kv = dst->ne[0];
+    std::vector<int32_t> data((size_t) n_kv, -1);
+
+    if (ubatch->n_seqs_unq == 1 && ubatch->seq_id != nullptr && ubatch->seq_id[0] != nullptr) {
+        const llama_seq_id seq_id = ubatch->seq_id[0][0];
+        if (seq_id >= 0 && (size_t) seq_id < seq_to_stream.size()) {
+            const auto &  cells = v_cells.at(seq_to_stream[seq_id]);
+            const int64_t n     = std::min<int64_t>(n_kv, (int64_t) cells.size());
+            for (int64_t j = 0; j < n; ++j) {
+                if (!cells.is_empty(j) && cells.seq_has(j, seq_id)) {
+                    data[j] = (int32_t) cells.pos_get(j);
+                }
+            }
+        }
+    }
+
     ggml_backend_tensor_set(dst, data.data(), 0, ggml_nbytes(dst));
 }
 
@@ -3003,7 +3054,10 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
 }
 
 // Inkling 2 (Unsloth's llama.cpp mix b12588-mix-c0c3de8, MIT)
-uint32_t llama_kv_cache_context::get_n_kv_pos_contiguous() const {
+uint32_t llama_kv_cache_context::get_n_kv_pos_contiguous(uint32_t * cell_start) const {
+    if (cell_start != nullptr) {
+        *cell_start = 0;
+    }
     if (ubatches.empty() || sinfos.empty() || i_cur >= ubatches.size() || i_cur >= sinfos.size()) {
         // reserve the banded path; the dense fallback is unallocatable at large n_ctx
         if (kv != nullptr && lctx == nullptr && kv->get_n_stream() == 1) {
@@ -3012,8 +3066,14 @@ uint32_t llama_kv_cache_context::get_n_kv_pos_contiguous() const {
         return 0;
     }
 
-    const uint32_t result = kv->get_n_kv_pos_contiguous(sinfos[i_cur], ubatches[i_cur]);
-    return result <= (uint32_t) n_kv ? result : 0;
+    const uint32_t result = kv->get_n_kv_pos_contiguous(sinfos[i_cur], ubatches[i_cur], cell_start);
+    if (result > (uint32_t) n_kv) {
+        if (cell_start != nullptr) {
+            *cell_start = 0;
+        }
+        return 0;
+    }
+    return result;
 }
 
 float llama_kv_cache_context::fill_ratio() const {
@@ -3096,6 +3156,10 @@ void llama_kv_cache_context::set_input_relative_pos(ggml_tensor *        dst,
                                                     const llama_ubatch * ubatch,
                                                     uint32_t             extent) const {
     kv->set_input_relative_pos(dst, ubatch, extent);
+}
+
+void llama_kv_cache_context::set_input_pos_kv(ggml_tensor * dst, const llama_ubatch * ubatch) const {
+    kv->set_input_pos_kv(dst, ubatch);
 }
 
 void llama_kv_cache_context::set_input_k_rot(ggml_tensor * dst) const {

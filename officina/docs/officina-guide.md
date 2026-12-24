@@ -37,12 +37,17 @@
   "verify", paths, tier:"cheap"|"full"})` and returns a ✓/⚠/✗ report.
   Write/edit blocks show the code (syntax-highlighted) and the diff; click
   cycles closed → formatted → full.
-- **AGENTS.md aware** (2026-11-14): Officina reads the `AGENTS.md` files of
-  the project (cwd and ancestors), injects a compact digest (headings +
-  bullets, ~3k chars) once per session, and reloads it when a file changes
-  (checked at each turn boundary). `/agents-md` shows what it sees. The full
-  file stays on disk; tuning: `OFFICINA_AGENTS_DIGEST_CHARS`,
-  `OFFICINA_AGENTS_FILES`, kill switch `OFFICINA_NO_AGENTS_MD=1`.
+- **AGENTS.md aware** (2026-11-14; modes 2026-12-24): pi injects the
+  discovered `AGENTS.md`/`CLAUDE.md` files into the system prompt; Officina
+  caps that context per mode — `compact` (default: each file over
+  `OFFICINA_AGENTS_DIGEST_CHARS` chars, default 6000, becomes a deterministic
+  headings+bullets digest that names the full file path on disk; smaller
+  files stay verbatim), `full` (pi native), `off` (no project_context).
+  `/agents-md` shows sizes and previews the result; `/agents-md mode
+  compact|full|off` switches live for the next turn. Default mode:
+  `OFFICINA_AGENTS_MODE`, file list override: `OFFICINA_AGENTS_FILES`,
+  kill switch `OFFICINA_NO_AGENTS_MD=1` (extension idle = pi native).
+  Historical AGENTS.md material moved to `docs/agents-history.md`.
 - **Learned context limits + aware compaction** (2026-11-14): a provider 400
   ("maximum context length is N tokens" or "estimated N input tokens, limit
   L") is recorded per model (shared facts file), the registered window is
@@ -81,12 +86,17 @@
   "verify", paths, tier:"cheap"|"full"})` and returns a ✓/⚠/✗ report.
   Write/edit blocks show the code (syntax-highlighted) and the diff; click
   cycles closed → formatted → full.
-- **AGENTS.md aware** (2026-11-14): Officina reads the `AGENTS.md` files of
-  the project (cwd and ancestors), injects a compact digest (headings +
-  bullets, ~3k chars) once per session, and reloads it when a file changes
-  (checked at each turn boundary). `/agents-md` shows what it sees. The full
-  file stays on disk; tuning: `OFFICINA_AGENTS_DIGEST_CHARS`,
-  `OFFICINA_AGENTS_FILES`, kill switch `OFFICINA_NO_AGENTS_MD=1`.
+- **AGENTS.md aware** (2026-11-14; modes 2026-12-24): pi injects the
+  discovered `AGENTS.md`/`CLAUDE.md` files into the system prompt; Officina
+  caps that context per mode — `compact` (default: each file over
+  `OFFICINA_AGENTS_DIGEST_CHARS` chars, default 6000, becomes a deterministic
+  headings+bullets digest that names the full file path on disk; smaller
+  files stay verbatim), `full` (pi native), `off` (no project_context).
+  `/agents-md` shows sizes and previews the result; `/agents-md mode
+  compact|full|off` switches live for the next turn. Default mode:
+  `OFFICINA_AGENTS_MODE`, file list override: `OFFICINA_AGENTS_FILES`,
+  kill switch `OFFICINA_NO_AGENTS_MD=1` (extension idle = pi native).
+  Historical AGENTS.md material moved to `docs/agents-history.md`.
 - **Learned context limits + aware compaction** (2026-11-14): a provider 400
   ("maximum context length is N tokens" or "estimated N input tokens, limit
   L") is recorded per model (shared facts file), the registered window is

@@ -21,7 +21,11 @@ export interface AgentsFile {
 /** Nearest-first ancestors collected from cwd up to the filesystem root. */
 export function findAgentsFiles(
   cwd: string,
-  opts: { exists?: (p: string) => boolean; read?: (p: string) => string; stat?: (p: string) => number } = {},
+  opts: {
+    exists?: (p: string) => boolean;
+    read?: (p: string) => string;
+    stat?: (p: string) => number;
+  } = {},
 ): string[] {
   const exists = opts.exists ?? existsSync;
   const out: string[] = [];
@@ -123,13 +127,77 @@ export function buildDigest(
     if (truncated) break;
   }
   if (truncated) {
-    lines.push("… [digest truncated — read the AGENTS.md file(s) for the rest]");
+    lines.push(
+      "… [digest truncated — read the AGENTS.md file(s) for the rest]",
+    );
   }
   return { text: lines.join("\n"), rules, truncated };
 }
 
 /** One-line status for the operator. */
-export function digestSummary(files: readonly AgentsFile[], rules: number, chars: number): string {
+export function digestSummary(
+  files: readonly AgentsFile[],
+  rules: number,
+  chars: number,
+): string {
   if (files.length === 0) return "AGENTS.md: none found";
   return `AGENTS.md: ${files.length} file(s) · ${rules} rule(s) · digest ${chars} chars`;
+}
+
+/** How Officina feeds AGENTS.md context files to the model (system prompt). */
+export type AgentsMode = "compact" | "full" | "off";
+
+/** Parse a mode string; anything unknown falls back to compact. */
+export function normalizeAgentsMode(raw: string | undefined): AgentsMode {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (value === "full" || value === "off") return value;
+  return "compact";
+}
+
+/**
+ * Deterministic compaction of one AGENTS.md text: headings + bullets capped at
+ * `maxChars`, always ending with the full path on disk. Text within the cap is
+ * returned unchanged. Same inputs => byte-identical output (prefix-cache safe).
+ */
+export function compactFile(
+  text: string,
+  path: string,
+  maxChars: number,
+): string {
+  const cap = Math.max(400, Math.floor(maxChars));
+  if (text.length <= cap) return text;
+  const kept: string[] = [];
+  let used = 0;
+  let truncated = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    if (!line.trim()) continue;
+    const isHeading = /^#{1,4}\s+/.test(line);
+    const isBullet = /^\s*(?:[-*]|\d+[.)])\s+/.test(line);
+    if (!isHeading && !isBullet) continue;
+    const clipped = line.length > 220 ? `${line.slice(0, 219)}…` : line;
+    if (used + clipped.length + 1 > cap) {
+      truncated = true;
+      break;
+    }
+    kept.push(clipped);
+    used += clipped.length + 1;
+  }
+  const note = truncated ? " (truncated)" : "";
+  const trailer = `[AGENTS.md compacted: ${text.length} chars on disk → ${used} chars digest${note}; full text: ${path} — read it when a rule is unclear]`;
+  return [...kept, "", trailer].join("\n");
+}
+
+/** Apply a mode to pi's contextFiles list without touching the files on disk. */
+export function applyAgentsMode<T extends { path: string; content: string }>(
+  files: readonly T[],
+  mode: AgentsMode,
+  maxChars: number,
+): T[] {
+  if (mode === "off") return [];
+  if (mode === "full") return files.map((f) => ({ ...f }));
+  return files.map((f) => ({
+    ...f,
+    content: compactFile(f.content, f.path, maxChars),
+  }));
 }

@@ -362,6 +362,22 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-24 15:07
+
+Dream engine (branch `dream-inference-engine`, worktree `/home/randozart/Desktop/Projects/VITRIOL-dreams`,
+build `/scratch/builds/dream-engine`): green-context SM cap for display-safe background inference.
+`VITRIOL_GPU_SM_CAP` (0 < f < 1) caps the engine's CUDA context to a fraction of the device's SMs
+via `cuDevSmResourceSplitByCount` + `cuGreenCtxCreate` (driver API, CUDA 13.5). Green contexts have
+no per-thread default stream, so buffer ops use an explicit green stream
+(`cuGreenCtxStreamCreate`, `CU_STREAM_NON_BLOCKING` is mandatory) and the green switch happens at
+the top of `ggml_backend_cuda_init`, before per-device context/stream construction. Any creation
+failure logs a WARN and falls back to the full device — never hard-fail.
+Launcher key `[server] sm_cap`, fingerprint token `smcap=` (emitted only when ≠ 1.0), default
+`1.0` = behaviour identical to before. Evidence: Kintsugi-Inkling-2-Mini on the display-owning
+GPU0 at cap 0.65: model load OK, `/health` ok, engine-side 33.26 t/s decode (256 tokens,
+283 graphs reused), e2e bench 8.34 t/s vs 11.11 t/s uncapped on the same card,
+kwin (compositor) unaffected, no aborts.
+
 ## Anchored summary — 2026-12-22 13:19
 
 Officina Caduceus records optional gateway rate-limit counters separately

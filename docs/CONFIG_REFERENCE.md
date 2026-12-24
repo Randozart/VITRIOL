@@ -184,6 +184,32 @@ profile for a measured split.
 
 ---
 
+## `sm_cap` (`[server]` config key, env: `VITRIOL_GPU_SM_CAP`, default: `1.0`)
+
+SM cap fraction `0 < f ≤ 1.0` — limits the engine's CUDA context on the backing
+physical GPU to a fraction of the device's SMs via a CUDA **green context**
+(`cuDevSmResourceSplitByCount` + `cuGreenCtxCreate`, driver API; on sm_86 the
+partition rounds to a multiple of 2 SMs). Purpose: display-safe background tier —
+an engine sharing its GPU with the compositor (kwin) can use at most `f` of the
+SMs, leaving the rest free for frame work. Dream-branch feature
+(`dream-inference-engine`, worktree `VITRIOL-dreams`); the mainline engine ignores
+the key.
+
+- Launcher: `[server] sm_cap = 0.65` → exports `VITRIOL_GPU_SM_CAP=0.65` on serve
+  (only when ≠ `1.0`); fingerprint token `smcap=0.65` (emitted only when ≠ 1.0,
+  so blessed-vs-launch diffs stay clean).
+- Engine: `ggml_cuda_get_green_context()` lazily creates + caches one green context
+  and one green stream per physical device. Green contexts provision no default
+  stream (`cuGreenCtxStreamCreate` requires `CU_STREAM_NON_BLOCKING`), so host-side
+  buffer ops use the green stream explicitly; the green switch happens at the top
+  of `ggml_backend_cuda_init`, before per-device context/stream construction.
+- Failure policy: any step that fails (unsupported driver, partition error)
+  logs a WARN and the engine runs on the full device — the cap is opt-in and
+  never hard-fails. Default `sm_cap = 1.0` changes nothing.
+- Evidence (2026-12-24, Kintsugi-Inkling-2-Mini, display-owning GPU0, cap 0.65):
+  33.26 t/s engine-side decode over 256 tokens, e2e bench 8.34 vs 11.11 t/s uncapped,
+  compositor unaffected, no aborts.
+
 ## Recommended Configs by Use Case
 
 ### Max throughput (daily OpenCode use)

@@ -3365,6 +3365,10 @@ ggml_tensor * llm_graph_context::build_attn_banded_rel(llm_graph_input_mem_hybri
     if (n_kv_b == 0) {
         const auto & ub = mctx_cur->get_ubatch();
         if (ub.n_seqs_unq != 1 || inp->self_pos_q == nullptr || inp->self_pos_kv == nullptr) {
+            if (banded_log) {
+                fprintf(stderr, "[banded] dense il=%d n_tokens=%lld n_seqs_unq=%u n_kv_b=%u\n", il,
+                        (long long) q_cur->ne[2], ub.n_seqs_unq, n_kv_b);
+            }
             return nullptr;
         }
         use_pos = true;

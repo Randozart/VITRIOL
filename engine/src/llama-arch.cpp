@@ -1269,6 +1269,18 @@ bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
     }
 }
 
+// Whether the arch's attention graph requires single-sequence ubatches
+// (Inkling2 banded attention only handles ub.n_seqs_unq == 1 for large batches).
+bool llm_arch_requires_per_seq_ubatch(const llm_arch & arch) {
+    switch (arch) {
+        case LLM_ARCH_INKLING2:
+        case LLM_ARCH_INKLING2_LOOP:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_GROK:

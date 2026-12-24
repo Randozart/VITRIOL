@@ -66,6 +66,7 @@ stop_server() {
 run_py() {
     python3 - "$PORT" "$1" <<'PY'
 import json, sys, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 port = int(sys.argv[1]); mode = sys.argv[2]
 P0 = ("The quick brown fox jumps over the lazy dog, while the river runs quietly through the valley. " * 30)
 P1 = ("Pack my box with five dozen liquor jugs and then sail across the calm blue ocean. " * 30)
@@ -81,6 +82,16 @@ def ask(slot, prompt, npred=32):
 
 if mode == "ref":
     print(ask(0, P0 + SUF)["content"])
+elif mode == "concurrent":
+    # two long prompts on both slots at once: with non-sequential unified
+    # splitting they land in the same ubatch (n_seqs_unq=2) unless split per seq
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f0 = ex.submit(ask, 0, P0 + SUF, 8)
+        f1 = ex.submit(ask, 1, P1 + SUF, 8)
+        r0, r1 = f0.result(), f1.result()
+    if not r0.get("content") or not r1.get("content"):
+        raise SystemExit("empty concurrent response")
+    print("concurrent ok", len(r0["content"]), len(r1["content"]))
 else:
     ask(0, P0, 1)
     ask(1, P1, 1)
@@ -111,4 +122,22 @@ if grep -aqE "failed to reserve graph|failed to allocate CUDA|Compute error" "$L
     echo "FAIL: reserve/alloc error during run (see $LOG)" >&2
     exit 1
 fi
+echo "== concurrent two-slot prompts (per-seq ubatch regression) =="
+rm -f "$LOG"
+start_server
+run_py concurrent
+stop_server
+if grep -aqE "failed to reserve graph|failed to allocate CUDA|Compute error" "$LOG"; then
+    echo "FAIL: reserve/alloc error during concurrent run (see $LOG)" >&2
+    exit 1
+fi
+if grep -aq "\[banded\] dense" "$LOG"; then
+    echo "FAIL: dense fallback taken for a large ubatch (see $LOG)" >&2
+    exit 1
+fi
+if ! grep -aq "\[banded\] il=" "$LOG"; then
+    echo "FAIL: banded path never logged in concurrent run (see $LOG)" >&2
+    exit 1
+fi
+
 echo "PASS: position path engaged (use_pos=1), output identical to contiguous reference"

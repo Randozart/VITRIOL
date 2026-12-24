@@ -1,10 +1,8 @@
-#include "testing.h"
-
-#include "llama.h"
-
 #include "../src/llama-batch.h"
 #include "../src/llama-memory.h"
 #include "../src/llama-vocab.h"
+#include "llama.h"
+#include "testing.h"
 
 #include <cstdlib>
 #include <initializer_list>
@@ -15,21 +13,29 @@
 
 // mock memory that only provides per-sequence position ranges
 struct mock_memory : public llama_memory_i {
-    std::map<llama_seq_id, std::pair<llama_pos, llama_pos>> ranges; // seq_id -> [pos_min, pos_max]
+    std::map<llama_seq_id, std::pair<llama_pos, llama_pos>> ranges;  // seq_id -> [pos_min, pos_max]
 
-    llama_memory_context_ptr init_batch(llama_batch_allocr &, uint32_t, bool) override {  GGML_ASSERT(false && "not implemented"); }
-    llama_memory_context_ptr init_full() override {  GGML_ASSERT(false && "not implemented"); }
+    llama_memory_context_ptr init_batch(llama_batch_allocr &, uint32_t, bool) override {
+        GGML_ASSERT(false && "not implemented");
+    }
+
+    llama_memory_context_ptr init_full() override { GGML_ASSERT(false && "not implemented"); }
+
     llama_memory_context_ptr init_update(llama_context *, bool) override { GGML_ASSERT(false && "not implemented"); }
 
     bool get_can_shift() const override { GGML_ASSERT(false && "not implemented"); }
 
     void clear(bool) override { GGML_ASSERT(false && "not implemented"); }
 
-    bool seq_rm  (llama_seq_id, llama_pos, llama_pos) override { GGML_ASSERT(false && "not implemented"); }
-    void seq_cp  (llama_seq_id, llama_seq_id, llama_pos, llama_pos) override { GGML_ASSERT(false && "not implemented"); }
+    bool seq_rm(llama_seq_id, llama_pos, llama_pos) override { GGML_ASSERT(false && "not implemented"); }
+
+    void seq_cp(llama_seq_id, llama_seq_id, llama_pos, llama_pos) override { GGML_ASSERT(false && "not implemented"); }
+
     void seq_keep(llama_seq_id) override { GGML_ASSERT(false && "not implemented"); }
-    void seq_add (llama_seq_id, llama_pos, llama_pos, llama_pos) override { GGML_ASSERT(false && "not implemented"); }
-    void seq_div (llama_seq_id, llama_pos, llama_pos, int) override { GGML_ASSERT(false && "not implemented");  }
+
+    void seq_add(llama_seq_id, llama_pos, llama_pos, llama_pos) override { GGML_ASSERT(false && "not implemented"); }
+
+    void seq_div(llama_seq_id, llama_pos, llama_pos, int) override { GGML_ASSERT(false && "not implemented"); }
 
     llama_pos seq_pos_min(llama_seq_id seq_id) const override {
         auto it = ranges.find(seq_id);
@@ -43,8 +49,13 @@ struct mock_memory : public llama_memory_i {
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override { return {}; }
 
-    void state_write(llama_io_write_i &, llama_seq_id, llama_state_seq_flags) const override { GGML_ASSERT(false && "not implemented"); }
-    void state_read (llama_io_read_i &,  llama_seq_id, llama_state_seq_flags) override { GGML_ASSERT(false && "not implemented"); }
+    void state_write(llama_io_write_i &, llama_seq_id, llama_state_seq_flags) const override {
+        GGML_ASSERT(false && "not implemented");
+    }
+
+    void state_read(llama_io_read_i &, llama_seq_id, llama_state_seq_flags) override {
+        GGML_ASSERT(false && "not implemented");
+    }
 };
 
 // builds embedding batches - an empty llama_vocab rejects all token ids, so
@@ -66,7 +77,7 @@ struct batch_builder {
     void add(llama_pos p, std::initializer_list<llama_seq_id> seq_ids, bool output) {
         const int32_t i = (int32_t) seq.size();
         for (uint32_t k = 0; k < n_embd; ++k) {
-            embd.push_back(100.0f*i + k);
+            embd.push_back(100.0f * i + k);
         }
         pos.push_back(p);
         n_seq_id.push_back((int32_t) seq_ids.size());
@@ -82,12 +93,12 @@ struct batch_builder {
         seq_ptr.push_back(nullptr);
 
         llama_batch res = {};
-        res.n_tokens = (int32_t) seq.size();
-        res.embd     = embd.data();
-        res.pos      = with_pos    ? pos.data()      : nullptr;
-        res.n_seq_id = with_seq    ? n_seq_id.data() : nullptr;
-        res.seq_id   = with_seq    ? seq_ptr.data()  : nullptr;
-        res.logits   = with_logits ? logits.data()   : nullptr;
+        res.n_tokens    = (int32_t) seq.size();
+        res.embd        = embd.data();
+        res.pos         = with_pos ? pos.data() : nullptr;
+        res.n_seq_id    = with_seq ? n_seq_id.data() : nullptr;
+        res.seq_id      = with_seq ? seq_ptr.data() : nullptr;
+        res.logits      = with_logits ? logits.data() : nullptr;
 
         return res;
     }
@@ -98,14 +109,14 @@ static void test_init(testing & t) {
 
     t.test("rejects_n_seq_max_too_large", [&](testing & t) {
         batch_builder bb;
-        bb.add(0, {0}, true);
+        bb.add(0, { 0 }, true);
 
         llama_batch_allocr ba(1);
         t.assert_true(!ba.init(bb.make(), vocab, nullptr, bb.n_embd, LLAMA_MAX_SEQ + 1, false));
     });
 
     t.test("rejects_invalid_token", [&](testing & t) {
-        llama_token tok = 0; // empty vocab -> every token id is out of range
+        llama_token tok   = 0;  // empty vocab -> every token id is out of range
         llama_batch batch = llama_batch_get_one(&tok, 1);
 
         llama_batch_allocr ba(1);
@@ -120,12 +131,12 @@ static void test_init(testing & t) {
 
         {
             batch_builder bb;
-            bb.add(0, {4}, true);
+            bb.add(0, { 4 }, true);
             t.assert_true("seq_id >= n_seq_max", !ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
         }
         {
             batch_builder bb;
-            bb.add(0, {-1}, true);
+            bb.add(0, { -1 }, true);
             t.assert_true("negative seq_id", !ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
         }
     });
@@ -133,7 +144,7 @@ static void test_init(testing & t) {
     t.test("autofill_defaults", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 4; ++i) {
-            bb.add(0, {0}, false);
+            bb.add(0, { 0 }, false);
         }
 
         llama_batch_allocr ba(1);
@@ -146,7 +157,7 @@ static void test_init(testing & t) {
         for (int i = 0; i < 4; ++i) {
             t.assert_equal("pos defaults to 0..n-1", i, batch.pos[i]);
             t.assert_equal("n_seq_id defaults to 1", 1, batch.n_seq_id[i]);
-            t.assert_equal("seq_id defaults to 0",   0, batch.seq_id[i][0]);
+            t.assert_equal("seq_id defaults to 0", 0, batch.seq_id[i][0]);
         }
 
         t.assert_equal("only the last token is an output", 1u, ba.get_n_outputs());
@@ -161,7 +172,7 @@ static void test_init(testing & t) {
     t.test("output_all", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 4; ++i) {
-            bb.add(i, {0}, false);
+            bb.add(i, { 0 }, false);
         }
 
         llama_batch_allocr ba(1);
@@ -171,9 +182,9 @@ static void test_init(testing & t) {
 
     t.test("explicit_logits", [&](testing & t) {
         batch_builder bb;
-        bb.add(0, {0}, true);
-        bb.add(1, {0}, false);
-        bb.add(2, {0}, true);
+        bb.add(0, { 0 }, true);
+        bb.add(1, { 0 }, false);
+        bb.add(2, { 0 }, true);
 
         llama_batch_allocr ba(1);
         t.assert_true(ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
@@ -193,11 +204,11 @@ static void test_init(testing & t) {
 
     t.test("pos_from_memory", [&](testing & t) {
         mock_memory mem;
-        mem.ranges[0] = {0, 9};
+        mem.ranges[0] = { 0, 9 };
 
         batch_builder bb;
         for (int i = 0; i < 3; ++i) {
-            bb.add(0, {0}, false);
+            bb.add(0, { 0 }, false);
         }
 
         llama_batch_allocr ba(1);
@@ -209,46 +220,46 @@ static void test_init(testing & t) {
 
     t.test("pos_continuity_with_memory", [&](testing & t) {
         mock_memory mem;
-        mem.ranges[0] = {0, 9};
+        mem.ranges[0] = { 0, 9 };
 
         llama_batch_allocr ba(1);
 
         {
             batch_builder bb;
-            bb.add(10, {0}, false);
-            bb.add(11, {0}, true);
+            bb.add(10, { 0 }, false);
+            bb.add(11, { 0 }, true);
             t.assert_true("pos_max + 1 is accepted", ba.init(bb.make(), vocab, &mem, bb.n_embd, 4, false));
         }
         {
             batch_builder bb;
-            bb.add(11, {0}, false);
-            bb.add(12, {0}, true);
+            bb.add(11, { 0 }, false);
+            bb.add(12, { 0 }, true);
             t.assert_true("gap after memory is rejected", !ba.init(bb.make(), vocab, &mem, bb.n_embd, 4, false));
         }
         {
             batch_builder bb;
-            bb.add(9, {0}, false);
-            bb.add(10, {0}, true);
+            bb.add(9, { 0 }, false);
+            bb.add(10, { 0 }, true);
             t.assert_true("overlap with memory is rejected", !ba.init(bb.make(), vocab, &mem, bb.n_embd, 4, false));
         }
     });
 
     t.test("rejects_non_continuous_positions", [&](testing & t) {
         batch_builder bb;
-        bb.add(0, {0}, false);
-        bb.add(1, {0}, false);
-        bb.add(3, {0}, true);
+        bb.add(0, { 0 }, false);
+        bb.add(1, { 0 }, false);
+        bb.add(3, { 0 }, true);
 
         llama_batch_allocr ba(1);
         t.assert_true(!ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
     });
 
     t.test("rejects_decreasing_positions", [&](testing & t) {
-        batch_builder bb;
-        const llama_pos    pos[7] = {4, 5, 0, 1, 6, 2, 3};
-        const llama_seq_id seq[7] = {0, 0, 1, 1, 0, 1, 0};
+        batch_builder      bb;
+        const llama_pos    pos[7] = { 4, 5, 0, 1, 6, 2, 3 };
+        const llama_seq_id seq[7] = { 0, 0, 1, 1, 0, 1, 0 };
         for (int i = 0; i < 7; ++i) {
-            bb.add(pos[i], {seq[i]}, false);
+            bb.add(pos[i], { seq[i] }, false);
         }
         // seq 0 sees positions 4,5,6,3 in batch order -> the trailing 3 decreases
 
@@ -258,27 +269,26 @@ static void test_init(testing & t) {
 
     t.test("allows_equal_positions_in_seq", [&](testing & t) {
         batch_builder bb;
-        bb.add(0, {0}, false);
-        bb.add(0, {0}, false);
-        bb.add(1, {0}, true);
+        bb.add(0, { 0 }, false);
+        bb.add(0, { 0 }, false);
+        bb.add(1, { 0 }, true);
 
         llama_batch_allocr ba(1);
         t.assert_true(ba.init(bb.make(true, true, false), vocab, nullptr, bb.n_embd, 4, false));
     });
 
-
     t.test("rejects_coupled_diverged_seqs", [&](testing & t) {
         batch_builder bb;
-        bb.add(6, {0, 1}, true);
+        bb.add(6, { 0, 1 }, true);
 
         llama_batch_allocr ba(1);
 
         mock_memory mem;
-        mem.ranges[0] = {0, 5};
-        mem.ranges[1] = {2, 5}; // same pos_max, different pos_min -> diverged
+        mem.ranges[0] = { 0, 5 };
+        mem.ranges[1] = { 2, 5 };  // same pos_max, different pos_min -> diverged
         t.assert_true(!ba.init(bb.make(), vocab, &mem, bb.n_embd, 4, false));
 
-        mem.ranges[1] = {0, 5};
+        mem.ranges[1] = { 0, 5 };
         t.assert_true(ba.init(bb.make(), vocab, &mem, bb.n_embd, 4, false));
     });
 }
@@ -289,7 +299,7 @@ static void test_split(testing & t) {
     t.test("split_simple_chunks", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 5; ++i) {
-            bb.add(i, {0}, i == 4);
+            bb.add(i, { 0 }, i == 4);
         }
 
         llama_batch_allocr ba(1);
@@ -305,8 +315,8 @@ static void test_split(testing & t) {
             t.assert_equal(i, ub.pos[i]);
             t.assert_equal(1, ub.n_seq_id[i]);
             t.assert_equal(0, ub.seq_id[i][0]);
-            t.assert_equal(100.0f*i, ub.embd[i*bb.n_embd]);
-            t.assert_equal(100.0f*i + 1, ub.embd[i*bb.n_embd + 1]);
+            t.assert_equal(100.0f * i, ub.embd[i * bb.n_embd]);
+            t.assert_equal(100.0f * i + 1, ub.embd[i * bb.n_embd + 1]);
         }
 
         ub = ba.split_simple(2);
@@ -332,7 +342,7 @@ static void test_split(testing & t) {
     t.test("split_reset_allows_resplit", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 3; ++i) {
-            bb.add(i, {0}, i == 2);
+            bb.add(i, { 0 }, i == 2);
         }
 
         llama_batch_allocr ba(1);
@@ -352,10 +362,10 @@ static void test_split(testing & t) {
     t.test("split_equal_unequal_lengths", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 4; ++i) {
-            bb.add(i, {0}, i == 3);
+            bb.add(i, { 0 }, i == 3);
         }
         for (int i = 0; i < 2; ++i) {
-            bb.add(i, {1}, i == 1);
+            bb.add(i, { 1 }, i == 1);
         }
 
         llama_batch_allocr ba(1);
@@ -391,8 +401,8 @@ static void test_split(testing & t) {
 
     t.test("split_equal_coupled", [&](testing & t) {
         batch_builder bb;
-        bb.add(0, {0, 1}, false);
-        bb.add(1, {0, 1}, true);
+        bb.add(0, { 0, 1 }, false);
+        bb.add(1, { 0, 1 }, true);
 
         llama_batch_allocr ba(1);
         t.assert_true(ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
@@ -412,8 +422,8 @@ static void test_split(testing & t) {
     t.test("split_seq_per_sequence", [&](testing & t) {
         batch_builder bb;
         for (llama_seq_id s = 0; s < 3; ++s) {
-            bb.add(0, {s}, false);
-            bb.add(1, {s}, true);
+            bb.add(0, { s }, false);
+            bb.add(1, { s }, true);
         }
 
         llama_batch_allocr ba(1);
@@ -429,6 +439,53 @@ static void test_split(testing & t) {
 
         t.assert_equal(0u, ba.split_seq(8).n_tokens);
         t.assert_equal(6u, ba.get_n_used());
+    });
+
+    t.test("split_equal_per_seq", [&](testing & t) {
+        batch_builder bb;
+        for (int i = 0; i < 4; ++i) {
+            bb.add(i, { 0 }, i == 3);
+        }
+        for (int i = 0; i < 2; ++i) {
+            bb.add(i, { 1 }, i == 1);
+        }
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
+
+        llama_ubatch ub = ba.split_equal(8, false, 0, true);
+        t.assert_equal("one seq per ubatch: first is seq 0", 4u, ub.n_tokens);
+        t.assert_equal(1u, ub.n_seqs);
+        t.assert_equal(1u, ub.n_seqs_unq);
+        for (int i = 0; i < 4; ++i) {
+            t.assert_equal(0, ub.seq_id[i][0]);
+            t.assert_equal(i, ub.pos[i]);
+        }
+
+        ub = ba.split_equal(8, false, 0, true);
+        t.assert_equal("then seq 1", 2u, ub.n_tokens);
+        t.assert_equal(1u, ub.n_seqs_unq);
+        t.assert_equal(1, ub.seq_id[0][0]);
+        t.assert_equal(0, ub.pos[0]);
+        t.assert_equal(1, ub.pos[1]);
+
+        t.assert_equal(0u, ba.split_equal(8, false, 0, true).n_tokens);
+        t.assert_equal(6u, ba.get_n_used());
+    });
+
+    t.test("split_equal_per_seq_coupled", [&](testing & t) {
+        batch_builder bb;
+        bb.add(0, { 0, 1 }, false);
+        bb.add(1, { 0, 1 }, true);
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
+
+        llama_ubatch ub = ba.split_equal(4, false, 0, true);
+        t.assert_equal(2u, ub.n_tokens);
+        t.assert_equal(1u, ub.n_seqs);
+        t.assert_equal("coupled sequence set keeps both unique ids", 2u, ub.n_seqs_unq);
+        t.assert_equal(2, ub.n_seq_id[0]);
     });
 
     t.test("ubatch_reserve", [&](testing & t) {
@@ -455,7 +512,7 @@ static void test_keep_tail(testing & t) {
         llama_seq_id s = 0;
         for (int n : n_tokens) {
             for (int i = 0; i < n; ++i) {
-                bb.add(i, {s}, i == n - 1);
+                bb.add(i, { s }, i == n - 1);
             }
             ++s;
         }
@@ -466,7 +523,7 @@ static void test_keep_tail(testing & t) {
         batch_builder bb;
 
         llama_batch_allocr ba(1);
-        t.assert_true(ba.init(make_batch(bb, {2, 2}), vocab, nullptr, bb.n_embd, 4, false));
+        t.assert_true(ba.init(make_batch(bb, { 2, 2 }), vocab, nullptr, bb.n_embd, 4, false));
 
         llama_ubatch ub = ba.split_equal(4, false, 2);
         t.assert_equal("both seqs fit whole", 4u, ub.n_tokens);
@@ -480,7 +537,7 @@ static void test_keep_tail(testing & t) {
         batch_builder bb;
 
         llama_batch_allocr ba(1);
-        t.assert_true(ba.init(make_batch(bb, {2, 3}), vocab, nullptr, bb.n_embd, 4, false));
+        t.assert_true(ba.init(make_batch(bb, { 2, 3 }), vocab, nullptr, bb.n_embd, 4, false));
 
         // expansion stops at 2 tokens per seq: seq 0 completes, seq 1 would be left
         // with 1 < n_keep_tail remaining, so it is deferred entirely
@@ -506,7 +563,7 @@ static void test_keep_tail(testing & t) {
         batch_builder bb;
 
         llama_batch_allocr ba(1);
-        t.assert_true(ba.init(make_batch(bb, {3, 3}), vocab, nullptr, bb.n_embd, 4, false));
+        t.assert_true(ba.init(make_batch(bb, { 3, 3 }), vocab, nullptr, bb.n_embd, 4, false));
 
         // expansion stops at 2 tokens per seq, leaving both with 1 < n_keep_tail remaining;
         // seq 0 still fits in n_ubatch, so it is extended to completion and emitted alone
@@ -530,7 +587,7 @@ static void test_keep_tail(testing & t) {
         batch_builder bb;
 
         llama_batch_allocr ba(1);
-        t.assert_true(ba.init(make_batch(bb, {5}), vocab, nullptr, bb.n_embd, 4, false));
+        t.assert_true(ba.init(make_batch(bb, { 5 }), vocab, nullptr, bb.n_embd, 4, false));
 
         // 4 tokens would leave a remainder of 1, and the seq does not fit in n_ubatch,
         // so the ubatch is truncated until n_keep_tail tokens remain
@@ -553,7 +610,7 @@ static void test_keep_tail(testing & t) {
         batch_builder bb;
 
         llama_batch_allocr ba(1);
-        t.assert_true(ba.init(make_batch(bb, {6}), vocab, nullptr, bb.n_embd, 4, false));
+        t.assert_true(ba.init(make_batch(bb, { 6 }), vocab, nullptr, bb.n_embd, 4, false));
 
         llama_ubatch ub = ba.split_equal(4, false, 2);
         t.assert_equal("remainder >= n_keep_tail, no truncation", 4u, ub.n_tokens);
@@ -570,7 +627,7 @@ static void test_keep_tail(testing & t) {
         batch_builder bb;
 
         llama_batch_allocr ba(1);
-        t.assert_true(ba.init(make_batch(bb, {3, 4}), vocab, nullptr, bb.n_embd, 6, false));
+        t.assert_true(ba.init(make_batch(bb, { 3, 4 }), vocab, nullptr, bb.n_embd, 6, false));
 
         // expansion stops at 3 tokens per seq: seq 0 completes, seq 1 has 1 < n_keep_tail
         // remaining and is deferred even though its tokens were already gathered
@@ -585,29 +642,53 @@ static void test_keep_tail(testing & t) {
         t.assert_equal(1, ub.seq_id[0][0]);
         t.assert_equal(7u, ba.get_n_used());
     });
+
+    t.test("per_seq_preserves_tail", [&](testing & t) {
+        batch_builder      bb;
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(make_batch(bb, { 5, 3 }), vocab, nullptr, bb.n_embd, 4, false));
+
+        llama_ubatch ub = ba.split_equal(4, false, 2, true);
+        t.assert_equal("seq 0 truncated to keep 2 tail tokens", 3u, ub.n_tokens);
+        t.assert_equal(1u, ub.n_seqs);
+        t.assert_equal(1u, ub.n_seqs_unq);
+        t.assert_equal(0, ub.seq_id[0][0]);
+
+        ub = ba.split_equal(4, false, 2, true);
+        t.assert_equal("seq 0 tail completes", 2u, ub.n_tokens);
+        t.assert_equal(0, ub.seq_id[0][0]);
+
+        ub = ba.split_equal(4, false, 2, true);
+        t.assert_equal("seq 1 emitted alone", 3u, ub.n_tokens);
+        t.assert_equal(1u, ub.n_seqs_unq);
+        t.assert_equal(1, ub.seq_id[0][0]);
+
+        t.assert_equal(0u, ba.split_equal(4, false, 2, true).n_tokens);
+        t.assert_equal(8u, ba.get_n_used());
+    });
 }
 
 static void test_mrope(testing & t) {
     llama_vocab vocab;
 
     t.test("pos_layout_and_split", [&](testing & t) {
-        const uint32_t n_pos = 4;
+        const uint32_t n_pos  = 4;
         const uint32_t n_embd = 2;
 
         batch_builder bb(n_embd);
-        bb.add(10, {0}, false);
-        bb.add(11, {0}, true);
+        bb.add(10, { 0 }, false);
+        bb.add(11, { 0 }, true);
 
         // M-RoPE positions for embeddings are laid out [n_pos][n_tokens]
         std::vector<llama_pos> pos = {
-            10, 11, // temporal
-             5,  6, // y
-             7,  8, // x
-             0,  0,
+            10, 11,  // temporal
+            5,  6,   // y
+            7,  8,   // x
+            0,  0,
         };
 
         llama_batch batch = bb.make(false, true, true);
-        batch.pos = pos.data();
+        batch.pos         = pos.data();
 
         llama_batch_allocr ba(n_pos);
         t.assert_true(ba.init(batch, vocab, nullptr, n_embd, 4, false));
@@ -617,36 +698,36 @@ static void test_mrope(testing & t) {
         t.assert_equal(n_pos, ub.n_pos);
         t.assert_true(ub.is_pos_2d());
 
-        const llama_pos expected[8] = {10, 11, 5, 6, 7, 8, 0, 0};
+        const llama_pos expected[8] = { 10, 11, 5, 6, 7, 8, 0, 0 };
         for (int i = 0; i < 8; ++i) {
             t.assert_equal(expected[i], ub.pos[i]);
         }
     });
 
     t.test("pos_jump_allowed", [&](testing & t) {
-        const uint32_t n_pos = 4;
+        const uint32_t n_pos  = 4;
         const uint32_t n_embd = 2;
 
         mock_memory mem;
-        mem.ranges[0] = {0, 9};
+        mem.ranges[0] = { 0, 9 };
 
         llama_batch_allocr ba(n_pos);
 
         auto try_pos = [&](llama_pos p0) {
             batch_builder bb(n_embd);
-            bb.add(p0, {0}, true);
+            bb.add(p0, { 0 }, true);
 
-            std::vector<llama_pos> pos = {p0, 1, 1, 0};
+            std::vector<llama_pos> pos = { p0, 1, 1, 0 };
 
             llama_batch batch = bb.make(false, true, true);
-            batch.pos = pos.data();
+            batch.pos         = pos.data();
 
             return ba.init(batch, vocab, &mem, n_embd, 4, false);
         };
 
-        t.assert_true("gap after memory is allowed",     try_pos(15));
-        t.assert_true("overlap is allowed for embd",     try_pos(9));
-        t.assert_true("pos behind memory is rejected",  !try_pos(8));
+        t.assert_true("gap after memory is allowed", try_pos(15));
+        t.assert_true("overlap is allowed for embd", try_pos(9));
+        t.assert_true("pos behind memory is rejected", !try_pos(8));
     });
 }
 
@@ -665,10 +746,10 @@ int main(int argc, char ** argv) {
         t.set_filter(argv[1]);
     }
 
-    t.test("init",      test_init);
-    t.test("split",     test_split);
+    t.test("init", test_init);
+    t.test("split", test_split);
     t.test("keep_tail", test_keep_tail);
-    t.test("mrope",     test_mrope);
+    t.test("mrope", test_mrope);
 
     return t.summary();
 }

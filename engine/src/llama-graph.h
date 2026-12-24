@@ -838,6 +838,10 @@ class llm_graph_input_mem_hybrid_iswa_rel : public llm_graph_input_mem_hybrid_is
     // distance from the token to the cell, extent for the empty, future and more distant cells
     ggml_tensor * self_rel_pos     = nullptr;  // I32 [n_kv,     n_batch]
     ggml_tensor * self_rel_pos_swa = nullptr;  // I32 [n_kv_swa, n_batch]
+    // 2026-12-24: banded attention with explicit positions - works for any cell
+    // layout (interleaved slots, restored/fragmented unified-pool states)
+    ggml_tensor * self_pos_q       = nullptr;  // I32 [n_batch, 1]     query positions
+    ggml_tensor * self_pos_kv      = nullptr;  // I32 [n_kv,    1]     cell positions, -1 empty / other seq
 
     const uint32_t extent;
     const uint32_t extent_swa;

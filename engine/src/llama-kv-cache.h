@@ -177,7 +177,10 @@ class llama_kv_cache : public llama_memory_i {
     uint32_t get_n_kv(const slot_info & sinfo) const;
 
     // Inkling 2 banded attention: number of leading KV cells whose positions are contiguous with the ubatch tail (0 = not eligible)
-    uint32_t get_n_kv_pos_contiguous(const slot_info & sinfo, const llama_ubatch & ubatch) const;
+    // 2026-12-24: cell_start receives the first cell of the run (unified pools place a sequence after earlier slots); the banded views start there.
+    uint32_t get_n_kv_pos_contiguous(const slot_info &    sinfo,
+                                     const llama_ubatch & ubatch,
+                                     uint32_t *           cell_start = nullptr) const;
 
     // get views of the current state of the cache
     ggml_tensor * get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
@@ -263,6 +266,8 @@ class llama_kv_cache : public llama_memory_i {
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     // inkling2: raw query-to-cell distance, clamped to extent (extent for empty/future/far cells)
     void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
+    // 2026-12-24: per-cell positions for banded attention (any cell layout)
+    void set_input_pos_kv(ggml_tensor * dst, const llama_ubatch * ubatch) const;
 
     void set_input_k_rot(ggml_tensor * dst) const;
     void set_input_v_rot(ggml_tensor * dst) const;
@@ -434,7 +439,7 @@ class llama_kv_cache_context : public llama_memory_context_i {
     //
 
     uint32_t get_n_kv() const;
-    uint32_t get_n_kv_pos_contiguous() const;
+    uint32_t get_n_kv_pos_contiguous(uint32_t * cell_start = nullptr) const;
 
     // VITRIOL: current fill ratio (used/size) of the active stream's cells,
     // in [0,1]. Used by the attention probe to skip scoring while the cache
@@ -479,6 +484,8 @@ class llama_kv_cache_context : public llama_memory_context_i {
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
     // inkling2: raw query-to-cell distance, clamped to extent (extent for empty/future/far cells)
     void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
+    // 2026-12-24: per-cell positions for banded attention (any cell layout)
+    void set_input_pos_kv(ggml_tensor * dst, const llama_ubatch * ubatch) const;
 
     void set_input_k_rot(ggml_tensor * dst) const;
     void set_input_v_rot(ggml_tensor * dst) const;

@@ -1325,6 +1325,16 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
     if (self_rel_pos_swa && self_rel_pos_swa->buffer) {
         attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, ubatch, extent_swa);
     }
+    if (self_pos_q && self_pos_q->buffer) {
+        std::vector<int32_t> pq(ubatch->n_tokens);
+        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+            pq[i] = (int32_t) ubatch->pos[i];
+        }
+        ggml_backend_tensor_set(self_pos_q, pq.data(), 0, ggml_nbytes(self_pos_q));
+    }
+    if (self_pos_kv && self_pos_kv->buffer) {
+        attn_ctx->get_base()->set_input_pos_kv(self_pos_kv, ubatch);
+    }
 }
 
 bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & params) {
@@ -1334,6 +1344,9 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
         res = false;
     }
     if (self_rel_pos_swa && self_rel_pos_swa->ne[1] != params.ubatch.n_tokens) {
+        res = false;
+    }
+    if (self_pos_q && self_pos_q->ne[0] != params.ubatch.n_tokens) {
         res = false;
     }
 
@@ -3336,16 +3349,29 @@ ggml_tensor * llm_graph_context::build_attn_banded_rel(llm_graph_input_mem_hybri
     const auto * mctx_iswa = inp_attn->mctx;
     const auto * mctx_cur  = mctx_iswa->get_base();
 
-    const uint32_t    n_kv_b     = mctx_cur->get_n_kv_pos_contiguous();
+    uint32_t          cell_start = 0;
+    const uint32_t    n_kv_b     = mctx_cur->get_n_kv_pos_contiguous(&cell_start);
     static const bool banded_log = [] {
         const char * e = getenv("VITRIOL_INKLING_BANDED_LOG");
         return e != nullptr && atoi(e) != 0;
     }();
-    if (banded_log) {
-        LLAMA_LOG_INFO("%s: banded il=%d n_tokens=%lld n_kv_b=%u\n", __func__, il, (long long) q_cur->ne[2], n_kv_b);
-    }
+    // 2026-12-24: when the sequence's cells are not one contiguous run from
+    // position 0 (interleaved slots, restored/fragmented unified-pool states),
+    // use the banded op's explicit position path over the used cell range:
+    // pos_q = token positions, pos_kv = cell positions (-1 for empty / other
+    // sequences). Avoids the dense O(n_kv*ub*heads) bias fallback whose
+    // reserve reaches GiBs and cudaMalloc-OOMs at depth.
+    bool use_pos = false;
     if (n_kv_b == 0) {
-        return nullptr;
+        const auto & ub = mctx_cur->get_ubatch();
+        if (ub.n_seqs_unq != 1 || inp->self_pos_q == nullptr || inp->self_pos_kv == nullptr) {
+            return nullptr;
+        }
+        use_pos = true;
+    }
+    if (banded_log) {
+        fprintf(stderr, "[banded] il=%d n_tokens=%lld n_kv_b=%u cell_start=%u use_pos=%d\n", il,
+                (long long) q_cur->ne[2], n_kv_b, cell_start, (int) use_pos);
     }
 
     ggml_build_forward_expand(gf, q_cur);
@@ -3371,25 +3397,37 @@ ggml_tensor * llm_graph_context::build_attn_banded_rel(llm_graph_input_mem_hybri
     ggml_tensor * q_fa =
         ggml_permute(ctx0, ggml_reshape_4d(ctx0, q_cur, q_cur->ne[0], q_cur->ne[1], n_tokens, 1), 0, 2, 1, 3);
 
-    ggml_tensor * k_all = mctx_cur->get_k(ctx0, il);
-    ggml_tensor * v_all = mctx_cur->get_v(ctx0, il);
-    GGML_ASSERT(k_all->ne[2] >= n_kv_b);
+    ggml_tensor *  k_all     = mctx_cur->get_k(ctx0, il);
+    ggml_tensor *  v_all     = mctx_cur->get_v(ctx0, il);
+    const uint32_t n_kv_view = use_pos ? (uint32_t) k_all->ne[2] : n_kv_b;
+    GGML_ASSERT((uint64_t) cell_start + (uint64_t) n_kv_view <= (uint64_t) k_all->ne[2]);
     GGML_ASSERT(k_all->ne[3] == 1);
 
+    // 2026-12-24: contiguous path views start at the sequence's own cell run
+    // (see llama_kv_cache::get_n_kv_pos_contiguous); the position path views
+    // the used range and lets pos_kv select the sequence's cells.
+    const size_t off_k = use_pos ? 0 : (size_t) cell_start * k_all->nb[2];
+    const size_t off_v = use_pos ? 0 : (size_t) cell_start * v_all->nb[2];
+
     ggml_tensor * k_fa = ggml_permute(ctx0,
-                                      ggml_view_4d(ctx0, k_all, k_all->ne[0], k_all->ne[1], n_kv_b, k_all->ne[3],
-                                                   k_all->nb[1], k_all->nb[2], k_all->nb[3], 0),
+                                      ggml_view_4d(ctx0, k_all, k_all->ne[0], k_all->ne[1], n_kv_view, k_all->ne[3],
+                                                   k_all->nb[1], k_all->nb[2], k_all->nb[3], off_k),
                                       0, 2, 1, 3);
 
     ggml_tensor * v_fa;
     if (v_all->nb[1] > v_all->nb[2]) {
-        v_fa = ggml_view_4d(ctx0, v_all, n_kv_b, v_all->ne[1], v_all->ne[2], v_all->ne[3], v_all->nb[1], v_all->nb[2],
-                            v_all->nb[3], 0);
+        // transposed V layout (only without flash attention): cells are dim 0 of
+        // the view and cannot be offset safely by a byte run - dense fallback.
+        if (cell_start != 0) {
+            return nullptr;
+        }
+        v_fa = ggml_view_4d(ctx0, v_all, n_kv_view, v_all->ne[1], v_all->ne[2], v_all->ne[3], v_all->nb[1],
+                            v_all->nb[2], v_all->nb[3], 0);
         v_fa = ggml_transpose(ctx0, ggml_permute(ctx0, v_fa, 0, 2, 1, 3));
     } else {
         v_fa = ggml_permute(ctx0,
-                            ggml_view_4d(ctx0, v_all, v_all->ne[0], v_all->ne[1], n_kv_b, v_all->ne[3], v_all->nb[1],
-                                         v_all->nb[2], v_all->nb[3], 0),
+                            ggml_view_4d(ctx0, v_all, v_all->ne[0], v_all->ne[1], n_kv_view, v_all->ne[3], v_all->nb[1],
+                                         v_all->nb[2], v_all->nb[3], off_v),
                             0, 2, 1, 3);
     }
 
@@ -3398,6 +3436,11 @@ ggml_tensor * llm_graph_context::build_attn_banded_rel(llm_graph_input_mem_hybri
 
     ggml_tensor * cur = ggml_flash_attn_ext_banded(ctx0, q_fa, k_fa, v_fa, nullptr, rel_b, kq_scale, rel_b->ne[0]);
     ggml_flash_attn_ext_banded_set_window(cur, INT32_MAX);
+    if (use_pos) {
+        GGML_ASSERT(inp->self_pos_kv->ne[0] == (int64_t) n_kv_view);
+        GGML_ASSERT(inp->self_pos_q->ne[0] == n_tokens);
+        ggml_flash_attn_ext_banded_set_pos(cur, inp->self_pos_q, inp->self_pos_kv);
+    }
     ggml_flash_attn_ext_add_sinks(cur, ggml_reshape_3d(ctx0, sinks, n_head, n_tokens, 1));
     ggml_flash_attn_ext_set_prec(cur, GGML_PREC_F32);
     res->add_fused_node({ LLM_FUSED_OP_FLASH_ATTN, cur, il });
@@ -4015,6 +4058,15 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
         ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->get_attn()->self_kq_mask_swa->ne[0], ubatch.n_tokens);
     ggml_set_input(inp->self_rel_pos_swa);
     ggml_set_name(inp->self_rel_pos_swa, "attn_inp_rel_pos_swa");
+
+    // 2026-12-24: banded attention explicit positions (any cell layout)
+    inp->self_pos_q = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, ubatch.n_tokens, 1);
+    ggml_set_input(inp->self_pos_q);
+    ggml_set_name(inp->self_pos_q, "attn_inp_pos_q");
+
+    inp->self_pos_kv = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->get_attn()->self_kq_mask->ne[0], 1);
+    ggml_set_input(inp->self_pos_kv);
+    ggml_set_name(inp->self_pos_kv, "attn_inp_pos_kv");
 
     return (llm_graph_input_mem_hybrid_iswa_rel *) res->add_input(std::move(inp));
 }

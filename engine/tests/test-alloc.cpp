@@ -1,7 +1,7 @@
-#include "ggml-alloc.h"
 #include "../ggml/src/ggml-backend-impl.h"
-#include "ggml-cpp.h"
 #include "../ggml/src/ggml-impl.h"
+#include "ggml-alloc.h"
+#include "ggml-cpp.h"
 #include "ggml.h"
 
 #include <algorithm>
@@ -17,6 +17,7 @@ uint8_t * const alloc_base = (uint8_t *) 16;
 struct dummy_backend_context {
     size_t max_buffer_size = 64;
     size_t alignment       = 8;
+    bool   fail_alloc      = false;  // test hook: simulate a failed buffer allocation
 
     ggml_backend_buffer_i              buffer_interface;
     ggml_backend_device                device;
@@ -39,7 +40,10 @@ static const char * dummy_backend_buffer_type_get_name(ggml_backend_buffer_type_
 }
 
 static ggml_backend_buffer_t dummy_backend_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
-    dummy_backend_context * ctx    = (dummy_backend_context *) buft->context;
+    dummy_backend_context * ctx = (dummy_backend_context *) buft->context;
+    if (ctx->fail_alloc) {
+        return nullptr;
+    }
     ggml_backend_buffer_t & buffer = ctx->buffers.emplace_back();
     buffer                         = ggml_backend_buffer_init(buft, ctx->buffer_interface, ctx, size);
     return buffer;
@@ -615,7 +619,9 @@ static void test_reallocation() {
     }
 }
 
-static void test_backend_graph_optimize(ggml_backend_t, ggml_cgraph * graph, ggml_backend_graph_optimize_params * params) {
+static void test_backend_graph_optimize(ggml_backend_t,
+                                        ggml_cgraph *                        graph,
+                                        ggml_backend_graph_optimize_params * params) {
     GGML_ASSERT(graph->n_nodes == 3);
     params->add_alloc_dep(params->user_data, graph->nodes[0], graph->nodes[2]);
 }
@@ -650,6 +656,42 @@ static void test_graph_optimize_alloc_dep() {
     GGML_ASSERT(!graph_reuses_allocation(true));
 }
 
+// 2026-12-24: a failed reserve must never leave placements usable - alloc_graph
+// on the same graph used to dereference the NULL buffer (SEGV_MAPERR in
+// ggml_gallocr_alloc_graph on the live server).
+static void test_sched_reserve_failure_no_segv() {
+    dummy_backend              backend     = dummy_backend_init(SIZE_MAX);
+    ggml_backend_t             backend_ptr = &backend.context->backend;
+    ggml_backend_buffer_type_t buft        = &backend.buffer_type;
+
+    auto [ctx1, graph1, ctx1_ptr] = make_context();
+    ggml_tensor * a[2];
+    a[0] = make_input_with_size(ctx1, 64);
+    a[1] = ggml_scale(ctx1, a[0], 2.0f);
+    ggml_set_output(a[1]);
+    ggml_build_forward_expand(graph1, a[1]);
+
+    ggml_backend_sched_ptr sched(ggml_backend_sched_new(&backend_ptr, &buft, 1, 8, false, true));
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched.get(), graph1));
+    ggml_backend_sched_reset(sched.get());
+
+    // a larger graph forces a re-reserve; the buffer allocation fails
+    auto [ctx2, graph2, ctx2_ptr] = make_context();
+    ggml_tensor * b[2];
+    b[0] = make_input_with_size(ctx2, 256);
+    b[1] = ggml_scale(ctx2, b[0], 2.0f);
+    ggml_set_output(b[1]);
+    ggml_build_forward_expand(graph2, b[1]);
+
+    backend.context->fail_alloc = true;
+    GGML_ASSERT(!ggml_backend_sched_alloc_graph(sched.get(), graph2));
+    backend.context->fail_alloc = false;
+    ggml_backend_sched_reset(sched.get());
+
+    // once allocation works again the scheduler recovers with a clean reserve
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched.get(), graph2));
+}
+
 static void run(const char * name, void (*f)()) {
     printf("%s ", name);
     fflush(stdout);
@@ -672,5 +714,6 @@ int main() {
     run("test_buffer_size_zero", test_buffer_size_zero);
     run("test_reallocation", test_reallocation);
     run("test_graph_optimize_alloc_dep", test_graph_optimize_alloc_dep);
+    run("test_sched_reserve_failure_no_segv", test_sched_reserve_failure_no_segv);
     return 0;
 }

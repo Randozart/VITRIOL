@@ -362,6 +362,33 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-24 19:35
+
+4-slot front-door router shipped: `scripts/vitriol-router.py` + 24 unit/integration
+tests (`scripts/test_vitriol_router.py`), docs `docs/vitriol-router.md`.
+Topology: router on `127.0.0.1:8279` (user unit `vitriol-router.service`,
+`~/.vitriol/router.toml`) fronts GPU1 fast engine moved to `:8281` (priority 0)
+and GPU0 capped engine `:8280` (priority 1). Completion requests get
+llama-server `id_slot` injected from a session key (Codex session headers or
+prompt-head hash): affinity keeps the same (upstream, slot); busy pinned slot
+queues at the engine (KV untouched); new sessions prefer free fast slots;
+spill to GPU0 only when fast slots full and prompt ≤ 16k est. Aggregated
+`/health`, `/slots` (4 global ids), `/metrics` (sums/recomputed rates),
+`/props`, `/v1/models`, `/router/status`, `~/.vitriol/router.log`.
+Officina admission now pool-aware: `probeAdmission().busyCount`,
+resilient-default contends only when all slots busy. Civilis wired:
+`CADUCEUS_VITRIOL_URL=http://127.0.0.1:8279`, quoted
+`CADUCEUS_VITRIOL_MODEL=Lapis Occultus` in its user unit → catalog shows
+`civilis-vitriol` ("VITRIOL · Lapis Occultus"); verified 200 via
+`/civilis/v1/responses`, sessions pinned (`selected slot by id` in engine log,
+affinity hits). Commits: `df06f64` (R1), `ff89392` (chunked body + `/responses`
+alias + proxy diagnostics). **Operator step pending (sudo):** install
+`vitriol-autosave.service.d/router-port.conf` (`VITRIOL_PORT=8281`) via
+`sudo bash scripts/install-dream-units.sh` + `systemctl daemon-reload` +
+`systemctl start vitriol-autosave.service` (main sidecar is stopped since the
+port move). Report:
+`.opencode/plans/2026-12-24-1935-vitriol-slot-router-report.md`.
+
 ## Anchored summary — 2026-12-24 18:25
 
 4-slot VITRIOL hardening landed on `main` (`41904ea` gallocr fail-closed + pool

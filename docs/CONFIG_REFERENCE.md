@@ -250,6 +250,28 @@ Related hardening shipped 2026-12-24:
   StartLimit drop-in + gpu0 units + polkit rule; removes the superseded
   `kv-per-slot.conf` env drop-in).
 
+## 4-slot front-door router (`~/.vitriol/router.toml`, user unit `vitriol-router.service`)
+
+`scripts/vitriol-router.py` fronts all four slots on `127.0.0.1:8279` —
+GPU1 fast engine (`8281`, priority 0) and GPU0 SM-capped engine (`8280`,
+priority 1). Completion requests (`/v1/chat/completions`, `/v1/responses`,
+`/v1/completions`, `/completion` + the non-`/v1` engine aliases) get
+llama-server's `id_slot` injected: a session keeps its (upstream, slot)
+(affinity via session headers or a hash of the session head), new sessions
+take a free fast slot first, spill to GPU0 only when both fast slots are busy
+and the estimated prompt ≤ `spill_max_tokens`, and a busy pinned slot queues at
+the engine instead of migrating. Aggregates `/health`, `/slots` (global ids
+0..3 + `upstream`/`upstream_slot`), `/metrics`, `/props`, `/v1/models`;
+diagnostics at `GET /router/status` and `~/.vitriol/router.log`.
+
+Deployment: GPU1 `[server] port = 8281`; `vitriol-autosave.service.d/router-port.conf`
+sets `VITRIOL_PORT=8281` (sidecar stays direct); Civilis gets
+`CADUCEUS_VITRIOL_URL=http://127.0.0.1:8279` and quoted
+`CADUCEUS_VITRIOL_MODEL=Lapis Occultus` (model id `civilis-vitriol`).
+Officina `probeAdmission` reports `busyCount` and treats the pool as contended
+only when every slot is busy. Full reference: `docs/vitriol-router.md`;
+plan `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
+
 ## Recommended Configs by Use Case
 
 ### Max throughput (daily OpenCode use)

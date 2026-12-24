@@ -1,0 +1,118 @@
+# VITRIOL 4-slot front-door router
+
+Date: 2026-12-24. Plan: `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
+
+`scripts/vitriol-router.py` (stdlib Python 3.11+) is a loopback HTTP front for
+the VITRIOL engines. It listens on the port clients already use
+(`127.0.0.1:8279`) and routes completion requests across the upstream engines'
+slots — GPU1 fast engine (`:8281`, priority 0, 2 × 184,320-token slots) and the
+GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
+
+## Routing policy
+
+- **Session key**: client header (first of `x-vitriol-session`, `x-session-id`,
+  `x-codex-session-id`, `x-openai-session-id`, `x-codex-thread-id`,
+  `session_id`) else a hash of the session head (first system + first user
+  message; Responses `instructions` + first input item; native prompt[:2048]).
+  The hash is stable as the conversation grows.
+- **Affinity**: a session keeps its (upstream, slot) while that upstream is
+  healthy and within `session_ttl_s`. The router sends llama-server's explicit
+  `id_slot` body field (`/v1/chat/completions`, `/v1/completions`,
+  `/v1/responses` and their `/chat/completions`, `/completions`, `/responses`
+  aliases, and `/completion`). A busy pinned slot **queues** the request at the
+  engine (per-slot FIFO) and never touches its KV cache.
+- **New session**: first upstream by `priority` with a free slot; within an
+  upstream pick the free slot with the smallest `n_prompt_tokens` (cheapest
+  eviction). Spill to a priority ≥ 1 upstream only when every fast slot is
+  busy AND the estimated prompt (chars/4) is ≤ `spill_max_tokens`. Everything
+  busy → queue on the highest-priority healthy upstream's LRU slot. Upstream
+  down/expired → reassign.
+- Explicit client `id_slot` is interpreted in the merged global id space
+  (0..3: GPU1 slots 0,1; GPU0 slots 2,3).
+
+## Endpoints
+
+- Proxied (streaming/SSE-safe, disconnect cancels upstream; unknown fields
+  untouched): completion paths above, `/tokenize`, `/detokenize`, `/health`…
+- Aggregated locally:
+  - `GET /health` — 200 `{"status":"ok"}` if any upstream is healthy, else 503
+  - `GET /slots` — merged list, global `id` ordered by priority; every
+    upstream slot field kept + `upstream`, `upstream_slot`
+  - `GET /slots/{gid}`, `POST /slots/{gid}?action=save|restore|erase` — mapped
+    to the upstream's local slot
+  - `GET /metrics` — counters (`*_total`, `*_sum`, `*_count`, TYPE counter) and
+    `requests_*` summed; throughput gauges `llamacpp:prompt_tokens_seconds` /
+    `predicted_tokens_seconds` (and their `vitriol:` mirror) recomputed from
+    the summed counters; other gauges max; plus `vitriol_router_*` counters
+  - `GET /props`, `GET /v1/models` — first healthy upstream
+  - `GET /router/status` — upstream health, slot tables, session count,
+    counters, last 50 decisions, last 20 proxied non-completion requests
+- Decision log: JSON lines at `[log] file` (default
+  `/home/randozart/.vitriol/router.log`).
+
+## Configuration (`~/.vitriol/router.toml`)
+
+See `scripts/router.toml.example`:
+
+```toml
+[router]
+host = "127.0.0.1"
+port = 8279
+probe_ms = 500
+session_ttl_s = 1800
+max_sessions = 256
+spill_max_tokens = 16384
+
+[[upstream]]
+name = "gpu1"
+url = "http://127.0.0.1:8281"
+priority = 0
+
+[[upstream]]
+name = "gpu0"
+url = "http://127.0.0.1:8280"
+priority = 1
+
+[log]
+file = "/home/randozart/.vitriol/router.log"
+```
+
+## Deployment (live 2026-12-24)
+
+- GPU1 engine `[server] port = 8281` (`~/.vitriol/config` + profile); GPU0
+  engine keeps `8280`.
+- Router user unit `~/.config/systemd/user/vitriol-router.service`
+  (`scripts/systemd/vitriol-router.service`):
+  `systemctl --user enable --now vitriol-router.service`.
+- Main autosave sidecar targets the engine directly: drop-in
+  `scripts/systemd/vitriol-autosave.service.d/router-port.conf`
+  (`Environment=VITRIOL_PORT=8281`), installed by
+  `scripts/install-dream-units.sh` (sudo) — **operator step**.
+- Civilis (Codex gateway, port 20133): user unit env
+  `CADUCEUS_VITRIOL_URL=http://127.0.0.1:8279` and
+  `CADUCEUS_VITRIOL_MODEL=Lapis Occultus` (quote the value: systemd splits
+  unquoted values on whitespace). Codex sees the model `civilis-vitriol`
+  ("VITRIOL · Lapis Occultus").
+- Officina: `_shared/engine.ts::probeAdmission` returns `busyCount`;
+  resilient-default treats the pool as contended only when all reported slots
+  are busy.
+- Background reviewer lane stays directly on `http://127.0.0.1:8280` (does not
+  consume fast slots).
+
+## Rollback
+
+```bash
+systemctl --user stop vitriol-router.service
+# ~/.vitriol/config + profile: [server] port = 8279
+systemctl restart vitriol-server.service
+```
+
+## Tests
+
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 24 tests: pure
+  policy (priority, spill, affinity, merge_slots/metrics, prefix hash) and
+  HTTP integration with fake engines (id_slot injection per endpoint, SSE
+  streaming, throttling/stickiness, failover, all-down 502, slot action
+  mapping, decision log).
+- Officina: `npx vitest run .pi/extensions/_shared/engine-probe.test.ts
+  .pi/extensions/resilient-default/index.test.ts`.

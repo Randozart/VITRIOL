@@ -116,6 +116,9 @@ SESSION_HEADERS = (
 
 COMPLETION_PATHS = {
     "/completion",
+    "/completions",
+    "/chat/completions",
+    "/responses",
     "/infill",
     "/v1/completions",
     "/v1/chat/completions",
@@ -483,6 +486,7 @@ class RouterState:
         self.spills = 0
         self.failovers = 0
         self.decisions: collections.deque = collections.deque(maxlen=50)
+        self.proxy_recent: collections.deque = collections.deque(maxlen=20)
         self._log_lock = threading.Lock()
         self._stop = threading.Event()
         self._probe_thread: Optional[threading.Thread] = None
@@ -644,6 +648,18 @@ class RouterState:
             except OSError:
                 pass
 
+    def note_proxy(self, method: str, path: str, upstream: str, body_len: int) -> None:
+        """Record a non-completion proxied request (diagnostics, bounded)."""
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "method": method,
+            "path": path,
+            "upstream": upstream,
+            "body_len": body_len,
+        }
+        with self.lock:
+            self.proxy_recent.append(rec)
+
     def status(self) -> dict:
         now = time.time()
         with self.lock:
@@ -673,6 +689,7 @@ class RouterState:
                     "failovers": self.failovers,
                 },
                 "recent": list(self.decisions),
+                "proxy_recent": list(self.proxy_recent),
             }
 
     def router_metrics_text(self) -> str:
@@ -762,6 +779,29 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(status, {"error": {"message": message, "type": "router_error"}})
 
     def _read_body(self) -> bytes:
+        # 2026-12-24: clients (e.g. the Civilis gateway / reqwest) may send
+        # request bodies with Transfer-Encoding: chunked (no Content-Length);
+        # an empty read here would forward an empty body upstream.
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks: list[bytes] = []
+            while True:
+                line = self.rfile.readline(65536)
+                if not line:
+                    break
+                try:
+                    size = int(line.split(b";", 1)[0].strip(), 16)
+                except ValueError:
+                    break
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline(65536)
+                        if trailer in (b"\r\n", b"\n", b""):
+                            break
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.read(2)  # CRLF after each chunk
+            return b"".join(chunks)
         length = self.headers.get("Content-Length")
         if not length:
             return b""
@@ -836,6 +876,7 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
             if up is None:
                 self._send_error_json(502, "no upstream available")
                 return
+            self.state.note_proxy(method, path, up.name, len(body))
             self._proxy(up, method, self.path, body)
         except Exception as exc:  # fail closed with a visible error, never hang
             try:

@@ -476,6 +476,19 @@ class HttpIntegrationTests(unittest.TestCase):
         self.servers.append(server)
         return server, base
 
+    def test_responses_alias_is_routed_and_pinned(self):
+        # llama-server serves /responses and /chat/completions without /v1;
+        # Civilis uses /responses - it must be routed + slot-pinned too.
+        server, base = self._router([self.fast, self.slow])
+        st, raw = http_post(
+            base + "/responses",
+            {"model": "Lapis Occultus", "input": "hello", "instructions": "sys"},
+            headers={"x-session-id": "alias-1"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(self.fast.requests[-1][0], "/responses")
+        self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
+
     def test_single_upstream_passthrough(self):
         server, base = self._router([self.fast])
         status, raw = http_post(base + "/v1/chat/completions", chat_req("hello"))

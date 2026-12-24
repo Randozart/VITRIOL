@@ -24,9 +24,12 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
   `/v1/responses` and their `/chat/completions`, `/completions`, `/responses`
   aliases, and `/completion`). A busy pinned slot **queues** the request at the
   engine (per-slot FIFO) and never touches its KV cache.
-- **New session**: first upstream by `priority` with a free slot; within an
-  upstream pick the free slot with the smallest `n_prompt_tokens` (cheapest
-  eviction). Spill to a priority ≥ 1 upstream only when every fast slot is
+- **New session**: spread across cards — among healthy priority-eligible
+  upstreams with a free slot, prefer the one holding the fewest active sessions
+  (unexpired affinity entries), ties broken by `priority`; within that upstream
+  pick the free slot with the smallest `n_prompt_tokens` (cheapest eviction).
+  With two slots per card this alternates GPU1, GPU0, GPU1, GPU0 for four fresh
+  sessions. Spill to a priority ≥ 1 upstream only when every fast slot is
   busy AND the estimated prompt (chars/4) is ≤ `spill_max_tokens`. Everything
   busy → queue on the highest-priority healthy upstream's LRU slot. Upstream
   down/expired → reassign.

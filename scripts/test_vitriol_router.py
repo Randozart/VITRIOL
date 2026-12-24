@@ -355,6 +355,36 @@ class PurePolicyTests(unittest.TestCase):
         d = vr.choose_route("s1", views, {}, {}, 0, 1000, 60, 10000)
         self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "free-fast"))
 
+    def test_new_sessions_spread_across_cards_round_robin(self):
+        views = self._views()
+        aff = {}
+        assigned = {}
+        picked = []
+        for i in range(4):
+            now = 100.0 + i
+            d = vr.choose_route(
+                f"spread-{i}", views, aff, assigned, now, 100, 60, 10000
+            )
+            picked.append(d.upstream)
+            aff[f"spread-{i}"] = (d.upstream, d.slot, now)
+            assigned[(d.upstream, d.slot)] = now
+            # mirror a real prompt growing in the chosen slot (cheapest-eviction
+            # will then prefer the untouched slot on that card)
+            view = next(v for v in views if v.name == d.upstream)
+            slot = next(s for s in view.slots if int(s.get("id", 0)) == d.slot)
+            slot["n_prompt_tokens"] = 500
+        self.assertEqual(picked, ["gpu1", "gpu0", "gpu1", "gpu0"])
+        slots = {(name, slot) for name, slot, _ in aff.values()}
+        self.assertEqual(len(slots), 4)
+
+    def test_affinity_still_beats_spread(self):
+        views = self._views()
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 100, 60, 10000)
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity), ("gpu1", 1, "affinity", True)
+        )
+
     def test_free_slot_picks_cheapest_eviction(self):
         views = self._views(
             fast_slots=[
@@ -518,6 +548,19 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertIn(b"ok from", raw)
         self.assertGreaterEqual(time.time() - t0, 3.4)
 
+    def test_two_new_sessions_spread_through_http(self):
+        server, base = self._router([self.fast, self.slow])
+        for sid in ("spread-a", "spread-b"):
+            status, raw = http_post(
+                base + "/v1/chat/completions",
+                chat_req("hello " + sid),
+                headers={"x-session-id": sid},
+            )
+            self.assertEqual(status, 200)
+            self.assertIn(b"ok from", raw)
+        self.assertEqual(len(self.fast.requests), 1)
+        self.assertEqual(len(self.slow.requests), 1)
+
     def test_single_upstream_passthrough(self):
         server, base = self._router([self.fast])
         status, raw = http_post(base + "/v1/chat/completions", chat_req("hello"))
@@ -583,28 +626,32 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
         self.assertEqual(len(self.slow.requests), 0)
 
-        # session B (new, no header -> prefix hash) -> fast slot 1 (free)
-        st, raw = http_post(base + "/v1/chat/completions", chat_req("B"))
-        self.assertEqual(st, 200)
-        self.assertEqual(self.fast.requests[-1][1]["id_slot"], 1)
-        self.assertEqual(len(self.slow.requests), 0)
-
-        # both fast slots busy -> new session C spills to slow slot 0
-        self.fast.slots[1]["is_processing"] = True
-        server.router_state.probe_once()
+        # session B (new) -> spread to the card with fewer sessions: gpu0 slot 0
         st, raw = http_post(
-            base + "/v1/chat/completions", chat_req("C"), headers={"x-session-id": "C"}
+            base + "/v1/chat/completions", chat_req("B"), headers={"x-session-id": "B"}
         )
         self.assertEqual(st, 200)
         self.assertEqual(len(self.slow.requests), 1)
         self.assertEqual(self.slow.requests[0][1]["id_slot"], 0)
 
-        # session C stays on slow
+        # session B stays on slow (affinity)
         st, raw = http_post(
-            base + "/v1/chat/completions", chat_req("C"), headers={"x-session-id": "C"}
+            base + "/v1/chat/completions", chat_req("B"), headers={"x-session-id": "B"}
         )
         self.assertEqual(len(self.slow.requests), 2)
         self.assertEqual(self.slow.requests[1][1]["id_slot"], 0)
+
+        # both fast slots and slow slot 0 busy: new session C spills to slow slot 1
+        self.fast.slots[1]["is_processing"] = True
+        self.slow.slots[0]["is_processing"] = True
+        server.router_state.probe_once()
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("C"), headers={"x-session-id": "C"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(self.fast.requests), 2)
+        self.assertEqual(len(self.slow.requests), 3)
+        self.assertEqual(self.slow.requests[2][1]["id_slot"], 1)
 
     def test_failover_when_fast_down(self):
         server, base = self._router([self.fast, self.slow])

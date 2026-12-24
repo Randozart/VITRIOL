@@ -295,6 +295,17 @@ def _slot_ids(view: UpstreamView) -> Optional[set[int]]:
     return {int(s.get("id", i)) for i, s in enumerate(view.slots)}
 
 
+def _reserved_counts(
+    affinity: Mapping[str, tuple[str, int, float]], now: float, ttl_s: float
+) -> dict[str, int]:
+    """Count unexpired sessions currently pinned to each upstream."""
+    counts: dict[str, int] = {}
+    for name, _slot, last_used in affinity.values():
+        if now - last_used <= ttl_s:
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
 def choose_route(
     session: Optional[str],
     views: list[UpstreamView],
@@ -325,8 +336,11 @@ def choose_route(
 
     ordered = sorted(views, key=lambda v: (v.priority, v.name))
     any_higher_up = [v for v in ordered if v.up]
+    reserved = _reserved_counts(affinity, now, ttl_s)
 
-    # 2. new session: first upstream (by priority) with a free slot
+    # 2. new session: spread across cards by fewest active sessions (ties by
+    # priority), then pick the cheapest-eviction free slot on that upstream
+    eligible: list[tuple[UpstreamView, list[dict]]] = []
     for view in ordered:
         if not view.up:
             continue
@@ -338,6 +352,12 @@ def choose_route(
         free = [s for s in view.slots if not s.get("is_processing")]
         if not free:
             continue
+        eligible.append((view, free))
+    eligible.sort(
+        key=lambda vf: (reserved.get(vf[0].name, 0), vf[0].priority, vf[0].name)
+    )
+    if eligible:
+        view, free = eligible[0]
         pick = min(
             free,
             key=lambda s: (

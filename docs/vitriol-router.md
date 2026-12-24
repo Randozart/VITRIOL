@@ -12,9 +12,12 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
 
 - **Session key**: client header (first of `x-vitriol-session`, `x-session-id`,
   `x-codex-session-id`, `x-openai-session-id`, `x-codex-thread-id`,
-  `session_id`) else a hash of the session head (first system + first user
-  message; Responses `instructions` + first input item; native prompt[:2048]).
-  The hash is stable as the conversation grows.
+  `session_id`), else a session id in the body (`prompt_cache_key`, then
+  `client_metadata.session_id` / `thread_id` — Codex sets those per thread),
+  else a hash of the session head (first system + first user message; Responses
+  `instructions` + first input item; native prompt[:2048]).  The hash is stable
+  as the conversation grows; prefer headers or `prompt_cache_key` for Codex
+  because the leading instructions are identical across its sessions.
 - **Affinity**: a session keeps its (upstream, slot) while that upstream is
   healthy and within `session_ttl_s`. The router sends llama-server's explicit
   `id_slot` body field (`/v1/chat/completions`, `/v1/completions`,
@@ -34,6 +37,8 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
 
 - Proxied (streaming/SSE-safe, disconnect cancels upstream; unknown fields
   untouched): completion paths above, `/tokenize`, `/detokenize`, `/health`…
+  Upstream connect timeout is 3 s; once connected the stream may idle up to
+  600 s (long prompt prefills are normal).
 - Aggregated locally:
   - `GET /health` — 200 `{"status":"ok"}` if any upstream is healthy, else 503
   - `GET /slots` — merged list, global `id` ordered by priority; every
@@ -109,10 +114,10 @@ systemctl restart vitriol-server.service
 
 ## Tests
 
-- `python3 -m unittest scripts/test_vitriol_router.py -v` — 24 tests: pure
-  policy (priority, spill, affinity, merge_slots/metrics, prefix hash) and
-  HTTP integration with fake engines (id_slot injection per endpoint, SSE
-  streaming, throttling/stickiness, failover, all-down 502, slot action
-  mapping, decision log).
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 26 tests: pure
+  policy (priority, spill, affinity, merge_slots/metrics, prefix hash, body
+  session key) and HTTP integration with fake engines (id_slot injection per
+  endpoint, SSE streaming, throttling/stickiness, failover, all-down 502, slot
+  action mapping, decision log, slow prefill > connect timeout).
 - Officina: `npx vitest run .pi/extensions/_shared/engine-probe.test.ts
   .pi/extensions/resilient-default/index.test.ts`.

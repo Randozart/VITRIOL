@@ -362,6 +362,35 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-24 20:24
+
+Codex on `civilis-vitriol` unblocked after two failures:
+(1) engine Responses conversion (`a399233`) now accepts Codex history items —
+`agent_message` → user msg, `custom_tool_call`/`custom_tool_call_output` ↔
+assistant tool call / tool msg (freeform `input` wrapped `{"input":...}`),
+`local_shell_call` → tool call `local_shell`, `reasoning` with null content →
+summary fallback (skip if empty), unknown item types warn+skip, tool outputs
+accept string/parts arrays. Operator resuming a long session had hit 400
+`Cannot determine type of 'item'`.
+(2) router (`836f2cc`) proxy timeout was 3 s on reads too — prompt prefill
+>3 s cut SSE before `response.completed` (Codex retried 5×); connect stays
+3 s, reads 600 s; session key now prefers body `prompt_cache_key` (Codex
+thread id) / `client_metadata.session_id|thread_id` before prefix hash
+(Codex sessions previously collided on identical instructions). Router tests
+26 OK incl. slow-prefill and body-key cases. Live: all item shapes 200 via
+router+Civilis; resume-shaped stream ends `response.completed`; real Codex
+CLI via operator config copy ran `echo hi-ok` → `DONE` (2 requests, `pck:`
+key, affinity hit).
+Found & fixed: main build tree `/scratch/builds/build-ku-cu12-native` was
+configured with CUDA 12.9 (no `minSmPartitionSize` → green-ctx SM cap and
+W1/W1b weren't in the live libs). Reconfigured to `/opt/cuda` nvcc 13.5,
+`LLAMA_USE_PREBUILT_UI=OFF`, `LLAMA_UI_GZIP=OFF`, rebuilt llama-server; both
+engines restarted via TERM MainPID and map the new `libggml-cuda.so`
+(28-SM HW, SM cap 0.65 active, banded path, fail-closed galalloc, pool bound).
+`vitriol-autosave.service` active on 8281 (operator installed
+`router-port.conf` at 19:43), gpu0 autosave active, router active. Report:
+`.opencode/plans/2026-12-24-2024-codex-vitriol-resume-fix-report.md`.
+
 ## Anchored summary — 2026-12-24 19:35
 
 4-slot front-door router shipped: `scripts/vitriol-router.py` + 24 unit/integration

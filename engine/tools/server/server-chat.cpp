@@ -1,7 +1,105 @@
 #include "server-chat.h"
+
 #include "server-common.h"
 
 #include <sstream>
+
+namespace {
+
+// True when `j` is an object holding an array under `key`.
+bool r2c_has_array(const json & j, const char * key) {
+    return j.is_object() && j.contains(key) && j.at(key).is_array();
+}
+
+// True when `j` is an object holding a string under `key`.
+bool r2c_has_string(const json & j, const char * key) {
+    return j.is_object() && j.contains(key) && j.at(key).is_string();
+}
+
+// Append an assistant tool call, merging into the preceding assistant turn when possible.
+void r2c_append_tool_call(std::vector<json> & messages, bool merge_prev, const json & tool_call) {
+    if (merge_prev) {
+        json & prev = messages.back();
+        if (!r2c_has_array(prev, "tool_calls")) {
+            prev["tool_calls"] = json::array();
+        }
+        prev["tool_calls"].push_back(tool_call);
+        return;
+    }
+    messages.push_back(json{
+        { "role",       "assistant"                },
+        { "tool_calls", json::array({ tool_call }) },
+    });
+}
+
+// Convert a Responses tool-call output (string, array of parts, or other) into chat content.
+json r2c_tool_output_content(const json & output) {
+    if (output.is_string()) {
+        return output;
+    }
+    if (!output.is_array()) {
+        return output.dump();
+    }
+    json parts = json::array();
+    for (const json & part : output) {
+        if (part.is_string()) {
+            parts.push_back(json{
+                { "text", part   },
+                { "type", "text" }
+            });
+        } else if (r2c_has_string(part, "text")) {
+            parts.push_back(json{
+                { "text", part.at("text") },
+                { "type", "text"          }
+            });
+        } else {
+            parts.push_back(json{
+                { "text", part.dump() },
+                { "type", "text"      }
+            });
+        }
+    }
+    return parts;
+}
+
+// Build the chat-completions function tool_call for a Responses freeform custom_tool_call.
+json r2c_custom_tool_call(const json & item) {
+    const std::string input =
+        item.at("input").is_string() ? item.at("input").get<std::string>() : item.at("input").dump();
+    std::string arguments = json{
+        { "input", input }
+    }.dump();
+    try {
+        const json parsed = json::parse(input);
+        if (parsed.is_object()) {
+            arguments = input;
+        }
+    } catch (const std::exception &) {
+        // Freeform input (not JSON) is wrapped above as {"input": ...}.
+    }
+    return json{
+        { "function", json{ { "arguments", arguments }, { "name", item.at("name") } } },
+        { "id",       item.at("call_id")                                              },
+        { "type",     "function"                                                      },
+    };
+}
+
+// Extract reasoning text from a Responses reasoning item (content first, then summary).
+std::string r2c_reasoning_text(const json & item) {
+    for (const char * key : { "content", "summary" }) {
+        if (!r2c_has_array(item, key)) {
+            continue;
+        }
+        for (const json & part : item.at(key)) {
+            if (r2c_has_string(part, "text")) {
+                return part.at("text").get<std::string>();
+            }
+        }
+    }
+    return std::string();
+}
+
+}  // namespace
 
 json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     if (!response_body.contains("input")) {
@@ -11,15 +109,15 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         throw std::invalid_argument("llama.cpp does not support 'previous_response_id'.");
     }
 
-    const json input_value = response_body.at("input");
-    json chatcmpl_body = response_body;
+    const json input_value   = response_body.at("input");
+    json       chatcmpl_body = response_body;
     chatcmpl_body.erase("input");
     std::vector<json> chatcmpl_messages;
 
     if (response_body.contains("instructions")) {
         chatcmpl_messages.push_back({
-            {"role",    "system"},
-            {"content", json_value(response_body, "instructions", std::string())},
+            { "role", "system" },
+            { "content", json_value(response_body, "instructions", std::string()) },
         });
         chatcmpl_body.erase("instructions");
     }
@@ -27,8 +125,8 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     if (input_value.is_string()) {
         // #responses_create-input-text_input
         chatcmpl_messages.push_back({
-            {"role",    "user"},
-            {"content", input_value},
+            { "role",    "user"      },
+            { "content", input_value },
         });
     } else if (input_value.is_array()) {
         // #responses_create-input-input_item_list
@@ -49,19 +147,18 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                 // After converting item["content"]::string to item["content"]::array,
                 // we can treat "Input message" as sum of "Item-Input message" and "Item-Output message"
                 item["content"] = json::array({
-                    json {
-                        {"text", item.at("content")},
-                        {"type", "input_text"}
-                    }
+                    json{ { "text", item.at("content") }, { "type", "input_text" } }
                 });
             }
 
-            if (exists_and_is_array(item, "content") &&
-                exists_and_is_string(item, "role") &&
-                (item.at("role") == "user" ||
-                    item.at("role") == "system" ||
-                    item.at("role") == "developer")
-            ) {
+            if (exists_and_is_string(item, "type") && item.at("type") == "agent_message") {
+                // Codex multi-agent history item -> plain user message.
+                item["role"] = "user";
+                item["type"] = "message";
+            }
+
+            if (exists_and_is_array(item, "content") && exists_and_is_string(item, "role") &&
+                (item.at("role") == "user" || item.at("role") == "system" || item.at("role") == "developer")) {
                 // #responses_create-input-input_item_list-item-input_message
                 std::vector<json> chatcmpl_content;
 
@@ -73,8 +170,8 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                             throw std::invalid_argument("'Input text' requires 'text'");
                         }
                         chatcmpl_content.push_back({
-                            {"text", input_item.at("text")},
-                            {"type", "text"},
+                            { "text", input_item.at("text") },
+                            { "type", "text"                },
                         });
                     } else if (type == "input_image") {
                         // While `detail` is marked as required,
@@ -84,15 +181,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                             throw std::invalid_argument("'image_url' is required");
                         }
                         chatcmpl_content.push_back({
-                            {"image_url", json {
-                                {"url", input_item.at("image_url")}
-                            }},
-                            {"type", "image_url"},
+                            { "image_url", json{ { "url", input_item.at("image_url") } } },
+                            { "type",      "image_url"                                   },
                         });
                     } else if (type == "input_file") {
                         throw std::invalid_argument("'input_file' is not supported by llamacpp at this moment");
                     } else {
-                        throw std::invalid_argument("'type' must be one of 'input_text', 'input_image', or 'input_file'");
+                        throw std::invalid_argument(
+                            "'type' must be one of 'input_text', 'input_image', or 'input_file'");
                     }
                 }
 
@@ -105,11 +201,8 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                 item["content"] = chatcmpl_content;
 
                 chatcmpl_messages.push_back(item);
-            } else if (exists_and_is_string(item, "role") &&
-                item.at("role") == "assistant" &&
-                exists_and_is_string(item, "type") &&
-                item.at("type") == "message"
-            ) {
+            } else if (exists_and_is_string(item, "role") && item.at("role") == "assistant" &&
+                       exists_and_is_string(item, "type") && item.at("type") == "message") {
                 // #responses_create-input-input_item_list-item-output_message
                 auto chatcmpl_content = json::array();
 
@@ -117,8 +210,8 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                 if (item.contains("content") && item.at("content").is_string()) {
                     // String content - convert to text content part
                     chatcmpl_content.push_back({
-                        {"text", item.at("content")},
-                        {"type", "text"},
+                        { "text", item.at("content") },
+                        { "type", "text"             },
                     });
                 } else if (exists_and_is_array(item, "content")) {
                     // Array content - process each item
@@ -130,16 +223,16 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                                 throw std::invalid_argument("'Output text' requires 'text'");
                             }
                             chatcmpl_content.push_back({
-                                {"text", output_text.at("text")},
-                                {"type", "text"},
+                                { "text", output_text.at("text") },
+                                { "type", "text"                 },
                             });
                         } else if (type == "refusal") {
                             if (!exists_and_is_string(output_text, "refusal")) {
                                 throw std::invalid_argument("'Refusal' requires 'refusal'");
                             }
                             chatcmpl_content.push_back({
-                                {"refusal", output_text.at("refusal")},
-                                {"type", "refusal"},
+                                { "refusal", output_text.at("refusal") },
+                                { "type",    "refusal"                 },
                             });
                         } else {
                             throw std::invalid_argument("'type' must be one of 'output_text' or 'refusal'");
@@ -160,87 +253,67 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                     item["content"] = chatcmpl_content;
                     chatcmpl_messages.push_back(item);
                 }
-            } else if (exists_and_is_string(item, "arguments") &&
-                exists_and_is_string(item, "call_id") &&
-                exists_and_is_string(item, "name") &&
-                exists_and_is_string(item, "type") &&
-                item.at("type") == "function_call"
-            ) {
+            } else if (exists_and_is_string(item, "arguments") && exists_and_is_string(item, "call_id") &&
+                       exists_and_is_string(item, "name") && exists_and_is_string(item, "type") &&
+                       item.at("type") == "function_call") {
                 // #responses_create-input-input_item_list-item-function_tool_call
                 json tool_call = {
-                    {"function", json {
-                        {"arguments", item.at("arguments")},
-                        {"name",      item.at("name")},
-                    }},
-                    {"id",   item.at("call_id")},
-                    {"type", "function"},
+                    { "function",
+                     json{
+                          { "arguments", item.at("arguments") },
+                          { "name", item.at("name") },
+                      }                              },
+                    { "id",       item.at("call_id") },
+                    { "type",     "function"         },
                 };
-
-                if (merge_prev) {
-                    auto & prev_msg = chatcmpl_messages.back();
-                    if (!exists_and_is_array(prev_msg, "tool_calls")) {
-                        prev_msg["tool_calls"] = json::array();
-                    }
-                    prev_msg["tool_calls"].push_back(tool_call);
-                } else {
-                    chatcmpl_messages.push_back(json {
-                        {"role",       "assistant"},
-                        {"tool_calls", json::array({tool_call})}
-                    });
-                }
-            } else if (exists_and_is_string(item, "call_id") &&
-                (exists_and_is_string(item, "output") || exists_and_is_array(item, "output")) &&
-                exists_and_is_string(item, "type") &&
-                item.at("type") == "function_call_output"
-            ) {
+                r2c_append_tool_call(chatcmpl_messages, merge_prev, tool_call);
+            } else if (exists_and_is_string(item, "call_id") && exists_and_is_string(item, "name") &&
+                       exists_and_is_string(item, "type") && item.at("type") == "custom_tool_call" &&
+                       item.contains("input")) {
+                // Codex freeform custom tool call (e.g. exec/apply_patch) -> function tool_call.
+                r2c_append_tool_call(chatcmpl_messages, merge_prev, r2c_custom_tool_call(item));
+            } else if (exists_and_is_string(item, "call_id") && exists_and_is_string(item, "type") &&
+                       item.at("type") == "local_shell_call") {
+                // Codex builtin local_shell tool call -> function tool_call named local_shell.
+                const json action    = item.contains("action") ? item.at("action") : json::object();
+                json       tool_call = {
+                    { "function",
+                     json{
+                          { "arguments", action.dump() },
+                          { "name", "local_shell" },
+                      }                              },
+                    { "id",       item.at("call_id") },
+                    { "type",     "function"         },
+                };
+                r2c_append_tool_call(chatcmpl_messages, merge_prev, tool_call);
+            } else if (exists_and_is_string(item, "call_id") && item.contains("output") &&
+                       exists_and_is_string(item, "type") &&
+                       (item.at("type") == "function_call_output" || item.at("type") == "custom_tool_call_output")) {
                 // #responses_create-input-input_item_list-item-function_tool_call_output
-                if (item.at("output").is_string()) {
-                    chatcmpl_messages.push_back(json {
-                        {"content",      item.at("output")},
-                        {"role",         "tool"},
-                        {"tool_call_id", item.at("call_id")},
-                    });
-                } else {
-                    json chatcmpl_outputs = item.at("output");
-                    for (json & chatcmpl_output : chatcmpl_outputs) {
-                        if (!chatcmpl_output.contains("type") || chatcmpl_output.at("type") != "input_text") {
-                            throw std::invalid_argument("Output of tool call should be 'Input text'");
-                        }
-                        chatcmpl_output["type"] = "text";
+                chatcmpl_messages.push_back(json{
+                    { "content",      r2c_tool_output_content(item.at("output")) },
+                    { "role",         "tool"                                     },
+                    { "tool_call_id", item.at("call_id")                         },
+                });
+            } else if (exists_and_is_string(item, "type") && item.at("type") == "reasoning") {
+                // Codex replay: content may be null; fall back to summary text, skip empty.
+                const std::string reasoning_text = r2c_reasoning_text(item);
+                if (!reasoning_text.empty()) {
+                    if (merge_prev) {
+                        chatcmpl_messages.back()["reasoning_content"] = reasoning_text;
+                    } else {
+                        chatcmpl_messages.push_back(json{
+                            { "role",              "assistant"    },
+                            { "content",           json::array()  },
+                            { "reasoning_content", reasoning_text },
+                        });
                     }
-                    chatcmpl_messages.push_back(json {
-                        {"content",      chatcmpl_outputs},
-                        {"role",         "tool"},
-                        {"tool_call_id", item.at("call_id")},
-                    });
-                }
-            } else if (exists_and_is_array(item, "summary") &&
-                exists_and_is_string(item, "type") &&
-                item.at("type") == "reasoning") {
-                // #responses_create-input-input_item_list-item-reasoning
-
-                if (!exists_and_is_array(item, "content")) {
-                    throw std::invalid_argument("item['content'] is not an array");
-                }
-                if (item.at("content").empty()) {
-                    throw std::invalid_argument("item['content'] is empty");
-                }
-                if (!exists_and_is_string(item.at("content")[0], "text")) {
-                    throw std::invalid_argument("item['content']['text'] is not a string");
-                }
-
-                if (merge_prev) {
-                    auto & prev_msg = chatcmpl_messages.back();
-                    prev_msg["reasoning_content"] = item.at("content")[0].at("text");
-                } else {
-                    chatcmpl_messages.push_back(json {
-                        {"role", "assistant"},
-                        {"content", json::array()},
-                        {"reasoning_content", item.at("content")[0].at("text")},
-                    });
                 }
             } else {
-                throw std::invalid_argument("Cannot determine type of 'item'");
+                // Forward-compatible gateway: unknown non-conversational items are skipped.
+                const std::string item_type =
+                    exists_and_is_string(item, "type") ? item.at("type").get<std::string>() : std::string("<missing>");
+                SRV_WRN("unsupported Responses input item type '%s' skipped\n", item_type.c_str());
             }
         }
     } else {
@@ -315,8 +388,8 @@ static void normalize_anthropic_billing_header(std::string & system_text) {
     }
 
     const size_t header_prefix_length = strlen("x-anthropic-billing-header:");
-    const size_t cch_length = 5;
-    const size_t index_cch = system_text.find("cch=", header_prefix_length);
+    const size_t cch_length           = 5;
+    const size_t index_cch            = system_text.find("cch=", header_prefix_length);
     if (index_cch == std::string::npos) {
         return;
     }
@@ -354,8 +427,8 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
         }
 
         oai_messages.push_back({
-            {"role", "system"},
-            {"content", system_content}
+            { "role",    "system"       },
+            { "content", system_content }
         });
     }
 
@@ -388,11 +461,11 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                 continue;
             }
 
-            json tool_calls = json::array();
-            json converted_content = json::array();
-            json tool_results = json::array();
+            json        tool_calls        = json::array();
+            json        converted_content = json::array();
+            json        tool_results      = json::array();
             std::string reasoning_content;
-            bool has_tool_calls = false;
+            bool        has_tool_calls = false;
 
             for (const auto & block : content) {
                 std::string type = json_value(block, "type", std::string());
@@ -402,38 +475,33 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                 } else if (type == "thinking") {
                     reasoning_content += json_value(block, "thinking", std::string());
                 } else if (type == "image") {
-                    json source = json_value(block, "source", json::object());
+                    json        source      = json_value(block, "source", json::object());
                     std::string source_type = json_value(source, "type", std::string());
 
                     if (source_type == "base64") {
-                        std::string media_type = json_value(source, "media_type", std::string("image/jpeg"));
-                        std::string data = json_value(source, "data", std::string());
+                        std::string        media_type = json_value(source, "media_type", std::string("image/jpeg"));
+                        std::string        data       = json_value(source, "data", std::string());
                         std::ostringstream ss;
                         ss << "data:" << media_type << ";base64," << data;
 
                         converted_content.push_back({
-                            {"type", "image_url"},
-                            {"image_url", {
-                                {"url", ss.str()}
-                            }}
+                            { "type",      "image_url"             },
+                            { "image_url", { { "url", ss.str() } } }
                         });
                     } else if (source_type == "url") {
                         std::string url = json_value(source, "url", std::string());
                         converted_content.push_back({
-                            {"type", "image_url"},
-                            {"image_url", {
-                                {"url", url}
-                            }}
+                            { "type",      "image_url"        },
+                            { "image_url", { { "url", url } } }
                         });
                     }
                 } else if (type == "tool_use") {
                     tool_calls.push_back({
-                        {"id", json_value(block, "id", std::string())},
-                        {"type", "function"},
-                        {"function", {
-                            {"name", json_value(block, "name", std::string())},
-                            {"arguments", json_value(block, "input", json::object()).dump()}
-                        }}
+                        { "id", json_value(block, "id", std::string()) },
+                        { "type", "function" },
+                        { "function",
+                         { { "name", json_value(block, "name", std::string()) },
+                            { "arguments", json_value(block, "input", json::object()).dump() } } }
                     });
                     has_tool_calls = true;
                 } else if (type == "tool_result") {
@@ -442,15 +510,15 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                     auto result_content = json_value(block, "content", json());
                     if (result_content.is_string()) {
                         tool_results.push_back({
-                            {"role", "tool"},
-                            {"tool_call_id", tool_use_id},
-                            {"content", result_content.get<std::string>()}
+                            { "role",         "tool"                            },
+                            { "tool_call_id", tool_use_id                       },
+                            { "content",      result_content.get<std::string>() }
                         });
                     } else if (result_content.is_array()) {
                         // Single-pass: build both text and content_parts, decide format at the end
                         std::string result_text;
-                        json content_parts = json::array();
-                        bool has_images = false;
+                        json        content_parts = json::array();
+                        bool        has_images    = false;
 
                         for (const auto & c : result_content) {
                             std::string c_type = json_value(c, "type", std::string());
@@ -458,25 +526,26 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                                 std::string text = json_value(c, "text", std::string());
                                 result_text += text;
                                 content_parts.push_back({
-                                    {"type", "text"},
-                                    {"text", text}
+                                    { "type", "text" },
+                                    { "text", text   }
                                 });
                             } else if (c_type == "image") {
-                                has_images = true;
-                                json source = json_value(c, "source", json::object());
+                                has_images              = true;
+                                json        source      = json_value(c, "source", json::object());
                                 std::string source_type = json_value(source, "type", std::string());
                                 if (source_type == "base64") {
-                                    std::string media_type = json_value(source, "media_type", std::string("image/jpeg"));
+                                    std::string media_type =
+                                        json_value(source, "media_type", std::string("image/jpeg"));
                                     std::string data = json_value(source, "data", std::string());
-                                    std::string url = "data:" + media_type + ";base64," + data;
+                                    std::string url  = "data:" + media_type + ";base64," + data;
                                     content_parts.push_back({
-                                        {"type", "image_url"},
-                                        {"image_url", {{"url", url}}}
+                                        { "type",      "image_url"        },
+                                        { "image_url", { { "url", url } } }
                                     });
                                 } else if (source_type == "url") {
                                     content_parts.push_back({
-                                        {"type", "image_url"},
-                                        {"image_url", {{"url", json_value(source, "url", std::string())}}}
+                                        { "type",      "image_url"                                             },
+                                        { "image_url", { { "url", json_value(source, "url", std::string()) } } }
                                     });
                                 }
                             }
@@ -485,30 +554,32 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                         if (!has_images) {
                             // Text-only: collapse to a plain string for maximum compatibility
                             tool_results.push_back({
-                                {"role", "tool"},
-                                {"tool_call_id", tool_use_id},
-                                {"content", result_text}
+                                { "role",         "tool"      },
+                                { "tool_call_id", tool_use_id },
+                                { "content",      result_text }
                             });
                         } else {
                             // Mixed or image-only: use array content parts (OpenAI multimodal tool format)
                             tool_results.push_back({
-                                {"role", "tool"},
-                                {"tool_call_id", tool_use_id},
-                                {"content", content_parts}
+                                { "role",         "tool"        },
+                                { "tool_call_id", tool_use_id   },
+                                { "content",      content_parts }
                             });
                         }
                     } else {
                         tool_results.push_back({
-                            {"role", "tool"},
-                            {"tool_call_id", tool_use_id},
-                            {"content", ""}
+                            { "role",         "tool"      },
+                            { "tool_call_id", tool_use_id },
+                            { "content",      ""          }
                         });
                     }
                 }
             }
 
             if (!converted_content.empty() || has_tool_calls || !reasoning_content.empty()) {
-                json new_msg = {{"role", role}};
+                json new_msg = {
+                    { "role", role }
+                };
                 if (!converted_content.empty()) {
                     new_msg["content"] = converted_content;
                 } else if (has_tool_calls || !reasoning_content.empty()) {
@@ -538,12 +609,12 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
             json oai_tools = json::array();
             for (const auto & tool : tools) {
                 oai_tools.push_back({
-                    {"type", "function"},
-                    {"function", {
-                        {"name", json_value(tool, "name", std::string())},
-                        {"description", json_value(tool, "description", std::string())},
-                        {"parameters", tool.contains("input_schema") ? tool.at("input_schema") : json::object()}
-                    }}
+                    { "type",     "function"                                                           },
+                    { "function",
+                     { { "name", json_value(tool, "name", std::string()) },
+                        { "description", json_value(tool, "description", std::string()) },
+                        { "parameters",
+                          tool.contains("input_schema") ? tool.at("input_schema") : json::object() } } }
                 });
             }
             oai_body["tools"] = oai_tools;
@@ -576,7 +647,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
     }
 
     // Pass through common params
-    for (const auto & key : {"temperature", "top_p", "top_k", "stream", "chat_template_kwargs"}) {
+    for (const auto & key : { "temperature", "top_p", "top_k", "stream", "chat_template_kwargs" }) {
         if (body.contains(key)) {
             oai_body[key] = body.at(key);
         }
@@ -584,18 +655,18 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
 
     // Handle Anthropic-specific thinking param
     if (body.contains("thinking")) {
-        json thinking = json_value(body, "thinking", json::object());
+        json        thinking      = json_value(body, "thinking", json::object());
         std::string thinking_type = json_value(thinking, "type", std::string());
         if (thinking_type == "enabled") {
-            int budget_tokens = json_value(thinking, "budget_tokens", 10000);
+            int budget_tokens                  = json_value(thinking, "budget_tokens", 10000);
             oai_body["thinking_budget_tokens"] = budget_tokens;
         }
     }
 
     // Handle Anthropic-specific metadata param
     if (body.contains("metadata")) {
-        json metadata = json_value(body, "metadata", json::object());
-        std::string user_id = json_value(metadata, "user_id", std::string());
+        json        metadata = json_value(body, "metadata", json::object());
+        std::string user_id  = json_value(metadata, "user_id", std::string());
         if (!user_id.empty()) {
             oai_body["__metadata_user_id"] = user_id;
         }
@@ -634,11 +705,10 @@ json server_chat_msg_diff_to_json_oaicompat(const common_chat_msg_diff & diff) {
     return delta;
 }
 
-json convert_transcriptions_to_chatcmpl(
-        const json & inp_body,
-        const common_chat_templates * tmpls,
-        const std::map<std::string, uploaded_file> & in_files,
-        std::vector<raw_buffer> & out_files) {
+json convert_transcriptions_to_chatcmpl(const json &                                 inp_body,
+                                        const common_chat_templates *                tmpls,
+                                        const std::map<std::string, uploaded_file> & in_files,
+                                        std::vector<raw_buffer> &                    out_files) {
     // TODO @ngxson : this function may need to be improved in the future
     // handle input files
     out_files.clear();
@@ -667,24 +737,30 @@ json convert_transcriptions_to_chatcmpl(
 
     json messages = json::array();
     if (!preset.system.empty()) {
-        messages.push_back({{"role", "system"}, {"content", preset.system}});
+        messages.push_back({
+            { "role",    "system"      },
+            { "content", preset.system }
+        });
     }
-    messages.push_back({{"role", "user"}, {"content", prompt}});
+    messages.push_back({
+        { "role",    "user" },
+        { "content", prompt }
+    });
 
-    json chatcmpl_body = inp_body; // copy all fields
+    json chatcmpl_body        = inp_body;  // copy all fields
     chatcmpl_body["messages"] = messages;
 
     // because input from form-data, everything is string, we need to correct the types here
-    std::string stream = json_value(inp_body, "stream", std::string("false"));
+    std::string stream      = json_value(inp_body, "stream", std::string("false"));
     chatcmpl_body["stream"] = stream == "true";
 
     if (inp_body.contains("max_tokens")) {
-        std::string inp = inp_body["max_tokens"].get<std::string>();
+        std::string inp             = inp_body["max_tokens"].get<std::string>();
         chatcmpl_body["max_tokens"] = std::stoul(inp);
     }
 
     if (inp_body.contains("temperature")) {
-        std::string inp = inp_body["temperature"].get<std::string>();
+        std::string inp              = inp_body["temperature"].get<std::string>();
         chatcmpl_body["temperature"] = std::stof(inp);
     }
 

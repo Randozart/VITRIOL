@@ -1807,6 +1807,11 @@ struct server_context_impl {
             ret = get_slot_by_id(task.id_slot);
             if (ret) {
                 SLT_INF(*ret, "selected slot by id (%d)\n", task.id_slot);
+                // the caller defers a busy pinned request; return before the
+                // cache-update path below can overwrite the in-flight prompt
+                if (ret->is_processing()) {
+                    return ret;
+                }
             }
         }
 

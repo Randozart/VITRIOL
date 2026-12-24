@@ -219,8 +219,29 @@ def prefix_session_key(body: Any) -> Optional[str]:
     return "pfx:" + hashlib.sha256(raw[:16384]).hexdigest()[:16]
 
 
+def body_session_key(body: Any) -> Optional[str]:
+    """Session id supplied inside the request body (Codex keys every turn)."""
+    if not isinstance(body, dict):
+        return None
+    value = body.get("prompt_cache_key")
+    if isinstance(value, str) and value.strip():
+        return "pck:" + value.strip()
+    meta = body.get("client_metadata")
+    if isinstance(meta, dict):
+        for field in ("session_id", "thread_id"):
+            value = meta.get(field)
+            if isinstance(value, str) and value.strip():
+                return "meta:" + value.strip()
+    return None
+
+
 def session_key(header_get, body: Any) -> str:
-    return header_session_key(header_get) or prefix_session_key(body) or "anon"
+    return (
+        header_session_key(header_get)
+        or body_session_key(body)
+        or prefix_session_key(body)
+        or "anon"
+    )
 
 
 def estimate_tokens(body: Any) -> int:
@@ -1006,6 +1027,11 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
 
         conn = http.client.HTTPConnection(up.host, up.port, timeout=3.0)
         try:
+            conn.connect()
+            if conn.sock is not None:
+                # The 3 s budget is for connect only: prompt prefills take
+                # seconds and a cold decode can pause between tokens.
+                conn.sock.settimeout(600.0)
             conn.request(method, target, body=body or None, headers=headers)
             resp = conn.getresponse()
         except Exception as exc:
@@ -1039,9 +1065,15 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
             if method == "HEAD":
                 return
             while True:
-                chunk = (
-                    resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
-                )
+                try:
+                    chunk = (
+                        resp.read1(65536)
+                        if hasattr(resp, "read1")
+                        else resp.read(65536)
+                    )
+                except Exception as exc:
+                    self.log_message("upstream stream error: %s", exc)
+                    break
                 if not chunk:
                     break
                 try:

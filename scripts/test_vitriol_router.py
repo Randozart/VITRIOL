@@ -76,6 +76,7 @@ class FakeEngine(ThreadingHTTPServer):
         ]
         self.requests = []  # (method, path, body_json_or_none)
         self.alive = True  # False -> /slots 500 (probe marks downstream)
+        self.delay = 0.0  # simulate slow prompt prefill before responding
         self.pp = 100.0
         self.ps = 1.0
         self.tp = 200.0
@@ -155,6 +156,8 @@ class FakeHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.eng.delay:
+            time.sleep(self.eng.delay)
         body = self._read_json()
         self.eng.requests.append((self.path, body))
         if self.path.startswith("/v1/chat/completions") or self.path.startswith(
@@ -293,6 +296,23 @@ class PurePolicyTests(unittest.TestCase):
         k = vr.session_key(g({}), chat_req("hello"))
         self.assertTrue(k.startswith("pfx:"))
         self.assertEqual(k, vr.session_key(g({}), chat_req("hello")))
+
+    def test_body_session_key(self):
+        # Codex puts the thread id in prompt_cache_key / client_metadata.
+        codex = {"instructions": "same", "input": "hi", "prompt_cache_key": "t-1"}
+        other = {"instructions": "same", "input": "hi", "prompt_cache_key": "t-2"}
+        g = lambda k: None
+        self.assertEqual(vr.session_key(g, codex), "pck:t-1")
+        self.assertNotEqual(vr.session_key(g, codex), vr.session_key(g, other))
+        self.assertEqual(
+            vr.session_key(g, {"input": "x", "client_metadata": {"session_id": "s-9"}}),
+            "meta:s-9",
+        )
+        # header still wins over any body hint
+        self.assertEqual(
+            vr.session_key(lambda k: "H1" if k == "x-session-id" else None, codex),
+            "hdr:H1",
+        )
 
     def test_estimate_tokens(self):
         big = chat_req("x" * 4000)
@@ -488,6 +508,15 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(self.fast.requests[-1][0], "/responses")
         self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
+
+    def test_slow_prefill_not_cut_by_connect_timeout(self):
+        self.fast.delay = 3.5
+        server, base = self._router([self.fast])
+        t0 = time.time()
+        status, raw = http_post(base + "/v1/chat/completions", chat_req("slow"))
+        self.assertEqual(status, 200)
+        self.assertIn(b"ok from", raw)
+        self.assertGreaterEqual(time.time() - t0, 3.4)
 
     def test_single_upstream_passthrough(self):
         server, base = self._router([self.fast])

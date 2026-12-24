@@ -1,0 +1,19 @@
+[Unit]
+Description=VITRIOL gpu0 slot persistence (dream sidecar; hang watchdog + autosave)
+After=vitriol-server-gpu0.service
+
+[Service]
+Type=simple
+User=randozart
+Group=randozart
+Environment=HOME=/home/randozart/vitriol-gpu0
+Environment=VITRIOL_SYSTEMCTL=systemctl
+Environment=VITRIOL_PORT=8280
+# Hang-watchdog restarts the GPU0 engine unit, never the 8279 service.
+Environment=VITRIOL_WATCHDOG_UNIT=vitriol-server-gpu0.service
+ExecStart=/usr/bin/python3 /home/randozart/Desktop/Projects/VITRIOL-dreams/scripts/lull_slot_persist.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

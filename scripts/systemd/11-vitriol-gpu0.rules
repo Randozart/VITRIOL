@@ -1,0 +1,19 @@
+// Polkit rule (JS): allow randozart to manage the VITRIOL engine units.
+// The two GPU0-lane units join the existing 8279 pair (10-vitriol.rules);
+// this file is additive and idempotent — the main pair keeps working even if
+// 10-vitriol.rules is later edited, because both unit names are listed here.
+polkit.addRule(function (action, subject) {
+    if (action.id != "org.freedesktop.systemd1.manage-units") {
+        return;
+    }
+    var units = [
+        "vitriol-server.service",
+        "vitriol-autosave.service",
+        "vitriol-server-gpu0.service",
+        "vitriol-autosave-gpu0.service"
+    ];
+    var unit = action.lookup("unit");
+    if (units.indexOf(unit) !== -1 && subject.user == "randozart") {
+        return polkit.Result.YES;
+    }
+});

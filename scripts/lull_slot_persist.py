@@ -40,6 +40,7 @@ server directly.
 urllib-only by design (runs in a bare systemd user unit); the one subprocess
 call is the hang-watchdog systemctl restart.
 """
+
 import json
 import math
 import os
@@ -51,17 +52,25 @@ import urllib.request
 
 PORT = int(os.environ.get("VITRIOL_PORT", "8279"))
 INTERVAL = int(os.environ.get("VITRIOL_AUTOSAVE_SECS", "300"))
-DEFAULT_SAVE_DIR = os.environ.get("VITRIOL_SLOT_SAVE_DIR",
-                                 os.path.expanduser("~/.vitriol/checkpoints"))
+DEFAULT_SAVE_DIR = os.environ.get(
+    "VITRIOL_SLOT_SAVE_DIR", os.path.expanduser("~/.vitriol/checkpoints")
+)
 KINTSUGI_SAVE_DIR = os.path.expanduser("~/.vitriol/checkpoints-kintsugi")
-KINTSUGI_REFERENCE_SAVE_DIR = os.path.expanduser("~/.vitriol/checkpoints-kintsugi-reference")
+KINTSUGI_REFERENCE_SAVE_DIR = os.path.expanduser(
+    "~/.vitriol/checkpoints-kintsugi-reference"
+)
 INKLING_SAVE_DIR = os.path.expanduser("~/.vitriol/checkpoints-inkling")
 INKLING2_SAVE_DIR = "/scratch/kvtier-inkling2"
+INKLING2_GPU0_SAVE_DIR = "/scratch/kvtier-inkling2-gpu0"  # dream lane (2026-12-24)
 SAVE_DIR = DEFAULT_SAVE_DIR
 BASE = f"http://127.0.0.1:{PORT}"
 HANG_STRIKES_MAX = int(os.environ.get("VITRIOL_HANG_STRIKES", "12"))
 # engine unit is SYSTEM scope since 2026-09-04 (user units retired)
-SYSTEMCTL = ["systemctl", "restart", "vitriol-server.service"]
+SYSTEMCTL = [
+    "systemctl",
+    "restart",
+    os.environ.get("VITRIOL_WATCHDOG_UNIT", "vitriol-server.service"),
+]
 PROACTIVE_MB = int(os.environ.get("VITRIOL_PROACTIVE_MB", "250"))
 PROACTIVE_TICKS = int(os.environ.get("VITRIOL_PROACTIVE_TICKS", "24"))
 BOUNCE_COOLDOWN = int(os.environ.get("VITRIOL_BOUNCE_COOLDOWN_SECS", "600"))
@@ -86,9 +95,15 @@ def mark_persist(ok: bool):
     global PERSIST_OK
     if PERSIST_OK is None or ok != PERSIST_OK:
         PERSIST_OK = ok
-        log("slot persistence " + ("works (warm restarts on)" if ok
-                                    else "UNAVAILABLE — engine refuses 501 "
-                                         "(multimodal?); cold restarts only"))
+        log(
+            "slot persistence "
+            + (
+                "works (warm restarts on)"
+                if ok
+                else "UNAVAILABLE — engine refuses 501 "
+                "(multimodal?); cold restarts only"
+            )
+        )
 
 
 def post(path, body):
@@ -96,7 +111,8 @@ def post(path, body):
         BASE + path,
         json.dumps(body).encode(),
         {"Content-Type": "application/json"},
-        method="POST")
+        method="POST",
+    )
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.load(r)
 
@@ -188,14 +204,18 @@ def restore_all(force=False):
             operation_pid = server_pid()
             res = post(f"/slots/{sid}?action=restore", {"filename": fname})
             log_checkpoint_io("restore", sid, res, operation_pid)
-            log(f"restored {fname}: {res.get('n_restored', '?')} tokens "
-                f"({res.get('timings', {}).get('restore_ms', '?')} ms)")
+            log(
+                f"restored {fname}: {res.get('n_restored', '?')} tokens "
+                f"({res.get('timings', {}).get('restore_ms', '?')} ms)"
+            )
         except urllib.error.HTTPError as e:
             if e.code == 501 and PERSIST_OK is None:
                 mark_persist(False)  # probe once, then go quiet
             if PERSIST_OK is not False:
-                log(f"restore {fname} rejected: HTTP {e.code} "
-                    f"(model changed? stale state?) — skipping")
+                log(
+                    f"restore {fname} rejected: HTTP {e.code} "
+                    f"(model changed? stale state?) — skipping"
+                )
         except Exception as e:
             if PERSIST_OK is not False:
                 log(f"restore {fname} failed: {e}")
@@ -219,12 +239,14 @@ def activity_signature():
     sig = []
     for s in slots:
         p = s.get("prompt") or {}
-        sig.append((
-            s.get("id"),
-            s.get("is_processing"),
-            s.get("id_task"),
-            p.get("n_tokens", s.get("n_prompt_tokens", -1)),
-        ))
+        sig.append(
+            (
+                s.get("id"),
+                s.get("is_processing"),
+                s.get("id_task"),
+                p.get("n_tokens", s.get("n_prompt_tokens", -1)),
+            )
+        )
     return tuple(sig)
 
 
@@ -270,8 +292,10 @@ def save_idle(last_sig):
                     os.remove(tmp_path)
                 except OSError:
                     pass
-                log(f"slot{sid} empty ({written} B) — preserved existing "
-                    f"{prev_size >> 20} MiB checkpoint")
+                log(
+                    f"slot{sid} empty ({written} B) — preserved existing "
+                    f"{prev_size >> 20} MiB checkpoint"
+                )
                 continue
             os.replace(tmp_path, fpath)
             log(f"saved {fname}: {n_saved} tokens ({written} bytes)")
@@ -299,15 +323,32 @@ def log_checkpoint_io(operation, slot, result, pid):
         return
     duration = timings.get(f"{operation}_ms")
     byte_count = result.get("n_written" if operation == "save" else "n_read")
-    if (not isinstance(duration, (int, float)) or isinstance(duration, bool)
-            or not math.isfinite(duration) or duration < 0
-            or not isinstance(byte_count, int) or isinstance(byte_count, bool)
-            or byte_count < 0):
+    if (
+        not isinstance(duration, (int, float))
+        or isinstance(duration, bool)
+        or not math.isfinite(duration)
+        or duration < 0
+        or not isinstance(byte_count, int)
+        or isinstance(byte_count, bool)
+        or byte_count < 0
+    ):
         return
-    log("VITRIOL-CHECKPOINT: " + json.dumps({
-        "schema": 1, "pid": pid, "port": PORT, "operation": operation,
-        "slot": slot, "bytes": byte_count, "duration_ms": duration,
-    }, separators=(",", ":"), allow_nan=False))
+    log(
+        "VITRIOL-CHECKPOINT: "
+        + json.dumps(
+            {
+                "schema": 1,
+                "pid": pid,
+                "port": PORT,
+                "operation": operation,
+                "slot": slot,
+                "bytes": byte_count,
+                "duration_ms": duration,
+            },
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    )
 
 
 def server_pid():
@@ -348,7 +389,13 @@ def select_save_dir(pid):
                 args = f.read().split(b"\0")
             slot_path = args[args.index(b"--slot-save-path") + 1]
             path = os.fsdecode(slot_path)
-            if path in (KINTSUGI_SAVE_DIR, KINTSUGI_REFERENCE_SAVE_DIR, INKLING_SAVE_DIR, INKLING2_SAVE_DIR):
+            if path in (
+                KINTSUGI_SAVE_DIR,
+                KINTSUGI_REFERENCE_SAVE_DIR,
+                INKLING_SAVE_DIR,
+                INKLING2_SAVE_DIR,
+                INKLING2_GPU0_SAVE_DIR,
+            ):
                 directory = path
         except (OSError, ValueError, IndexError):
             pass
@@ -415,9 +462,11 @@ def main():
             if deaf:
                 hang_strikes += 1
                 if HANG_STRIKES_MAX > 0 and hang_strikes >= HANG_STRIKES_MAX:
-                    log(f"HANG DETECTED after {hang_strikes} strikes "
+                    log(
+                        f"HANG DETECTED after {hang_strikes} strikes "
                         f"(~{hang_strikes * 5}s health-deaf, pid {pid}) "
-                        f"— forcing restart")
+                        f"— forcing restart"
+                    )
                     subprocess.run(SYSTEMCTL, check=False)
                     last_pid = None  # generation branch picks up + restores
             else:
@@ -429,14 +478,21 @@ def main():
         # an OOM kill or a swap-thrash hang (observed twice). Both are worse
         # than a scheduled, checkpointed restart. Fire while the server is
         # still responsive so the pre-bounce save actually lands.
-        if (PROACTIVE_MB > 0 and mem != -1 and mem < PROACTIVE_MB
-                and pid is not None and pid == last_pid
-                and time.time() >= cooldown_until):
+        if (
+            PROACTIVE_MB > 0
+            and mem != -1
+            and mem < PROACTIVE_MB
+            and pid is not None
+            and pid == last_pid
+            and time.time() >= cooldown_until
+        ):
             low_streak += 1
             if low_streak >= PROACTIVE_TICKS:
-                log(f"PROACTIVE BOUNCE: MemAvailable {mem} MiB for "
+                log(
+                    f"PROACTIVE BOUNCE: MemAvailable {mem} MiB for "
                     f"{low_streak} polls (~{low_streak * 5}s) — checkpoint "
-                    f"and restart before the wedge")
+                    f"and restart before the wedge"
+                )
                 try:
                     save_idle(last_sig)  # best-effort; bounded timeouts
                 except Exception as e:
@@ -444,8 +500,10 @@ def main():
                 subprocess.run(SYSTEMCTL, check=False)
                 last_pid = None
                 cooldown_until = time.time() + BOUNCE_COOLDOWN
-                log("bounce issued; cooldown until "
-                    + time.strftime('%H:%M:%S', time.localtime(cooldown_until)))
+                log(
+                    "bounce issued; cooldown until "
+                    + time.strftime("%H:%M:%S", time.localtime(cooldown_until))
+                )
         elif mem == -1 or mem >= PROACTIVE_MB:
             low_streak = 0
 
@@ -456,13 +514,19 @@ def main():
 
 
 PROTECTED = {
-    "vitriol-server", "llama-server", "hermes", "lull_slot_persist",
-    "vitriol-tui", "systemd", "python3",
+    "vitriol-server",
+    "llama-server",
+    "hermes",
+    "lull_slot_persist",
+    "vitriol-tui",
+    "systemd",
+    "python3",
 }
 # machine-specific extras (e.g. "firefox,opencode") without editing the file
 PROTECTED.update(
-    n.strip() for n in
-    os.environ.get("VITRIOL_OOM_PROTECT_EXTRA", "").split(",") if n.strip()
+    n.strip()
+    for n in os.environ.get("VITRIOL_OOM_PROTECT_EXTRA", "").split(",")
+    if n.strip()
 )
 SHIELD_ADJ = int(os.environ.get("VITRIOL_OOM_SHIELD_ADJ", "300"))
 SHIELD_MIN_RSS_MB = int(os.environ.get("VITRIOL_OOM_SHIELD_MB", "300"))

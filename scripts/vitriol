@@ -71,7 +71,10 @@ serve_unit_guard() {
     $DRY_RUN && return 0
     # --plan is advisory too: it prints the placement verdict and exits, launching nothing.
     [[ "${PLAN:-false}" == "true" ]] && return 0
-    grep -qa "vitriol-server.service" /proc/self/cgroup 2>/dev/null && return 0
+    # In-unit exemption: when running inside EITHER engine unit's cgroup the
+    # serve is unit-managed, not bare — exempt. (The gpu0 lane is a separate
+    # unit; its cgroup name does not match the main unit's pattern.)
+    grep -qa "vitriol-server.service\|vitriol-server-gpu0.service" /proc/self/cgroup 2>/dev/null && return 0
     if systemctl is-active --quiet vitriol-server.service 2>/dev/null \
         || systemctl --user is-active --quiet vitriol-server.service 2>/dev/null; then
         echo "VITRIOL: REFUSING bare serve — vitriol-server.service is already managing the engine." >&2
@@ -3480,7 +3483,14 @@ ${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
         # systemd-scope shell, e.g. a konsole tab, carries one, so a manual
         # vitriol stop silently skipped the systemd stop and the engine
         # stayed up).
-        if ! grep -qa "vitriol-server.service" /proc/self/cgroup 2>/dev/null && [[ "$scope" != "none" ]]; then
+        # 2026-12-24: gpu0 lane — when invoked BY the vitriol-server-gpu0 unit's
+        # own ExecStartPre, stopping the MAIN pair would violate I6 (never stop
+        # the 8279 service). In-unit means pidfile cleanup only, same as main.
+        local own_cgroup=false
+        if grep -qa "vitriol-server.service\|vitriol-server-gpu0.service" /proc/self/cgroup 2>/dev/null; then
+            own_cgroup=true
+        fi
+        if ! $own_cgroup && [[ "$scope" != "none" ]]; then
             echo "→ Stopping via systemd ($scope scope, sticky, no auto-restart)..."
             if [[ "$scope" == "system" ]]; then
                 systemctl stop vitriol-autosave.service 2>/dev/null || true

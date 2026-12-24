@@ -272,6 +272,37 @@ Officina `probeAdmission` reports `busyCount` and treats the pool as contended
 only when every slot is busy. Full reference: `docs/vitriol-router.md`;
 plan `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
 
+## Responses API conversion for Codex (`VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES`, default `32768`)
+
+`server_chat_convert_responses_to_chatcmpl` (`engine/tools/server/server-chat.cpp`)
+makes Codex's Responses requests usable by the chat template:
+
+- `type:"namespace"` tools flatten into chat function tools: the default
+  `functions` namespace keeps the bare inner name, other namespaces become
+  `<ns>.<inner>` (chatcmpl name); `strict` defaults to `true`. Codex-hosted
+  connector apps (`mcp__codex_apps__*`, ~720 KiB of schemas per request) are
+  always skipped and counted as `namespace(codex-apps)`. Remaining namespaces
+  flatten first-come in request order under a per-request JSON byte budget (env
+  override `VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES`, default 32768 = 32 KiB;
+  over-budget entries count as `namespace(over-budget)`). Captured Codex 0.180
+  request: 24 namespaces / 495 tools / 740 KB → the 5 small namespaces (`goals`,
+  `multi_agent_v1`, `mcp__node_repl`, `message_user`, `mcp__caduceus_dispatch` =
+  17.4 KB, 14 tools) flatten; 19 codex-apps namespaces + `web_search` skip.
+- Input `function_call` items carrying `namespace` get the same `<ns>.<inner>`
+  name so history matches the tool list.
+- Output `function_call` items (final, stream final and
+  `response.output_item.added`) split a `<ns>.<inner>` name back into `namespace`
+  + `name` fields (`server_chat_split_namespaced_tool_name`).
+- `web_search_call` history items (Codex never resends results) become a compact
+  assistant text note (`[web_search] search: "..." (completed)`), clamped at
+  2 KB.
+- Skipped tool types and skipped input item types each emit at most ONE
+  aggregated warning per request: `Responses: skipped unsupported tool type(s):
+  'namespace(codex-apps)' x19, 'web_search' x1`.
+- Civilis catalog (`caduceus-standalone/src/gateway.rs`) advertises
+  `context_window`/`max_context_window` 184,320 for `civilis-vitriol`
+  (`CADUCEUS_VITRIOL_CONTEXT_WINDOW` override).
+
 ## Recommended Configs by Use Case
 
 ### Max throughput (daily OpenCode use)

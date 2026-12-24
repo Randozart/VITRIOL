@@ -531,6 +531,19 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
     return deltas;
 }
 
+// Fill a Responses function_call item's name/namespace from a chat-completions
+// tool name; flattened namespace tools ("<namespace>.<name>") become a pair.
+static void r2c_set_output_tool_name(json & item, const std::string & flat_name) {
+    std::string ns;
+    std::string name;
+    if (!server_chat_split_namespaced_tool_name(flat_name, ns, name)) {
+        item["name"] = flat_name;
+        return;
+    }
+    item["namespace"] = ns;
+    item["name"]      = name;
+}
+
 json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     common_chat_msg msg;
     if (!oaicompat_msg.empty()) {
@@ -572,14 +585,15 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     }
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
-        output.push_back(json{
+        json item = {
             { "id",        "fc_" + tool_call.id   },
             { "type",      "function_call"        },
             { "status",    "completed"            },
             { "arguments", tool_call.arguments    },
             { "call_id",   "call_" + tool_call.id },
-            { "name",      tool_call.name         },
-        });
+        };
+        r2c_set_output_tool_name(item, tool_call.name);
+        output.push_back(std::move(item));
     }
 
     std::time_t t   = std::time(0);
@@ -663,14 +677,14 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
     }
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
-        const json output_item = {
+        json output_item = {
             { "id",        "fc_" + tool_call.id   },
             { "type",      "function_call"        },
             { "status",    "completed"            },
             { "arguments", tool_call.arguments    },
             { "call_id",   "call_" + tool_call.id },
-            { "name",      tool_call.name         }
         };
+        r2c_set_output_tool_name(output_item, tool_call.name);
         server_sent_events.push_back(json{
             { "event", "response.output_item.done"                                              },
             { "data",  json{ { "type", "response.output_item.done" }, { "item", output_item } } }
@@ -1240,20 +1254,20 @@ json server_task_result_cmpl_partial::to_json_oaicompat_resp() {
         }
 
         if (!diff.tool_call_delta.name.empty()) {
+            json item = {
+                { "id",        "fc_" + diff.tool_call_delta.id   },
+                { "arguments", ""                                },
+                { "call_id",   "call_" + diff.tool_call_delta.id },
+                { "type",      "function_call"                   },
+                { "status",    "in_progress"                     },
+            };
+            r2c_set_output_tool_name(item, diff.tool_call_delta.name);
             events.push_back(json{
                 { "event", "response.output_item.added" },
                 { "data",
                  json{
                       { "type", "response.output_item.added" },
-                      { "item",
-                        json{
-                            { "id", "fc_" + diff.tool_call_delta.id },
-                            { "arguments", "" },
-                            { "call_id", "call_" + diff.tool_call_delta.id },
-                            { "name", diff.tool_call_delta.name },
-                            { "type", "function_call" },
-                            { "status", "in_progress" },
-                        } },
+                      { "item", std::move(item) },
                   }                                     },
             });
             oai_resp_fc_id = diff.tool_call_delta.id;

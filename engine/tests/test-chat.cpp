@@ -12,6 +12,7 @@
 #include "chat.h"
 #include "common.h"
 #include "ggml.h"
+#include "json.h"
 #include "log.h"
 
 #include <algorithm>
@@ -19,7 +20,6 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
-#include "json.h"
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -119,8 +119,7 @@ static void assert_not_contains(const std::string & haystack, const std::string 
 }
 
 static void assert_ends_with(const std::string & str, const std::string & suffix) {
-    if (str.size() < suffix.size() ||
-        str.compare(str.size() - suffix.size(), suffix.size(), suffix) != 0) {
+    if (str.size() < suffix.size() || str.compare(str.size() - suffix.size(), suffix.size(), suffix) != 0) {
         LOG_ERR("Expected to end with: %s\n", suffix.c_str());
         LOG_ERR("Actual: %s\n", str.c_str());
         common_log_flush(common_log_main());
@@ -889,7 +888,6 @@ static common_chat_tool quoted_unquoted_tool{
     })",
 };
 
-
 static common_chat_tool tool_2req_4opt{
     /* .name = */ "tool_2req_4opt",
     /* .description = */ "Tool with 2 required and 4 optional params",
@@ -1181,7 +1179,8 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
         try {
             assert_msg_equals(msg_current, msg_accum, true);
         } catch (std::exception & e) {
-            throw std::runtime_error((std::string("Error comparing accumulated message to current: ") + e.what()).c_str());
+            throw std::runtime_error(
+                (std::string("Error comparing accumulated message to current: ") + e.what()).c_str());
         }
 
         msg_prev = msg_current;
@@ -1202,7 +1201,7 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
         // In production, grammar triggers match against the full generated text
         // including the generation prompt. All positions are in full_input coordinates.
         const auto & gen_prompt = parser.params_.generation_prompt;
-        std::string full_input = gen_prompt + tc.input;
+        std::string  full_input = gen_prompt + tc.input;
 
         // Determine whether the reasoning-budget sampler path applies: tool-call grammar
         // with all WORD triggers and thinking tags present. In production, the reasoning
@@ -1231,8 +1230,8 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
 
             bool in_thinking = false;
             for (size_t i = 0; i < full_input.size(); ++i) {
-                if (!in_thinking && !think_start.empty()
-                        && full_input.compare(i, think_start.size(), think_start) == 0) {
+                if (!in_thinking && !think_start.empty() &&
+                    full_input.compare(i, think_start.size(), think_start) == 0) {
                     in_thinking = true;
                     i += think_start.size() - 1;
                     continue;
@@ -1326,28 +1325,31 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
         // If the test expects tool calls and the grammar is lazy, the trigger must fire.
         // Otherwise the grammar would never activate in production and tool calls wouldn't
         // be constrained. A silent skip here would hide broken triggers.
-        if (parser.params_.grammar_lazy && !tc.expect.tool_calls.empty() && !tc.is_partial
-                && earliest_trigger_pos == std::string::npos) {
+        if (parser.params_.grammar_lazy && !tc.expect.tool_calls.empty() && !tc.is_partial &&
+            earliest_trigger_pos == std::string::npos) {
             std::string trigger_desc;
             for (const auto & trigger : parser.params_.grammar_triggers) {
                 trigger_desc += "\n  [type=" + std::to_string(trigger.type) + "] " + trigger.value;
             }
             throw std::runtime_error(
                 "Grammar trigger did not fire, but test expects tool calls (lazy grammar).\n"
-                ">>> Input: " + full_input + "\n"
-                ">>> Triggers (" + std::to_string(parser.params_.grammar_triggers.size()) + "):" + trigger_desc);
+                ">>> Input: " +
+                full_input +
+                "\n"
+                ">>> Triggers (" +
+                std::to_string(parser.params_.grammar_triggers.size()) + "):" + trigger_desc);
         }
 
         // Determine the constrained portion of input to test against grammar.
         // If the trigger position falls inside the generation prompt, the grammar
         // sampler was already active before model output began — constrain from the
         // start of the model output (i.e. tc.input).
-        std::string constrained = full_input;
-        bool grammar_triggered = false;
+        std::string constrained       = full_input;
+        bool        grammar_triggered = false;
         if (earliest_trigger_pos != std::string::npos) {
             auto constrain_from = std::max(earliest_trigger_pos, gen_prompt.size());
-            constrained = full_input.substr(constrain_from);
-            grammar_triggered = true;
+            constrained         = full_input.substr(constrain_from);
+            grammar_triggered   = true;
         } else if (!parser.params_.grammar_lazy) {
             // For non-lazy grammars, the entire input should match
             grammar_triggered = true;
@@ -1361,21 +1363,23 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
                 if (result.incomplete) {
                     error_msg =
                         "Grammar matched all input but expects more:\n\n"
-                        ">>> Input: " + tc.input +
-                        "\n\n>>> Constrained: " + constrained +
-                        "\n\n>>> Matched prefix (" + std::to_string(result.matched_bytes) + " bytes, " +
-                        std::to_string(result.matched_codepoints) + " codepoints): " +
-                        (result.matched_prefix.size() > 100 ? result.matched_prefix.substr(0, 100) + "..." : result.matched_prefix) +
+                        ">>> Input: " +
+                        tc.input + "\n\n>>> Constrained: " + constrained + "\n\n>>> Matched prefix (" +
+                        std::to_string(result.matched_bytes) + " bytes, " + std::to_string(result.matched_codepoints) +
+                        " codepoints): " +
+                        (result.matched_prefix.size() > 100 ? result.matched_prefix.substr(0, 100) + "..." :
+                                                              result.matched_prefix) +
                         "\n\n>>> Expected next: " + result.expected_description +
                         "\n\n>>> Grammar: " + parser.params_.grammar;
                 } else {
                     error_msg =
                         "Grammar match failed:\n\n"
-                        ">>> Input: " + tc.input +
-                        "\n\n>>> Constrained: " + constrained +
-                        "\n\n>>> Matched prefix (" + std::to_string(result.matched_bytes) + " bytes, " +
-                        std::to_string(result.matched_codepoints) + " codepoints): " +
-                        (result.matched_prefix.size() > 100 ? result.matched_prefix.substr(0, 100) + "..." : result.matched_prefix) +
+                        ">>> Input: " +
+                        tc.input + "\n\n>>> Constrained: " + constrained + "\n\n>>> Matched prefix (" +
+                        std::to_string(result.matched_bytes) + " bytes, " + std::to_string(result.matched_codepoints) +
+                        " codepoints): " +
+                        (result.matched_prefix.size() > 100 ? result.matched_prefix.substr(0, 100) + "..." :
+                                                              result.matched_prefix) +
                         "\n\n>>> Failing character: " + result.failing_char +
                         "\n\n>>> Expected: " + result.expected_description +
                         "\n\n>>> Grammar: " + parser.params_.grammar;
@@ -1401,11 +1405,11 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
         reconstruction_inputs.messages.push_back(reconstruction_msg);
         reconstruction_inputs.add_generation_prompt = false;
 
-        auto reconstruction_params = common_chat_templates_apply(tmpls, reconstruction_inputs);
-        std::string expected_text  = parser.params_.prompt + tc.input;
-        bool match = reconstruction_params.prompt == expected_text ||
-            (reconstruction_params.prompt.size() > expected_text.size() &&
-             reconstruction_params.prompt.compare(0, expected_text.size(), expected_text) == 0);
+        auto        reconstruction_params = common_chat_templates_apply(tmpls, reconstruction_inputs);
+        std::string expected_text         = parser.params_.prompt + tc.input;
+        bool        match = reconstruction_params.prompt == expected_text ||
+                            (reconstruction_params.prompt.size() > expected_text.size() &&
+                             reconstruction_params.prompt.compare(0, expected_text.size(), expected_text) == 0);
         if (!match && g_force_reconstruction_test && !tc.expect_reconstruction) {
             // In forced mode, report mismatch but don't fail
             // Find the first difference position
@@ -1417,18 +1421,19 @@ static void test_peg_parser(common_chat_templates *                      tmpls,
             size_t ctx_start = diff_pos > 60 ? diff_pos - 60 : 0;
             size_t ctx_end_e = std::min(expected_text.size(), diff_pos + 40);
             size_t ctx_end_r = std::min(reconstruction_params.prompt.size(), diff_pos + 40);
-            LOG_ERR("\x1b[31m[RECONSTRUCTION FAIL]\x1b[0m "
-                    "first diff at byte %zu (expected len=%zu, reconstructed len=%zu)\n"
-                    "  expected:      ...%s...\n"
-                    "  reconstructed: ...%s...\n",
-                    diff_pos, expected_text.size(), reconstruction_params.prompt.size(),
-                    expected_text.substr(ctx_start, ctx_end_e - ctx_start).c_str(),
-                    reconstruction_params.prompt.substr(ctx_start, ctx_end_r - ctx_start).c_str());
+            LOG_ERR(
+                "\x1b[31m[RECONSTRUCTION FAIL]\x1b[0m "
+                "first diff at byte %zu (expected len=%zu, reconstructed len=%zu)\n"
+                "  expected:      ...%s...\n"
+                "  reconstructed: ...%s...\n",
+                diff_pos, expected_text.size(), reconstruction_params.prompt.size(),
+                expected_text.substr(ctx_start, ctx_end_e - ctx_start).c_str(),
+                reconstruction_params.prompt.substr(ctx_start, ctx_end_r - ctx_start).c_str());
         } else if (!match) {
             std::string error_msg =
                 "Reconstruction mismatch:\n\n"
-                ">>> Expected (prompt + input):\n" + expected_text +
-                "\n\n>>> Reconstructed:\n" + reconstruction_params.prompt;
+                ">>> Expected (prompt + input):\n" +
+                expected_text + "\n\n>>> Reconstructed:\n" + reconstruction_params.prompt;
             throw std::runtime_error(error_msg);
         } else if (g_force_reconstruction_test) {
             LOG_INF("\x1b[32m[RECONSTRUCTION OK]\x1b[0m\n");
@@ -1462,7 +1467,7 @@ class peg_test_builder {
 
   public:
     peg_test_builder(peg_tester & tester, const std::string & input) : tester_(tester) {
-        tc_.input = input;
+        tc_.input                        = input;
         tc_.params.add_generation_prompt = true;
     }
 
@@ -1644,8 +1649,7 @@ static void test_msg_token_delimiters_split() {
     // Delimiters that share a leading token, distinguished by the second token,
     // to exercise the per-position token matching.
     const common_chat_msg_delimiters delims = {
-        { { COMMON_CHAT_ROLE_USER,      "", { 10, 11 } },
-          { COMMON_CHAT_ROLE_ASSISTANT, "", { 10, 12 } } }
+        { { COMMON_CHAT_ROLE_USER, "", { 10, 11 } }, { COMMON_CHAT_ROLE_ASSISTANT, "", { 10, 12 } } }
     };
 
     // Empty inputs
@@ -1659,16 +1663,16 @@ static void test_msg_token_delimiters_split() {
     // Multi-role conversation: <user>Hi<assistant>Hello<user>Bye
     {
         const llama_tokens tokens = {
-            10, 11,            // <user>
-            100, 101,          // Hi
-            10, 12,            // <assistant>
-            200, 201, 202,     // Hello
-            10, 11,            // <user>
-            300, 301,          // Bye
+            10,  11,        // <user>
+            100, 101,       // Hi
+            10,  12,        // <assistant>
+            200, 201, 202,  // Hello
+            10,  11,        // <user>
+            300, 301,       // Bye
         };
 
-        const auto result = delims.split(tokens);
-        const auto & spans = result.spans;
+        const auto   result = delims.split(tokens);
+        const auto & spans  = result.spans;
         assert_equals<size_t>(3, spans.size());
 
         assert_equals(COMMON_CHAT_ROLE_USER, spans[0].role);
@@ -1684,17 +1688,17 @@ static void test_msg_token_delimiters_split() {
         assert_equals<size_t>(4, spans[2].len);
 
         // is_user_start() is true at the token position where a user span begins
-        assert_equals(true,  result.is_user_start(0));
+        assert_equals(true, result.is_user_start(0));
         assert_equals(false, result.is_user_start(4));  // assistant span
-        assert_equals(true,  result.is_user_start(9));
+        assert_equals(true, result.is_user_start(9));
     }
 
     // Content before the first delimiter is not captured as a span
     {
         const llama_tokens tokens = {
-            500, 501,    // leading content (dropped)
-            10, 11,      // <user>
-            100,         // Hi
+            500, 501,  // leading content (dropped)
+            10,  11,   // <user>
+            100,       // Hi
         };
 
         const auto spans = delims.split(tokens).spans;
@@ -1707,15 +1711,19 @@ static void test_msg_token_delimiters_split() {
     // Skipped regions (media chunks) are jumped over but still count as span content
     {
         const llama_tokens tokens = {
-            10, 11,             // <user>
-            LLAMA_TOKEN_NULL,   // media chunk (3 tokens)
+            10,
+            11,                // <user>
+            LLAMA_TOKEN_NULL,  // media chunk (3 tokens)
             LLAMA_TOKEN_NULL,
             LLAMA_TOKEN_NULL,
-            100,                // Hi
-            10, 12,             // <assistant>
+            100,  // Hi
+            10,
+            12,   // <assistant>
         };
 
-        const std::map<size_t, size_t> skips = { { 2, 3 } };
+        const std::map<size_t, size_t> skips = {
+            { 2, 3 }
+        };
 
         const auto spans = delims.split(tokens, skips).spans;
         assert_equals<size_t>(2, spans.size());
@@ -1732,12 +1740,14 @@ static void test_msg_token_delimiters_split() {
     // A delimiter sequence inside a skipped region is not matched
     {
         const llama_tokens tokens = {
-            10, 11,      // <user>
-            10, 12,      // skipped region that happens to contain delimiter tokens
-            100,         // Hi
+            10,  11,  // <user>
+            10,  12,  // skipped region that happens to contain delimiter tokens
+            100,      // Hi
         };
 
-        const std::map<size_t, size_t> skips = { { 2, 2 } };
+        const std::map<size_t, size_t> skips = {
+            { 2, 2 }
+        };
 
         const auto spans = delims.split(tokens, skips).spans;
         assert_equals<size_t>(1, spans.size());
@@ -1824,7 +1834,7 @@ static void test_convert_responses_to_chatcmpl() {
         // Verify messages were converted correctly
         assert_equals(true, result.contains("messages"));
         assert_equals(true, result.at("messages").is_array());
-        assert_equals((size_t)3, result.at("messages").size());
+        assert_equals((size_t) 3, result.at("messages").size());
 
         // Check first message (user)
         const auto & msg0 = result.at("messages")[0];
@@ -1838,7 +1848,10 @@ static void test_convert_responses_to_chatcmpl() {
         assert_equals(std::string("assistant"), msg1.at("role").get<std::string>());
         assert_equals(true, msg1.at("content").is_array());
         assert_equals(std::string("text"), msg1.at("content")[0].at("type").get<std::string>());
-        assert_equals(std::string("Hey! 👋 Not much, just here ready to chat. What's up with you? Anything I can help you with today?"), msg1.at("content")[0].at("text").get<std::string>());
+        assert_equals(
+            std::string(
+                "Hey! 👋 Not much, just here ready to chat. What's up with you? Anything I can help you with today?"),
+            msg1.at("content")[0].at("text").get<std::string>());
 
         // Check third message (user)
         const auto & msg2 = result.at("messages")[2];
@@ -1861,7 +1874,7 @@ static void test_convert_responses_to_chatcmpl() {
 
         json result = server_chat_convert_responses_to_chatcmpl(input);
 
-        assert_equals((size_t)1, result.at("messages").size());
+        assert_equals((size_t) 1, result.at("messages").size());
         const auto & msg = result.at("messages")[0];
         assert_equals(std::string("user"), msg.at("role").get<std::string>());
         assert_equals(std::string("Hello, world!"), msg.at("content").get<std::string>());
@@ -1877,7 +1890,7 @@ static void test_convert_responses_to_chatcmpl() {
 
         json result = server_chat_convert_responses_to_chatcmpl(input);
 
-        assert_equals((size_t)2, result.at("messages").size());
+        assert_equals((size_t) 2, result.at("messages").size());
         const auto & sys_msg = result.at("messages")[0];
         assert_equals(std::string("system"), sys_msg.at("role").get<std::string>());
         assert_equals(std::string("You are a helpful assistant."), sys_msg.at("content").get<std::string>());
@@ -1939,7 +1952,7 @@ static void test_convert_responses_to_chatcmpl() {
 
         assert_equals(true, result.contains("tools"));
         assert_equals(true, result.at("tools").is_array());
-        assert_equals((size_t)1, result.at("tools").size());
+        assert_equals((size_t) 1, result.at("tools").size());
 
         const auto & tool = result.at("tools")[0];
         assert_equals(std::string("function"), tool.at("type").get<std::string>());
@@ -1973,6 +1986,152 @@ static void test_convert_responses_to_chatcmpl() {
         json result = server_chat_convert_responses_to_chatcmpl(input);
 
         assert_equals(false, result.contains("tools"));
+    }
+
+    // Namespace tools flatten into callable function tools (functions bare, others dotted)
+    {
+        json input = json::parse(R"({
+            "input": "Hello",
+            "model": "test-model",
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "functions",
+                    "description": "",
+                    "tools": [
+                        { "type": "function", "name": "exec_command", "description": "Run a command", "parameters": { "type": "object" } }
+                    ]
+                },
+                {
+                    "type": "namespace",
+                    "name": "goals",
+                    "description": "Goals",
+                    "tools": [
+                        { "type": "function", "name": "get_goal", "description": "Get goal", "strict": false, "parameters": { "type": "object" } },
+                        { "type": "custom", "name": "goal_note", "description": "Freeform", "format": { "type": "grammar", "syntax": "lark", "definition": "start: spot \"x\"" } }
+                    ]
+                }
+            ]
+        })");
+
+        json result = server_chat_convert_responses_to_chatcmpl(input);
+
+        assert_equals(true, result.contains("tools"));
+        const auto & tools = result.at("tools");
+        assert_equals((size_t) 2, tools.size());
+        assert_equals(std::string("exec_command"), tools[0].at("function").at("name").get<std::string>());
+        assert_equals(true, tools[0].at("function").at("strict").get<bool>());
+        assert_equals(false, tools[0].at("function").contains("type"));
+        assert_equals(std::string("goals.get_goal"), tools[1].at("function").at("name").get<std::string>());
+        assert_equals(false, tools[1].at("function").at("strict").get<bool>());
+        assert_equals(std::string("Get goal"), tools[1].at("function").at("description").get<std::string>());
+    }
+
+    // Oversized namespaces are skipped whole; malformed namespace entries do not throw
+    {
+        json inner_tools = json::array();
+        for (int i = 0; i < 64; ++i) {
+            inner_tools.push_back(json{
+                { "type", "function" },
+                { "name", "tool_" + std::to_string(i) },
+                { "description", std::string(1024, 'x') },
+                { "parameters", json{ { "type", "object" } } },
+            });
+        }
+        json input = json{
+            { "input", "Hello"                  },
+            { "model", "test-model"             },
+            { "tools", json::array({
+                           json{ { "type", "namespace" }, { "name", "huge" }, { "tools", inner_tools } },
+                           json{ { "type", "namespace" },
+                                 { "name", "goals" },
+                                 { "tools", json::array({ json{ { "type", "function" },
+                                                                { "name", "get_goal" },
+                                                                { "parameters", json{ { "type", "object" } } } } }) } },
+                           json{ { "type", "namespace" }, { "name", "broken" } },
+                       }) },
+        };
+
+        json result = server_chat_convert_responses_to_chatcmpl(input);
+
+        assert_equals((size_t) 1, result.at("tools").size());
+        assert_equals(std::string("goals.get_goal"),
+                      result.at("tools")[0].at("function").at("name").get<std::string>());
+    }
+
+    // Codex-hosted connector apps (mcp__codex_apps__*) are always skipped, even when small
+    {
+        json input = json::parse(R"({
+            "input": "Hello",
+            "model": "test-model",
+            "tools": [
+                { "type": "namespace", "name": "mcp__codex_apps__hotline", "tools": [
+                    { "type": "function", "name": "_get_local_hotline", "parameters": { "type": "object" } }
+                ] },
+                { "type": "namespace", "name": "mcp__caduceus_dispatch", "tools": [
+                    { "type": "function", "name": "dispatch", "parameters": { "type": "object" } }
+                ] }
+            ]
+        })");
+
+        json result = server_chat_convert_responses_to_chatcmpl(input);
+
+        assert_equals((size_t) 1, result.at("tools").size());
+        assert_equals(std::string("mcp__caduceus_dispatch.dispatch"),
+                      result.at("tools")[0].at("function").at("name").get<std::string>());
+    }
+
+    // Namespaced input function_call items keep the flattened tool name
+    {
+        json input = json::parse(R"({
+            "input": [
+                { "type": "message", "role": "user", "content": "check goal" },
+                { "type": "function_call", "call_id": "call_1", "name": "get_goal", "namespace": "goals", "arguments": "{}" },
+                { "type": "function_call_output", "call_id": "call_1", "output": "ok" }
+            ],
+            "model": "test-model"
+        })");
+
+        json result = server_chat_convert_responses_to_chatcmpl(input);
+
+        assert_equals((size_t) 3, result.at("messages").size());
+        const auto & call = result.at("messages")[1].at("tool_calls")[0];
+        assert_equals(std::string("goals.get_goal"), call.at("function").at("name").get<std::string>());
+    }
+
+    // web_search_call history items become a compact assistant note
+    {
+        json input = json::parse(R"({
+            "input": [
+                { "type": "message", "role": "user", "content": "weather?" },
+                { "type": "web_search_call", "id": "ws_1", "status": "completed", "action": { "type": "search", "query": "weather San Francisco" } },
+                { "type": "message", "role": "user", "content": "thanks" }
+            ],
+            "model": "test-model"
+        })");
+
+        json result = server_chat_convert_responses_to_chatcmpl(input);
+
+        assert_equals((size_t) 3, result.at("messages").size());
+        const auto & note = result.at("messages")[1];
+        assert_equals(std::string("assistant"), note.at("role").get<std::string>());
+        const std::string text = note.at("content")[0].at("text").get<std::string>();
+        assert_equals(true, text.find("weather San Francisco") != std::string::npos);
+    }
+
+    // Output namespace split: flattened names become a name + namespace pair
+    {
+        std::string ns;
+        std::string name;
+        assert_equals(true, server_chat_split_namespaced_tool_name("goals.get_goal", ns, name));
+        assert_equals(std::string("goals"), ns);
+        assert_equals(std::string("get_goal"), name);
+        assert_equals(false, server_chat_split_namespaced_tool_name("exec_command", ns, name));
+        assert_equals(false, server_chat_split_namespaced_tool_name(".hidden", ns, name));
+        assert_equals(false, server_chat_split_namespaced_tool_name("trailing.", ns, name));
+        assert_equals(true, server_chat_split_namespaced_tool_name("mcp__s__x._create", ns, name));
+        assert_equals(std::string("mcp__s__x"), ns);
+        assert_equals(std::string("_create"), name);
     }
 }
 
@@ -2019,8 +2178,9 @@ static void test_lfm2_parser(const std::string & template_path, bool detailed_de
         .run();
 
     // Dotted function name with structured args
-    tst.test("<|tool_call_start|>[Calendar.create_event(title=\"demo\", participants=[\"Alice\", \"Bob\"], "
-             "metadata={\"priority\": \"high\", \"reminder\": true})]<|tool_call_end|>")
+    tst.test(
+           "<|tool_call_start|>[Calendar.create_event(title=\"demo\", participants=[\"Alice\", \"Bob\"], "
+           "metadata={\"priority\": \"high\", \"reminder\": true})]<|tool_call_end|>")
         .tools({ calendar_create_event_tool })
         .expect(message_with_tool_calls(
             "Calendar.create_event",
@@ -2030,47 +2190,52 @@ static void test_lfm2_parser(const std::string & template_path, bool detailed_de
     // Markdown links stay content
     tst.test("Use this format: [link text](url). Example: [Wikipedia](https://www.wikipedia.org).")
         .tools({ get_time_tool })
-        .expect(simple_assist_msg("Use this format: [link text](url). Example: [Wikipedia](https://www.wikipedia.org)."))
+        .expect(
+            simple_assist_msg("Use this format: [link text](url). Example: [Wikipedia](https://www.wikipedia.org)."))
         .run();
 
     // Python tool with multiline code in string: the \n in the literal decodes to a real
     // newline, emitted as a JSON \n escape (not a doubled backslash).
     tst.test("<|tool_call_start|>[python(code=\"def hello():\\n    print('hey')\")]<|tool_call_end|>")
-        .tools({ python_tool })
-        .expect_tool_calls({
-            { "python", R"#({"code": "def hello():\n    print('hey')"})#", "" }
-        })
+        .tools({
+            python_tool
+    })
+        .expect_tool_calls({ { "python", R"#({"code": "def hello():\n    print('hey')"})#", "" } })
         .run();
 
     // String escape sequences decode to their actual characters (newline + tab here),
     // so a "write a two line file" style call produces real line breaks, not literal "\n".
     tst.test("<|tool_call_start|>[python(code=\"First line\\nSecond line\\tindented\")]<|tool_call_end|>")
-        .tools({ python_tool })
-        .expect_tool_calls({
-            { "python", R"#({"code": "First line\nSecond line\tindented"})#", "" }
-        })
+        .tools({
+            python_tool
+    })
+        .expect_tool_calls({ { "python", R"#({"code": "First line\nSecond line\tindented"})#", "" } })
         .run();
 
     // Escaped quotes inside a string argument survive the round-trip.
     tst.test("<|tool_call_start|>[python(code=\"print(\\\"hi\\\")\")]<|tool_call_end|>")
-        .tools({ python_tool })
-        .expect_tool_calls({
-            { "python", R"#({"code": "print(\"hi\")"})#", "" }
-        })
+        .tools({
+            python_tool
+    })
+        .expect_tool_calls({ { "python", R"#({"code": "print(\"hi\")"})#", "" } })
         .run();
 
     // Content before tool call (no reasoning)
     tst.test("Let me check the time.<|tool_call_start|>[get_time(city=\"Paris\")]<|tool_call_end|>")
-        .tools({ get_time_tool })
-        .expect(message_with_reasoning_content_and_multiple_tool_calls(
-            "", "Let me check the time.", { { "get_time", "{\"city\":\"Paris\"}" } }
-        ))
+        .tools({
+            get_time_tool
+    })
+        .expect(message_with_reasoning_content_and_multiple_tool_calls("", "Let me check the time.",
+                                                                       { { "get_time", "{\"city\":\"Paris\"}" } }))
         .run();
 
     // Multiple tool calls (parallel)
-    tst.test("<|tool_call_start|>[special_function(arg1=1), special_function_with_opt(arg1=1, arg2=2)]<|tool_call_end|>")
+    tst.test(
+           "<|tool_call_start|>[special_function(arg1=1), special_function_with_opt(arg1=1, arg2=2)]<|tool_call_end|>")
         .parallel_tool_calls(true)
-        .tools({ special_function_tool, special_function_tool_with_optional_param })
+        .tools({
+            special_function_tool, special_function_tool_with_optional_param
+    })
         .expect_tool_calls({
             { "special_function", R"({"arg1": 1})", {} },
             { "special_function_with_opt", R"({"arg1": 1, "arg2": 2})", {} },
@@ -2089,7 +2254,6 @@ static void test_lfm2_parser(const std::string & template_path, bool detailed_de
         .tools({ empty_args_tool })
         .expect(simple_assist_msg("", "", "empty_args", "{}"))
         .run();
-
 }
 
 static void test_template_output_peg_parsers(bool detailed_debug) {
@@ -2243,10 +2407,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 edit_tool
         })
             .expect_tool_calls({
-                { "edit", "{\"filename\": \"foo.c\", \"oldString\": \"#iclunde\", \"newString\": \"#include\\n\"}", {} },
+                { "edit",
+                  "{\"filename\": \"foo.c\", \"oldString\": \"#iclunde\", \"newString\": \"#include\\n\"}",
+                  {} },
             })
             .run();
-
 
         // test code that starts with indent
         tst.test(
@@ -2289,7 +2454,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ run_in_terminal_tool })
+            .tools({
+                run_in_terminal_tool
+        })
             .expect_tool_calls({
                 { "run_in_terminal", R"({"command": "pwd"})", {} },
             })
@@ -2307,7 +2474,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ run_in_terminal_tool })
+            .tools({
+                run_in_terminal_tool
+        })
             .expect_reasoning("Need to inspect the current directory.")
             .expect_tool_calls({
                 { "run_in_terminal", R"({"command": "pwd"})", {} },
@@ -2627,7 +2796,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                R"([TOOL_CALLS]special_function[ARGS]{"arg1": 1})")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .enable_thinking(true)
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_reasoning("Let me think about [TOOL_CALLS]special_function[ARGS]{\"arg1\":1} and more")
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
@@ -2661,10 +2832,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         // NVIDIA Nemotron-3 Nano
         auto tst = peg_tester("models/templates/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16.jinja", detailed_debug);
 
-        tst.test("Hello, world!\nWhat's up?").
-            enable_thinking(false).
-            reasoning_format(COMMON_REASONING_FORMAT_AUTO).
-            expect(message_assist).run();
+        tst.test("Hello, world!\nWhat's up?")
+            .enable_thinking(false)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .expect(message_assist)
+            .run();
 
         tst.test("I'm\nthinking\n</think>\nHello, world!\nWhat's up?")
             .enable_thinking(true)
@@ -2857,14 +3029,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // JSON output schema
         tst.test(
-                "I need to output the invoice details in JSON<|END_THINKING|>"
-                "<|START_TEXT|>{\"amount\": 123.45, \"date\": \"2025-12-03\"}<|END_TEXT|>")
+               "I need to output the invoice details in JSON<|END_THINKING|>"
+               "<|START_TEXT|>{\"amount\": 123.45, \"date\": \"2025-12-03\"}<|END_TEXT|>")
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .json_schema(invoice_schema)
             .tools({ special_function_tool })
             .expect_reasoning("I need to output the invoice details in JSON")
             .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
-                .run();
+            .run();
 
         // Single tool call with reasoning.
         tst.test(
@@ -2892,7 +3064,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test(
                "<|END_THINKING|>"
                "<|START_ACTION|>[\n"
-               "    {\"tool_call_id\": \"0\", \"tool_name\": \"todo_list\", \"parameters\": {\"todos\": [\"buy milk\", \"walk dog\"]}}\n"
+               "    {\"tool_call_id\": \"0\", \"tool_name\": \"todo_list\", \"parameters\": {\"todos\": [\"buy milk\", "
+               "\"walk dog\"]}}\n"
                "]<|END_ACTION|>")
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .tools({ todo_list })
@@ -2904,11 +3077,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "I'm\nthinking<|END_THINKING|>"
                "<|START_ACTION|>[\n"
                "    {\"tool_call_id\": \"0\", \"tool_name\": \"special_function\", \"parameters\": {\"arg1\": 1}},\n"
-               "    {\"tool_call_id\": \"1\", \"tool_name\": \"python\", \"parameters\": {\"code\": \"print('hey')\"}}\n"
+               "    {\"tool_call_id\": \"1\", \"tool_name\": \"python\", \"parameters\": {\"code\": "
+               "\"print('hey')\"}}\n"
                "]<|END_ACTION|>")
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .parallel_tool_calls(true)
-            .tools({ special_function_tool, python_tool })
+            .tools({
+                special_function_tool, python_tool
+        })
             .expect_reasoning("I'm\nthinking")
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", "0" },
@@ -2941,7 +3117,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         tst.test("Hello, world!").expect(simple_assist_msg("Hello, world!")).expect_reconstruction().run();
 
-        tst.test("Line 1\nLine 2\nLine 3").expect(simple_assist_msg("Line 1\nLine 2\nLine 3")).expect_reconstruction().run();
+        tst.test("Line 1\nLine 2\nLine 3")
+            .expect(simple_assist_msg("Line 1\nLine 2\nLine 3"))
+            .expect_reconstruction()
+            .run();
 
         // Continuation tests
         tst.test("world!\nWhat's up?")
@@ -2959,59 +3138,54 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test("Hello, world!").expect(simple_assist_msg("Hello, world!")).run();
 
         // Reasoning and content
-        tst.test(
-                "<|channel>thought\nI'm\nthinking<channel|>Hello, world!\nWhat's up?")
+        tst.test("<|channel>thought\nI'm\nthinking<channel|>Hello, world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist_thoughts)
             .run();
 
         // Empty reasoning (budget=0: sampler forces end tag before newline)
-        tst.test(
-                "<|channel>thought<channel|>Hello, world!\nWhat's up?")
+        tst.test("<|channel>thought<channel|>Hello, world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(simple_assist_msg("Hello, world!\nWhat's up?", ""))
             .run();
 
         // Reasoning and content with reasoning_format = none
-        tst.test(
-                "<|channel>thought\nI'm\nthinking<channel|>Hello, world!\nWhat's up?")
+        tst.test("<|channel>thought\nI'm\nthinking<channel|>Hello, world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_NONE)
             .expect_content("<|channel>thought\nI'm\nthinking<channel|>Hello, world!\nWhat's up?")
             .run();
 
         // Simple tool call with string argument
-        tst.test(
-                "<|tool_call>call:get_time{city:<|\"|>London<|\"|>}<tool_call|>")
+        tst.test("<|tool_call>call:get_time{city:<|\"|>London<|\"|>}<tool_call|>")
             .tools({ get_time_tool })
             .expect(message_with_tool_calls("get_time", R"({"city": "London"})"))
             .run();
 
         // Tool call with string argument containing special chars
-        tst.test(
-                "<|tool_call>call:get_time{city:<|\"|>San Francisco<|\"|>}<tool_call|>")
+        tst.test("<|tool_call>call:get_time{city:<|\"|>San Francisco<|\"|>}<tool_call|>")
             .tools({ get_time_tool })
             .expect(message_with_tool_calls("get_time", R"({"city": "San Francisco"})"))
             .run();
 
         // Tool call with empty args
-        tst.test(
-                "<|tool_call>call:empty_args{}<tool_call|>")
+        tst.test("<|tool_call>call:empty_args{}<tool_call|>")
             .tools({ empty_args_tool })
             .expect(message_with_tool_calls("empty_args", "{}"))
             .run();
 
         // Tool call with string and content
-        tst.test(
-                "Hello, world!\nWhat's up?<|tool_call>call:get_time{city:<|\"|>Paris<|\"|>}<tool_call|>")
+        tst.test("Hello, world!\nWhat's up?<|tool_call>call:get_time{city:<|\"|>Paris<|\"|>}<tool_call|>")
             .tools({ get_time_tool })
             .expect(message_with_content_and_tool_call("Hello, world!\nWhat's up?", "get_time", R"({"city": "Paris"})"))
             .run();
 
         // Parallel tool calls
         tst.test(
-                "<|tool_call>call:get_time{city:<|\"|>London<|\"|>}<tool_call|>"
-                "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}<tool_call|>")
-            .tools({ get_time_tool, get_weather_tool })
+               "<|tool_call>call:get_time{city:<|\"|>London<|\"|>}<tool_call|>"
+               "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}<tool_call|>")
+            .tools({
+                get_time_tool, get_weather_tool
+        })
             .parallel_tool_calls(true)
             .expect_tool_calls({
                 { "get_time", R"({"city": "London"})", "" },
@@ -3020,103 +3194,88 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Tool call with integer argument (number type)
-        tst.test(
-                "<|tool_call>call:special_function{arg1:42}<tool_call|>")
+        tst.test("<|tool_call>call:special_function{arg1:42}<tool_call|>")
             .tools({ special_function_tool })
             .expect(message_with_tool_calls("special_function", R"({"arg1": 42})"))
             .run();
 
         // Tool call with negative number argument
-        tst.test(
-                "<|tool_call>call:special_function{arg1:-7}<tool_call|>")
+        tst.test("<|tool_call>call:special_function{arg1:-7}<tool_call|>")
             .tools({ special_function_tool })
             .expect(message_with_tool_calls("special_function", R"({"arg1": -7})"))
             .run();
 
         // Tool call with decimal number argument
-        tst.test(
-                "<|tool_call>call:amount{orig:3.14}<tool_call|>")
+        tst.test("<|tool_call>call:amount{orig:3.14}<tool_call|>")
             .tools({ amount_tool })
             .expect(message_with_tool_calls("amount", R"({"orig": 3.14})"))
             .run();
 
         // Tool call with boolean argument (true)
-        tst.test(
-                "<|tool_call>call:toggle{enabled:true}<tool_call|>")
+        tst.test("<|tool_call>call:toggle{enabled:true}<tool_call|>")
             .tools({ toggle_tool })
             .expect(message_with_tool_calls("toggle", R"({"enabled": true})"))
             .run();
 
         // Tool call with boolean argument (false)
-        tst.test(
-                "<|tool_call>call:toggle{enabled:false}<tool_call|>")
+        tst.test("<|tool_call>call:toggle{enabled:false}<tool_call|>")
             .tools({ toggle_tool })
             .expect(message_with_tool_calls("toggle", R"({"enabled": false})"))
             .run();
 
         // Tool call with null argument
-        tst.test(
-                "<|tool_call>call:set_nullable{value:null}<tool_call|>")
+        tst.test("<|tool_call>call:set_nullable{value:null}<tool_call|>")
             .tools({ nullable_tool })
             .expect(message_with_tool_calls("set_nullable", R"({"value": null})"))
             .run();
 
         // Tool call with array argument (todo list)
-        tst.test(
-                "<|tool_call>call:todo_list{todos:[<|\"|>buy milk<|\"|>,<|\"|>walk dog<|\"|>]}<tool_call|>")
+        tst.test("<|tool_call>call:todo_list{todos:[<|\"|>buy milk<|\"|>,<|\"|>walk dog<|\"|>]}<tool_call|>")
             .tools({ todo_list })
             .expect(message_with_tool_calls("todo_list", R"({"todos":["buy milk","walk dog"]})"))
             .run();
 
         // Tool call with object/dict argument
-        tst.test(
-                "<|tool_call>call:set_config{config:{theme:<|\"|>dark<|\"|>,count:3}}<tool_call|>")
+        tst.test("<|tool_call>call:set_config{config:{theme:<|\"|>dark<|\"|>,count:3}}<tool_call|>")
             .tools({ config_tool })
             .expect(message_with_tool_calls("set_config", R"({"config":{"theme":"dark","count":3}})"))
             .run();
 
         // Tool call with empty array
-        tst.test(
-                "<|tool_call>call:todo_list{todos:[]}<tool_call|>")
+        tst.test("<|tool_call>call:todo_list{todos:[]}<tool_call|>")
             .tools({ todo_list })
             .expect(message_with_tool_calls("todo_list", R"({"todos":[]})"))
             .run();
 
         // Tool call with empty dict
-        tst.test(
-                "<|tool_call>call:set_config{config:{}}<tool_call|>")
+        tst.test("<|tool_call>call:set_config{config:{}}<tool_call|>")
             .tools({ config_tool })
             .expect(message_with_tool_calls("set_config", R"({"config":{}})"))
             .run();
 
         // Tool call with scientific notation number
-        tst.test(
-                "<|tool_call>call:amount{orig:1.5e10}<tool_call|>")
+        tst.test("<|tool_call>call:amount{orig:1.5e10}<tool_call|>")
             .tools({ amount_tool })
             .expect(message_with_tool_calls("amount", R"({"orig": 1.5e10})"))
             .run();
 
         // Edge cases
-        tst.test(
-                "<|channel>thought\n<channel|>Hello, world!\nWhat's up?<channel|>")
+        tst.test("<|channel>thought\n<channel|>Hello, world!\nWhat's up?<channel|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist)
             .run();
 
-        tst.test(
-                "<|channel>thought\n<channel|>Hello, world!\nWhat's up?<|channel>thought\n<channel|>")
+        tst.test("<|channel>thought\n<channel|>Hello, world!\nWhat's up?<|channel>thought\n<channel|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist)
             .run();
 
-        tst.test(
-                "<|channel>thought\n<channel|>Hello, world!\nWhat's up?<|channel>thought\n<channel|><channel|>")
+        tst.test("<|channel>thought\n<channel|>Hello, world!\nWhat's up?<|channel>thought\n<channel|><channel|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist)
             .run();
 
-        tst.test(
-                "<|channel><|channel>thought\n<channel|>Hello, world!\nWhat's up?")
+        tst.test("<|channel><|channel>thought\n<channel|>Hello, world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist)
             .run();
@@ -3146,8 +3305,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             // additional tests for https://github.com/ggml-org/llama.cpp/pull/21760
             auto tmpls = read_templates("models/templates/google-gemma-4-31B-it.jinja");
 
-            common_chat_msg tool_call_msg = simple_assist_msg(
-                "Let me check.", "", "special_function", "{\"arg1\": 1}","c0");
+            common_chat_msg tool_call_msg =
+                simple_assist_msg("Let me check.", "", "special_function", "{\"arg1\": 1}", "c0");
 
             common_chat_msg tool_msg;
             tool_msg.role         = "tool";
@@ -3177,7 +3336,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 auto params = common_chat_templates_apply(tmpls.get(), inputs);
 
                 if (string_ends_with(params.prompt, "<|turn>model\n")) {
-                    throw std::runtime_error("Gemma 4: generation prompt was modified despite add_generation_prompt=false");
+                    throw std::runtime_error(
+                        "Gemma 4: generation prompt was modified despite add_generation_prompt=false");
                 }
             }
         }
@@ -3210,9 +3370,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 common_chat_msg message_parts;
                 message_parts.role          = "user";
                 message_parts.content_parts = {
-                    { /* .type = */ "text", /* .text = */ "First part.\n\n" },
-                    { /* .type = */ "media_marker", /* .text = */ "<__media__>" },
-                    { /* .type = */ "text", /* .text = */ "Second part.\n\n" },
+                    { /* .type = */ "text",         /* .text = */ "First part.\n\n"  },
+                    { /* .type = */ "media_marker", /* .text = */ "<__media__>"      },
+                    { /* .type = */ "text",         /* .text = */ "Second part.\n\n" },
                 };
 
                 common_chat_templates_inputs inputs;
@@ -3233,7 +3393,6 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 }
             }
         }
-
     }
 
     {
@@ -3247,7 +3406,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect(simple_assist_msg("The answer is 42.", "Let me think about this..."))
             .run();
 
-        tst.test("</think>Hello, world!").reasoning_format(COMMON_REASONING_FORMAT_AUTO).expect(simple_assist_msg("Hello, world!")).run();
+        tst.test("</think>Hello, world!")
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .expect(simple_assist_msg("Hello, world!"))
+            .run();
 
         // Continuation tests
         tst.test("world!\nWhat's up?")
@@ -3431,14 +3593,18 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test(
                "<seed:tool_call>\n"
                "<function=todo_list>\n"
-               "<parameter=todos>[{\"item\": \"Check stuff\", \"selected\": false}, {\"item\": \"Prepare stuff\", \"selected\": true}]</parameter>\n"
+               "<parameter=todos>[{\"item\": \"Check stuff\", \"selected\": false}, {\"item\": \"Prepare stuff\", "
+               "\"selected\": true}]</parameter>\n"
                "</function>\n"
                "</seed:tool_call>")
             .tools({
                 todo_list
         })
             .expect_tool_calls({
-                { "todo_list", "{\"todos\": [{\"item\": \"Check stuff\", \"selected\": false}, {\"item\": \"Prepare stuff\", \"selected\": true}]}", {} },
+                { "todo_list",
+                  "{\"todos\": [{\"item\": \"Check stuff\", \"selected\": false}, {\"item\": \"Prepare stuff\", "
+                  "\"selected\": true}]}",
+                  {} },
             })
             .run();
 
@@ -3462,12 +3628,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .tools({
                 edit_tool
         })
-            .expect_tool_calls({
-                { "edit", "{\"filename\": \"foo.cpp\", "
-                    "\"oldString\": \"def foo(arg = \\\"14\\\"):\\n    return arg + \\\"bar\\\"\\n\", "
-                    "\"newString\": \"def foo(arg = \\\"15\\\"):\\n    pass\\n\"}", {}
-                }
-            })
+            .expect_tool_calls({ { "edit",
+                                   "{\"filename\": \"foo.cpp\", "
+                                   "\"oldString\": \"def foo(arg = \\\"14\\\"):\\n    return arg + \\\"bar\\\"\\n\", "
+                                   "\"newString\": \"def foo(arg = \\\"15\\\"):\\n    pass\\n\"}",
+                                   {} } })
             .run();
 
         // Continuation tests
@@ -3531,7 +3696,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_content("Let me call it.\n")
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
@@ -3669,7 +3836,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 todo_list
         })
             .expect_tool_calls({
-                { "todo_list", "{\"todos\": [{\"item\": \"Check stuff\", \"selected\": false}, {\"item\": \"Prepare stuff\", \"selected\": true}]}", {} },
+                { "todo_list",
+                  "{\"todos\": [{\"item\": \"Check stuff\", \"selected\": false}, {\"item\": \"Prepare stuff\", "
+                  "\"selected\": true}]}",
+                  {} },
             })
             .expect_reconstruction()
             .run();
@@ -3683,7 +3853,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=oldString>\n#iclunde\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ edit_tool })
+            .tools({
+                edit_tool
+        })
             .expect_tool_calls({
                 { "edit", R"({"newString": "#include", "filename": "foo.c", "oldString": "#iclunde"})", {} },
             })
@@ -3698,7 +3870,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=opt2>\n200\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ tool_2req_4opt })
+            .tools({
+                tool_2req_4opt
+        })
             .expect_tool_calls({
                 { "tool_2req_4opt", R"({"req2": 42, "req1": "hello", "opt2": 200})", {} },
             })
@@ -3715,7 +3889,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=opt2>\n200\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ tool_2req_4opt })
+            .tools({
+                tool_2req_4opt
+        })
             .expect_tool_calls({
                 { "tool_2req_4opt", R"({"req1": "hello", "req2": 42, "opt4": 100, "opt2": 200})", {} },
             })
@@ -3733,9 +3909,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=opt1>\nfirst\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ tool_2req_5opt })
+            .tools({
+                tool_2req_5opt
+        })
             .expect_tool_calls({
-                { "tool_2req_5opt", R"({"req1": "world", "req2": 7, "opt5": "last", "opt3": "middle", "opt1": "first"})", {} },
+                { "tool_2req_5opt",
+                  R"({"req1": "world", "req2": 7, "opt5": "last", "opt3": "middle", "opt1": "first"})",
+                  {} },
             })
             .expect_reconstruction()
             .run();
@@ -3753,9 +3933,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=opt2>\n2\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ tool_2req_5opt })
+            .tools({
+                tool_2req_5opt
+        })
             .expect_tool_calls({
-                { "tool_2req_5opt", R"({"req1": "test", "req2": 99, "opt3": "c", "opt1": "a", "opt5": "e", "opt4": 4, "opt2": 2})", {} },
+                { "tool_2req_5opt",
+                  R"({"req1": "test", "req2": 99, "opt3": "c", "opt1": "a", "opt5": "e", "opt4": 4, "opt2": 2})",
+                  {} },
             })
             .expect_reconstruction()
             .run();
@@ -3767,7 +3951,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=name>\nhello world\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ nullable_string_tool })
+            .tools({
+                nullable_string_tool
+        })
             .expect_tool_calls({
                 { "set_nullable_str", R"({"name": "hello world"})", {} },
             })
@@ -3780,7 +3966,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=name>\nhello world\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ nullable_string_null_first_tool })
+            .tools({
+                nullable_string_null_first_tool
+        })
             .expect_tool_calls({
                 { "set_nullable_str_nf", R"({"name": "hello world"})", {} },
             })
@@ -3793,7 +3981,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=count>\n42\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ nullable_int_tool })
+            .tools({
+                nullable_int_tool
+        })
             .expect_tool_calls({
                 { "set_nullable_int", R"({"count": 42})", {} },
             })
@@ -3806,7 +3996,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<parameter=unit>\ncelsius\n</parameter>\n"
                "</function>\n"
                "</tool_call>")
-            .tools({ enum_no_type_tool })
+            .tools({
+                enum_no_type_tool
+        })
             .expect_tool_calls({
                 { "set_unit", R"({"unit": "celsius"})", {} },
             })
@@ -3894,8 +4086,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
     {
         auto tst = peg_tester("models/templates/deepseek-ai-DeepSeek-V3.1.jinja", detailed_debug);
-        tst.test("CONTENT").enable_thinking(false).reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK).
-            expect(simple_assist_msg("CONTENT", "")).run();
+        tst.test("CONTENT")
+            .enable_thinking(false)
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .expect(simple_assist_msg("CONTENT", ""))
+            .run();
     }
 
     // DeepSeek V3.2 tests - format uses DSML markup:
@@ -3964,7 +4159,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .parallel_tool_calls(true)
-            .tools({ get_time_tool, get_weather_tool })
+            .tools({
+                get_time_tool, get_weather_tool
+        })
             .expect(message_with_reasoning_content_and_multiple_tool_calls(
                 "Calling both", "",
                 { { "get_time", R"({"city": "Paris"})" }, { "get_weather", R"({"city": "Paris"})" } }))
@@ -3981,7 +4178,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_reasoning("Thinking about it")
             .expect_content("Let me call the function.")
             .expect_tool_calls({
@@ -4000,7 +4199,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Test negative")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": -14})", {} },
@@ -4017,7 +4218,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ amount_tool })
+            .tools({
+                amount_tool
+        })
             .expect_reasoning("Test decimal")
             .expect_tool_calls({
                 { "amount", R"({"orig": 3.14})", {} },
@@ -4034,7 +4237,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ toggle_tool })
+            .tools({
+                toggle_tool
+        })
             .expect_reasoning("Test boolean")
             .expect_tool_calls({
                 { "toggle", R"({"enabled": true})", {} },
@@ -4051,7 +4256,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ todo_list })
+            .tools({
+                todo_list
+        })
             .expect_reasoning("Test array")
             .expect_tool_calls({
                 { "todo_list", R"({"todos": ["buy milk", "walk dog"]})", {} },
@@ -4063,12 +4270,15 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "Test object</think>\n\n"
                "<｜DSML｜function_calls>\n"
                "<｜DSML｜invoke name=\"set_config\">\n"
-               "<｜DSML｜parameter name=\"config\" string=\"false\">{\"theme\":\"dark\",\"level\":2}</｜DSML｜parameter>\n"
+               "<｜DSML｜parameter name=\"config\" "
+               "string=\"false\">{\"theme\":\"dark\",\"level\":2}</｜DSML｜parameter>\n"
                "</｜DSML｜invoke>\n"
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ config_tool })
+            .tools({
+                config_tool
+        })
             .expect_reasoning("Test object")
             .expect_tool_calls({
                 { "set_config", R"({"config": {"theme": "dark", "level": 2}})", {} },
@@ -4100,7 +4310,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜function_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Multi-arg call")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": 42, "name": "foo bar"})", {} },
@@ -4190,7 +4402,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .parallel_tool_calls(true)
-            .tools({ get_time_tool, get_weather_tool })
+            .tools({
+                get_time_tool, get_weather_tool
+        })
             .expect(message_with_reasoning_content_and_multiple_tool_calls(
                 "Calling both", "",
                 { { "get_time", R"({"city": "Paris"})" }, { "get_weather", R"({"city": "Paris"})" } }))
@@ -4207,7 +4421,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜tool_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_reasoning("Thinking about it")
             .expect_content("Let me call the function.")
             .expect_tool_calls({
@@ -4227,7 +4443,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</｜DSML｜tool_calls>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Multi-arg call")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": 42, "name": "foo bar"})", {} },
@@ -4256,15 +4474,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         tst.test(
-            "Let me check the time\n\n"
-            "<｜DSML｜tool_calls>\n"
-            "<｜DSML｜invoke name=\"get_time\">\n"
-            "<｜DSML｜parameter name=\"city\" string=\"true\">Tokyo</｜DSML｜parameter>\n"
-            "</｜DSML｜invoke>\n"
-            "</｜DSML｜tool_calls>") // no </think> after the TC close because the grammar will immediately constrain it to end
+               "Let me check the time\n\n"
+               "<｜DSML｜tool_calls>\n"
+               "<｜DSML｜invoke name=\"get_time\">\n"
+               "<｜DSML｜parameter name=\"city\" string=\"true\">Tokyo</｜DSML｜parameter>\n"
+               "</｜DSML｜invoke>\n"
+               "</｜DSML｜tool_calls>")  // no </think> after the TC close because the grammar will immediately constrain it to end
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ get_time_tool })
+            .tools({
+                get_time_tool
+        })
             .expect_reasoning("Let me check the time")
             .expect_tool_calls({ { "get_time", R"({"city": "Tokyo"})", {} } })
             .run();
@@ -4367,7 +4587,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         // #20650: tool with no required args, model emits <tool_call>name</tool_call> with no arg tags.
         {
             static common_chat_tool no_args_tool{
-                "read_file_diff_md", "Reads a file diff",
+                "read_file_diff_md",
+                "Reads a file diff",
                 R"({"type":"object","properties":{"review_id":{"type":"string"},"file_id":{"type":"string"}}})",
             };
             tst.test(
@@ -4376,9 +4597,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                    "<tool_call>read_file_diff_md</tool_call>")
                 .enable_thinking(true)
                 .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-                .tools({ no_args_tool })
+                .tools({
+                    no_args_tool
+            })
                 .expect_reasoning("Let me read the diff content.")
-                .expect_tool_calls({{ "read_file_diff_md", "{}", {} }})
+                .expect_tool_calls({ { "read_file_diff_md", "{}", {} } })
                 .expect_reconstruction()
                 .run();
         }
@@ -4454,7 +4677,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(false)
             .parallel_tool_calls(true)
-            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .tools({
+                special_function_tool, special_function_tool_with_optional_param
+        })
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
                 { "special_function_with_opt", R"({"arg1": 1, "arg2": 2})", {} },
@@ -4475,24 +4700,30 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<arg_key>enabled</arg_key><arg_value>true</arg_value>"
                "</tool_call>"
                "<tool_call>set_config"
-               "<arg_key>config</arg_key><arg_value>{\"source\": \"spark\", \"options\": {\"strict\": true}}</arg_value>"
+               "<arg_key>config</arg_key><arg_value>{\"source\": \"spark\", \"options\": {\"strict\": "
+               "true}}</arg_value>"
                "</tool_call>"
                "<tool_call>nested_args"
                "<arg_key>tags</arg_key><arg_value>[\"alpha\", \"测试\"]</arg_value>"
-               "<arg_key>entries</arg_key><arg_value>[{\"id\": 1, \"label\": \"first\"}, {\"id\": 2, \"label\": \"第二\"}]</arg_value>"
+               "<arg_key>entries</arg_key><arg_value>[{\"id\": 1, \"label\": \"first\"}, {\"id\": 2, \"label\": "
+               "\"第二\"}]</arg_value>"
                "</tool_call>"
                "<tool_call>empty_args"
                "</tool_call>")
             .enable_thinking(false)
             .parallel_tool_calls(true)
-            .tools({ magic_int_tool, amount_tool, toggle_tool, config_tool, nested_args_tool, empty_args_tool })
+            .tools({
+                magic_int_tool, amount_tool, toggle_tool, config_tool, nested_args_tool, empty_args_tool
+        })
             .expect_content("Preparing updates.")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": 42, "name": "上海"})", {} },
                 { "amount", R"({"orig": 2.5})", {} },
                 { "toggle", R"({"enabled": true})", {} },
                 { "set_config", R"({"config": {"source": "spark", "options": {"strict": true}}})", {} },
-                { "nested_args", R"({"tags": ["alpha", "测试"], "entries": [{"id": 1, "label": "first"}, {"id": 2, "label": "第二"}]})", {} },
+                { "nested_args",
+                  R"({"tags": ["alpha", "测试"], "entries": [{"id": 1, "label": "first"}, {"id": 2, "label": "第二"}]})",
+                  {} },
                 { "empty_args", "{}", {} },
             })
             .expect_reconstruction()
@@ -4503,27 +4734,29 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // #20424 introduced effective_input = generation_prompt + input, but the throw
     // uses input.substr(result.end) where result.end is in effective_input space.
     {
-        if (!g_template_filter.empty() && std::string("models/templates/GLM-4.7-Flash.jinja").find(g_template_filter) != std::string::npos) {
+        if (!g_template_filter.empty() &&
+            std::string("models/templates/GLM-4.7-Flash.jinja").find(g_template_filter) != std::string::npos) {
             auto tmpls = common_chat_templates_ptr(
                 common_chat_templates_init(nullptr, read_file("models/templates/GLM-4.7-Flash.jinja")));
 
             static common_chat_tool weather_tool{
-                "get_weather", "Get weather",
+                "get_weather",
+                "Get weather",
                 R"({"type":"object","properties":{"city":{"type":"string"}},"required":["city"]})",
             };
 
             common_chat_templates_inputs inputs;
-            inputs.tools = { weather_tool };
-            inputs.enable_thinking = true;
-            inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+            inputs.tools                 = { weather_tool };
+            inputs.enable_thinking       = true;
+            inputs.reasoning_format      = COMMON_REASONING_FORMAT_AUTO;
             inputs.add_generation_prompt = true;
-            inputs.use_jinja = true;
+            inputs.use_jinja             = true;
             common_chat_msg msg;
-            msg.role = "user";
-            msg.content = "get_weather";
+            msg.role        = "user";
+            msg.content     = "get_weather";
             inputs.messages = { msg };
 
-            auto params = common_chat_templates_apply(tmpls.get(), inputs);
+            auto             params = common_chat_templates_apply(tmpls.get(), inputs);
             common_peg_arena arena;
             arena.load(params.parser);
             common_chat_parser_params pp(params);
@@ -4539,20 +4772,21 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 "<arg_key>city</arg_key><arg_value>Tokyo</arg_value>"
                 "</tool_call>\n";
 
-            bool got_runtime_error = false;
-            bool got_out_of_range = false;
+            bool        got_runtime_error = false;
+            bool        got_out_of_range  = false;
             std::string error_msg;
             try {
                 common_chat_peg_parse(arena, bad_input, /*is_partial=*/false, pp);
             } catch (const std::out_of_range & e) {
                 got_out_of_range = true;
-                error_msg = e.what();
+                error_msg        = e.what();
             } catch (const std::runtime_error & e) {
                 got_runtime_error = true;
-                error_msg = e.what();
+                error_msg         = e.what();
             }
-            GGML_ASSERT(!got_out_of_range && "throw path crashed with out_of_range (input.substr in effective_input space)");
-            GGML_ASSERT(got_runtime_error  && "throw path should produce std::runtime_error with parse position");
+            GGML_ASSERT(!got_out_of_range &&
+                        "throw path crashed with out_of_range (input.substr in effective_input space)");
+            GGML_ASSERT(got_runtime_error && "throw path should produce std::runtime_error with parse position");
         }
     }
 
@@ -4563,22 +4797,25 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         auto tst = peg_tester("models/templates/Kimi-K3.jinja", detailed_debug);
 
         // Content only. The response section is explicit even with no reasoning.
-        tst.test("<|open|>response<|sep|>Hello, world!\nWhat's up?<|close|>response<|sep|>"
-                 "<|close|>message<|sep|>")
+        tst.test(
+               "<|open|>response<|sep|>Hello, world!\nWhat's up?<|close|>response<|sep|>"
+               "<|close|>message<|sep|>")
             .expect(message_assist)
             .run();
 
         // Reasoning with no opening tag - the generation prompt already opened it
-        tst.test("I'm thinking about this<|close|>think<|sep|>"
-                 "<|open|>response<|sep|>Hello, world!\nWhat's up?<|close|>response<|sep|>"
-                 "<|close|>message<|sep|>")
+        tst.test(
+               "I'm thinking about this<|close|>think<|sep|>"
+               "<|open|>response<|sep|>Hello, world!\nWhat's up?<|close|>response<|sep|>"
+               "<|close|>message<|sep|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(simple_assist_msg("Hello, world!\nWhat's up?", "I'm thinking about this"))
             .run();
 
         // Prose that mentions the tag names must survive intact.
-        tst.test("<|open|>response<|sep|>Use the response tag, then message the handler."
-                 "<|close|>response<|sep|><|close|>message<|sep|>")
+        tst.test(
+               "<|open|>response<|sep|>Use the response tag, then message the handler."
+               "<|close|>response<|sep|><|close|>message<|sep|>")
             .expect(simple_assist_msg("Use the response tag, then message the handler."))
             .run();
 
@@ -4589,55 +4826,64 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Single tool call, one argument.
-        tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
-                 "<|open|>tools<|sep|>"
-                 "<|open|>call tool=\"special_function\" index=\"1\"<|sep|>"
-                 "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
-                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
-            .tools({ special_function_tool })
+        tst.test(
+               "<|open|>response<|sep|><|close|>response<|sep|>"
+               "<|open|>tools<|sep|>"
+               "<|open|>call tool=\"special_function\" index=\"1\"<|sep|>"
+               "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+               "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+            .tools({
+                special_function_tool
+        })
             .expect_tool_calls({
                 { "special_function", R"({"arg1":1})", "" },
             })
             .run();
 
         // Tool call preceded by reasoning (no opening think tag) and content.
-        tst.test("I should call it<|close|>think<|sep|>"
-                 "<|open|>response<|sep|>On it.<|close|>response<|sep|>"
-                 "<|open|>tools<|sep|>"
-                 "<|open|>call tool=\"special_function\" index=\"1\"<|sep|>"
-                 "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
-                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+        tst.test(
+               "I should call it<|close|>think<|sep|>"
+               "<|open|>response<|sep|>On it.<|close|>response<|sep|>"
+               "<|open|>tools<|sep|>"
+               "<|open|>call tool=\"special_function\" index=\"1\"<|sep|>"
+               "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+               "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools({ special_function_tool })
-            .expect(simple_assist_msg("On it.", "I should call it", "special_function",
-                                      R"({"arg1":1})", ""))
+            .expect(simple_assist_msg("On it.", "I should call it", "special_function", R"({"arg1":1})", ""))
             .run();
 
         // Multiple typed arguments: values must come back as JSON numbers, not strings
-        tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
-                 "<|open|>tools<|sep|>"
-                 "<|open|>call tool=\"special_function_with_opt\" index=\"1\"<|sep|>"
-                 "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
-                 "<|open|>argument key=\"arg2\" type=\"number\"<|sep|>2<|close|>argument<|sep|>"
-                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
-            .tools({ special_function_tool_with_optional_param })
+        tst.test(
+               "<|open|>response<|sep|><|close|>response<|sep|>"
+               "<|open|>tools<|sep|>"
+               "<|open|>call tool=\"special_function_with_opt\" index=\"1\"<|sep|>"
+               "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+               "<|open|>argument key=\"arg2\" type=\"number\"<|sep|>2<|close|>argument<|sep|>"
+               "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+            .tools({
+                special_function_tool_with_optional_param
+        })
             .expect_tool_calls({
                 { "special_function_with_opt", R"({"arg1":1,"arg2":2})", "" },
             })
             .run();
 
         // Parallel tool calls in one <|open|>tools<|sep|> section.
-        tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
-                 "<|open|>tools<|sep|>"
-                 "<|open|>call tool=\"special_function\" index=\"1\"<|sep|>"
-                 "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
-                 "<|close|>call<|sep|>"
-                 "<|open|>call tool=\"special_function_with_opt\" index=\"2\"<|sep|>"
-                 "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
-                 "<|open|>argument key=\"arg2\" type=\"number\"<|sep|>2<|close|>argument<|sep|>"
-                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+        tst.test(
+               "<|open|>response<|sep|><|close|>response<|sep|>"
+               "<|open|>tools<|sep|>"
+               "<|open|>call tool=\"special_function\" index=\"1\"<|sep|>"
+               "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+               "<|close|>call<|sep|>"
+               "<|open|>call tool=\"special_function_with_opt\" index=\"2\"<|sep|>"
+               "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+               "<|open|>argument key=\"arg2\" type=\"number\"<|sep|>2<|close|>argument<|sep|>"
+               "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
             .parallel_tool_calls(true)
-            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .tools({
+                special_function_tool, special_function_tool_with_optional_param
+        })
             .expect_tool_calls({
                 { "special_function", R"({"arg1":1})", "" },
                 { "special_function_with_opt", R"({"arg1":1,"arg2":2})", "" },
@@ -4645,13 +4891,16 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // String-typed argument keeps its literal text (no JSON coercion).
-        tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
-                 "<|open|>tools<|sep|>"
-                 "<|open|>call tool=\"python\" index=\"1\"<|sep|>"
-                 "<|open|>argument key=\"code\" type=\"string\"<|sep|>print('hey')"
-                 "<|close|>argument<|sep|>"
-                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
-            .tools({ python_tool })
+        tst.test(
+               "<|open|>response<|sep|><|close|>response<|sep|>"
+               "<|open|>tools<|sep|>"
+               "<|open|>call tool=\"python\" index=\"1\"<|sep|>"
+               "<|open|>argument key=\"code\" type=\"string\"<|sep|>print('hey')"
+               "<|close|>argument<|sep|>"
+               "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+            .tools({
+                python_tool
+        })
             .expect_tool_calls({
                 // custom delimiter: the payload itself contains )"
                 { "python", R"JSON({"code":"print('hey')"})JSON", "" },
@@ -4682,7 +4931,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "{\"arg1\": 1}<|tool_call_end|><|tool_calls_section_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools({ special_function_tool })
-            .expect(simple_assist_msg("", "I'm thinking about this", "special_function", "{\"arg1\": 1}", "functions.special_function:0"))
+            .expect(simple_assist_msg("", "I'm thinking about this", "special_function", "{\"arg1\": 1}",
+                                      "functions.special_function:0"))
             .run();
 
         // Tool call with content
@@ -4691,14 +4941,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "<|tool_calls_section_begin|><|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>"
                "{\"arg1\": 1}<|tool_call_end|><|tool_calls_section_end|>")
             .tools({ special_function_tool })
-            .expect(simple_assist_msg("Hello, world!\nWhat's up?", "", "special_function", "{\"arg1\": 1}", "functions.special_function:0"))
+            .expect(simple_assist_msg("Hello, world!\nWhat's up?", "", "special_function", "{\"arg1\": 1}",
+                                      "functions.special_function:0"))
             .run();
 
         // Multiple tool calls (parallel) - tests the indexing behavior
         tst.test(
                "<|tool_calls_section_begin|>"
-               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": 1}<|tool_call_end|>"
-               "<|tool_call_begin|>functions.special_function_with_opt:1<|tool_call_argument_begin|>{\"arg1\": 1, \"arg2\": 2}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": "
+               "1}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.special_function_with_opt:1<|tool_call_argument_begin|>{\"arg1\": 1, "
+               "\"arg2\": 2}<|tool_call_end|>"
                "<|tool_calls_section_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
@@ -4715,8 +4968,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test(
                "<think>I need to call two functions</think>"
                "<|tool_calls_section_begin|>"
-               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": 1}<|tool_call_end|>"
-               "<|tool_call_begin|>functions.python:1<|tool_call_argument_begin|>{\"code\": \"print('hey')\"}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": "
+               "1}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.python:1<|tool_call_argument_begin|>{\"code\": "
+               "\"print('hey')\"}<|tool_call_end|>"
                "<|tool_calls_section_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
@@ -4733,10 +4988,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         // Python tool with multiline code
         tst.test(
                "<|tool_calls_section_begin|><|tool_call_begin|>functions.python:0<|tool_call_argument_begin|>"
-               "{\"code\": \"def hello():\\n    print(\\\"Hello, world!\\\")\\n\\nhello()\"}<|tool_call_end|><|tool_calls_section_end|>")
-            .tools({ python_tool })
+               "{\"code\": \"def hello():\\n    print(\\\"Hello, "
+               "world!\\\")\\n\\nhello()\"}<|tool_call_end|><|tool_calls_section_end|>")
+            .tools({
+                python_tool
+        })
             .expect_tool_calls({
-                { "python", "{\"code\": \"def hello():\\n    print(\\\"Hello, world!\\\")\\n\\nhello()\"}", "functions.python:0" },
+                { "python", "{\"code\": \"def hello():\\n    print(\\\"Hello, world!\\\")\\n\\nhello()\"}",
+                  "functions.python:0" },
             })
             .run();
 
@@ -4761,9 +5020,12 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         // Three tool calls to verify counter continues incrementing
         tst.test(
                "<|tool_calls_section_begin|>"
-               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": 1}<|tool_call_end|>"
-               "<|tool_call_begin|>functions.python:1<|tool_call_argument_begin|>{\"code\": \"print(1)\"}<|tool_call_end|>"
-               "<|tool_call_begin|>functions.html:2<|tool_call_argument_begin|>{\"markup\": \"<p>test</p>\"}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": "
+               "1}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.python:1<|tool_call_argument_begin|>{\"code\": "
+               "\"print(1)\"}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.html:2<|tool_call_argument_begin|>{\"markup\": "
+               "\"<p>test</p>\"}<|tool_call_end|>"
                "<|tool_calls_section_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
@@ -4781,8 +5043,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test(
                "<think>I need to call two functions"
                "<|tool_calls_section_begin|>"
-               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": 1}<|tool_call_end|>"
-               "<|tool_call_begin|>functions.python:1<|tool_call_argument_begin|>{\"code\": \"print('hey')\"}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": "
+               "1}<|tool_call_end|>"
+               "<|tool_call_begin|>functions.python:1<|tool_call_argument_begin|>{\"code\": "
+               "\"print('hey')\"}<|tool_call_end|>"
                "<|tool_calls_section_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
@@ -4814,15 +5078,15 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Real life test - execute_command
-        tst.test("<|tool_call_begin|>functions.execute_command:0<|tool_call_argument_begin|>{\"command\": \"ls -lah\""
-            ", \"cwd\": \"/home/user/development/exllamav3\", \"timeout\": 10}")
+        tst.test(
+               "<|tool_call_begin|>functions.execute_command:0<|tool_call_argument_begin|>{\"command\": \"ls -lah\""
+               ", \"cwd\": \"/home/user/development/exllamav3\", \"timeout\": 10}")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
             .tools({
-                {
-                    /* .name = */ "execute_command",
-                    /* .description = */ "Execute shell command",
-                    /* .parameters = */ R"({
+                { /* .name = */ "execute_command",
+                 /* .description = */ "Execute shell command",
+                 /* .parameters = */ R"({
                         "type": "object",
                         "properties": {
                             "command": {
@@ -4839,16 +5103,12 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                             }
                         },
                         "required": ["command"]
-                    })"
-                }
-            }).
-            expect_tool_calls({
-                {
-                    "execute_command",
+                    })" }
+        })
+            .expect_tool_calls(
+                { { "execute_command",
                     R"({"command": "ls -lah", "cwd": "/home/user/development/exllamav3", "timeout": 10})",
-                    "functions.execute_command:0"
-                }
-            })
+                    "functions.execute_command:0" } })
             .run();
 
         // Continuation tests
@@ -4892,8 +5152,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         auto tst2 = peg_tester("models/templates/Kimi-K2-Instruct.jinja", detailed_debug);
         tst2.test("Hello, world!\nWhat's up?").expect(message_assist).expect_reconstruction().run();
         tst2.test(
-               "<|tool_calls_section_begin|><|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>"
-               "{\"arg1\": 1}<|tool_call_end|><|tool_calls_section_end|>")
+                "<|tool_calls_section_begin|><|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|"
+                ">"
+                "{\"arg1\": 1}<|tool_call_end|><|tool_calls_section_end|>")
             .tools({ special_function_tool })
             .expect(kimi_id_special_func_tool_call)
             .expect_reconstruction()
@@ -4943,20 +5204,25 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Tool call with reasoning and content
-        tst.test("<think>I need to call a function</think>"
-                 "Let me check the time.<|tool_call_start|>[get_time(city=\"Paris\")]<|tool_call_end|>")
+        tst.test(
+               "<think>I need to call a function</think>"
+               "Let me check the time.<|tool_call_start|>[get_time(city=\"Paris\")]<|tool_call_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ get_time_tool })
+            .tools({
+                get_time_tool
+        })
             .expect(message_with_reasoning_content_and_multiple_tool_calls(
-                "I need to call a function", "Let me check the time.", { { "get_time", "{\"city\":\"Paris\"}" } }
-            ))
+                "I need to call a function", "Let me check the time.", { { "get_time", "{\"city\":\"Paris\"}" } }))
             .run();
 
         // Fake tool call marker inside reasoning is not parsed as a call
-        tst.test("<think>Let me think about <|tool_call_start|>[special_function(arg1=1)]<|tool_call_end|> hmm</think>"
-                 "<|tool_call_start|>[special_function(arg1=1)]<|tool_call_end|>")
+        tst.test(
+               "<think>Let me think about <|tool_call_start|>[special_function(arg1=1)]<|tool_call_end|> hmm</think>"
+               "<|tool_call_start|>[special_function(arg1=1)]<|tool_call_end|>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_reasoning("Let me think about <|tool_call_start|>[special_function(arg1=1)]<|tool_call_end|> hmm")
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
@@ -5022,7 +5288,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Tool call with reasoning (enable_thinking=true)
-        tst.test("I'm\nthinking\n</think>\n\n<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}</tool_call>")
+        tst.test(
+               "I'm\nthinking\n</think>\n\n<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "1}}</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools({ special_function_tool })
@@ -5031,14 +5299,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // Multiple tool calls (parallel)
         tst.test(
-            "<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}</tool_call>"
-            "<tool_call>\n{\"name\": \"special_function_with_opt\", \"arguments\": {\"arg1\": 1, \"arg2\": 2}}</tool_call>"
-        )
+               "<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}</tool_call>"
+               "<tool_call>\n{\"name\": \"special_function_with_opt\", \"arguments\": {\"arg1\": 1, \"arg2\": "
+               "2}}</tool_call>")
             .enable_thinking(false)
             .parallel_tool_calls(true)
             .tools({
                 special_function_tool, special_function_tool_with_optional_param
-            })
+        })
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
                 { "special_function_with_opt", R"({"arg1": 1, "arg2": 2})", {} },
@@ -5046,14 +5314,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Tool call with reasoning and content
-        tst.test("I need to call a function\n</think>\n\n"
-                 "Let me check the time.<tool_call>\n{\"name\": \"get_time\", \"arguments\": {\"city\": \"XYZCITY\"}}</tool_call>")
+        tst.test(
+               "I need to call a function\n</think>\n\n"
+               "Let me check the time.<tool_call>\n{\"name\": \"get_time\", \"arguments\": {\"city\": "
+               "\"XYZCITY\"}}</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ get_time_tool })
+            .tools({
+                get_time_tool
+        })
             .expect(message_with_reasoning_content_and_multiple_tool_calls(
-                "I need to call a function", "Let me check the time.", { { "get_time", "{\"city\":\"XYZCITY\"}" } }
-            ))
+                "I need to call a function", "Let me check the time.", { { "get_time", "{\"city\":\"XYZCITY\"}" } }))
             .run();
 
         // Partial tool call (streaming)
@@ -5073,12 +5344,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // fake tool call marker in reasoning
         tst.test(
-               "Let me think about <tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 2}}</tool_call> hmm\n</think>\n\n"
+               "Let me think about <tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "2}}</tool_call> hmm\n</think>\n\n"
                "<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ special_function_tool })
-            .expect_reasoning("Let me think about <tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 2}}</tool_call> hmm")
+            .tools({
+                special_function_tool
+        })
+            .expect_reasoning(
+                "Let me think about <tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+                "2}}</tool_call> hmm")
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
             })
@@ -5106,7 +5382,6 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
-
     // Apertus-8B-Instruct tests - FUNC_NAME_AS_KEY format
     // Format: <|tools_prefix|>[{"function_name": {...arguments...}}]<|tools_suffix|>
     {
@@ -5130,16 +5405,26 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // Format: <minimax:tool_call><invoke name="func"><parameter name="key">value</parameter></invoke></minimax:tool_call>
     {
         auto tst = peg_tester("models/templates/MiniMax-M2.jinja", detailed_debug);
-        tst.test("\n</think>\n\nHello, world!\nWhat's up?").enable_thinking(true).reasoning_format(COMMON_REASONING_FORMAT_AUTO).expect(message_assist).run();
+        tst.test("\n</think>\n\nHello, world!\nWhat's up?")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .expect(message_assist)
+            .run();
 
-        tst.test("I'm\nthinking\n</think>\n\nHello, world!\nWhat's up?").enable_thinking(true).reasoning_format(COMMON_REASONING_FORMAT_AUTO).expect(message_assist_thoughts).run();
+        tst.test("I'm\nthinking\n</think>\n\nHello, world!\nWhat's up?")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .expect(message_assist_thoughts)
+            .run();
 
-        tst.test("Let's call a tool:\n</think>\n\n<minimax:tool_call>\n<invoke name=\"empty_args\">\n</invoke>\n</minimax:tool_call>").
-            enable_thinking(true).
-            reasoning_format(COMMON_REASONING_FORMAT_AUTO).
-            tools({ empty_args_tool }).
-            expect(message_with_reasoning_and_tool_call("Let's call a tool:", "empty_args", "{}")).
-            run();
+        tst.test(
+               "Let's call a tool:\n</think>\n\n<minimax:tool_call>\n<invoke "
+               "name=\"empty_args\">\n</invoke>\n</minimax:tool_call>")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .tools({ empty_args_tool })
+            .expect(message_with_reasoning_and_tool_call("Let's call a tool:", "empty_args", "{}"))
+            .run();
 
         tst.test(
                "\n</think>\n\n<minimax:tool_call>\n<invoke name=\"special_function\">\n<parameter "
@@ -5255,7 +5540,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
-            .tools({ get_time_tool, get_weather_tool })
+            .tools({
+                get_time_tool, get_weather_tool
+        })
             .expect(message_with_reasoning_content_and_multiple_tool_calls(
                 "Calling both", "",
                 { { "get_time", R"({"city": "Paris"})" }, { "get_weather", R"({"city": "Paris"})" } }))
@@ -5273,7 +5560,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_reasoning("Thinking about it")
             .expect_content("Let me call the function.")
             .expect_tool_calls({
@@ -5292,7 +5581,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Test negative")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": -14})", {} },
@@ -5310,7 +5601,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ amount_tool })
+            .tools({
+                amount_tool
+        })
             .expect_reasoning("Test decimal")
             .expect_tool_calls({
                 { "amount", R"({"orig": 3.14})", {} },
@@ -5328,7 +5621,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ toggle_tool })
+            .tools({
+                toggle_tool
+        })
             .expect_reasoning("Test boolean")
             .expect_tool_calls({
                 { "toggle", R"({"enabled": true})", {} },
@@ -5347,7 +5642,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Multi-arg call")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": 42, "name": "foo bar"})", {} },
@@ -5368,7 +5665,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ imaginary_number_tool })
+            .tools({
+                imaginary_number_tool
+        })
             .expect_reasoning("Nested object")
             .expect_tool_calls({
                 { "imaginary_number", R"({"number": {"real": 1.5, "imaginary": -2.5}})", {} },
@@ -5395,7 +5694,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ nested_args_tool })
+            .tools({
+                nested_args_tool
+        })
             .expect_reasoning("Nested arrays")
             .expect_tool_calls({
                 { "nested_args", R"({"tags": ["alpha", "beta"], "entries": [{"id": 1, "label": "one"}]})", {} },
@@ -5416,7 +5717,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ union_args_tool })
+            .tools({
+                union_args_tool
+        })
             .expect_reasoning("Union array")
             .expect_tool_calls({
                 { "union_args", R"({"filter": ["alpha", "beta"]})", {} },
@@ -5434,7 +5737,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ union_args_tool })
+            .tools({
+                union_args_tool
+        })
             .expect_reasoning("Union scalar")
             .expect_tool_calls({
                 { "union_args", R"({"limit": 5})", {} },
@@ -5453,7 +5758,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ union_args_tool })
+            .tools({
+                union_args_tool
+        })
             .expect_reasoning("Union nested")
             .expect_tool_calls({
                 { "union_args", R"({"limit": {"max": 10}})", {} },
@@ -5471,7 +5778,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ union_args_tool })
+            .tools({
+                union_args_tool
+        })
             .expect_reasoning("Union string")
             .expect_tool_calls({
                 { "union_args", R"({"label": "hi"})", {} },
@@ -5491,7 +5800,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "]<]minimax[>[</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ union_args_tool })
+            .tools({
+                union_args_tool
+        })
             .expect_reasoning("Union string")
             .expect_tool_calls({
                 { "union_args", R"({"label": "]<]minimax[>[<text>hi]<]minimax[>[</text>"})", {} },
@@ -5539,13 +5850,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // Format: <TOOLCALL>[{"name": "func", "arguments": {...}}]</TOOLCALL>
     {
         auto tst = peg_tester("models/templates/NVIDIA-Nemotron-Nano-v2.jinja", detailed_debug);
-        tst.test("I'm\nthinking\n</think>\n<TOOLCALL>[{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}]</TOOLCALL>")
+        tst.test(
+               "I'm\nthinking\n</think>\n<TOOLCALL>[{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "1}}]</TOOLCALL>")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools({ special_function_tool })
             .expect(message_assist_call_thoughts)
             .run();
 
-        tst.test("I'm\nthinking\n</think>\n\n<TOOLCALL>[{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}]</TOOLCALL>\n")
+        tst.test(
+               "I'm\nthinking\n</think>\n\n<TOOLCALL>[{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "1}}]</TOOLCALL>\n")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools({ special_function_tool })
             .expect(message_assist_call_thoughts)
@@ -5711,7 +6026,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // llama-cpp DeepSeek R1 template (always forced-open thinking)
     {
         auto tst = peg_tester("models/templates/llama-cpp-deepseek-r1.jinja", detailed_debug);
-        tst.test("</think>Hello, world!\nWhat's up?").expect(message_assist).reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK).run();
+        tst.test("</think>Hello, world!\nWhat's up?")
+            .expect(message_assist)
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .run();
         tst.test("I'm\nthinking</think>Hello, world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .expect(message_assist_thoughts)
@@ -5750,9 +6068,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // Note: Template uses forced-open mode (prompt ends with <think>), so input shouldn't include opening tag
     {
         auto tst = peg_tester("models/templates/deepseek-ai-DeepSeek-R1-Distill-Qwen-32B.jinja", detailed_debug);
-        tst.test("</think>Hello, world!\nWhat's up?").enable_thinking(true).
-            reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK).
-            expect(message_assist).run();
+        tst.test("</think>Hello, world!\nWhat's up?")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .expect(message_assist)
+            .run();
         tst.test("I'm\nthinking</think>Hello, world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .expect(message_assist_thoughts)
@@ -5812,10 +6132,7 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // Reka Edge
     {
         auto tst = peg_tester("models/templates/Reka-Edge.jinja", detailed_debug);
-        tst.test("Hello, world!\nWhat's up?")
-            .enable_thinking(false)
-            .expect(message_assist)
-            .run();
+        tst.test("Hello, world!\nWhat's up?").enable_thinking(false).expect(message_assist).run();
         tst.test("I'm\nthinking\n</think>\n\nHello, world!\nWhat's up?")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
@@ -5826,21 +6143,30 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .tools({ special_function_tool })
             .expect(message_assist_call)
             .run();
-        tst.test("Hello, world!\nWhat's up?\n<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n</tool_call>")
+        tst.test(
+               "Hello, world!\nWhat's up?\n<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "1}}\n</tool_call>")
             .enable_thinking(false)
             .tools({ special_function_tool })
             .expect(message_assist_call_content)
             .run();
-        tst.test("I'm\nthinking\n</think>\n\n<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n</tool_call>")
+        tst.test(
+               "I'm\nthinking\n</think>\n\n<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "1}}\n</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
             .tools({ special_function_tool })
             .expect(message_assist_call_thoughts)
             .run();
-        tst.test("<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n</tool_call>\n<tool_call>\n{\"name\": \"special_function_with_opt\", \"arguments\": {\"arg1\": 1, \"arg2\": 2}}\n</tool_call>")
+        tst.test(
+               "<tool_call>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": "
+               "1}}\n</tool_call>\n<tool_call>\n{\"name\": \"special_function_with_opt\", \"arguments\": {\"arg1\": 1, "
+               "\"arg2\": 2}}\n</tool_call>")
             .enable_thinking(false)
             .parallel_tool_calls(true)
-            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .tools({
+                special_function_tool, special_function_tool_with_optional_param
+        })
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", {} },
                 { "special_function_with_opt", R"({"arg1": 1, "arg2": 2})", {} },
@@ -5912,7 +6238,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .enable_thinking(true)
             .tools({ special_function_tool })
-            .expect(simple_assist_msg("", "Here are my reasoning steps:\nI'm\nthinking", "special_function", "{\"arg1\":1}"))
+            .expect(simple_assist_msg("", "Here are my reasoning steps:\nI'm\nthinking", "special_function",
+                                      "{\"arg1\":1}"))
             .run();
 
         // Continuation tests
@@ -5947,12 +6274,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_reconstruction()
             .run();
 
-        tst.test("[TOOL_CALLS]special_function[CALL_ID]000000001[ARGS]{\"arg1\": 1}"
-            "[TOOL_CALLS]special_function_with_opt[CALL_ID]000000002[ARGS]{\"arg1\": 1, \"arg2\": 2}")
+        tst.test(
+               "[TOOL_CALLS]special_function[CALL_ID]000000001[ARGS]{\"arg1\": 1}"
+               "[TOOL_CALLS]special_function_with_opt[CALL_ID]000000002[ARGS]{\"arg1\": 1, \"arg2\": 2}")
             .parallel_tool_calls(true)
             .tools({
                 special_function_tool, special_function_tool_with_optional_param
-            })
+        })
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 1})", "000000001" },
                 { "special_function_with_opt", R"({"arg1": 1, "arg2": 2})", "000000002" },
@@ -5987,17 +6315,19 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         // Llama 3.1
         auto tst = peg_tester("models/templates/meta-llama-Llama-3.1-8B-Instruct.jinja", detailed_debug);
-        tst.test("Hello, world!\nWhat's up?").tools({ special_function_tool }).expect(message_assist).expect_reconstruction().run();
+        tst.test("Hello, world!\nWhat's up?")
+            .tools({ special_function_tool })
+            .expect(message_assist)
+            .expect_reconstruction()
+            .run();
 
-        tst.test(
-             "```json\n\"42\"\n```")
+        tst.test("```json\n\"42\"\n```")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .json_schema(const_schema)
             .expect_content(R"("42")")
             .run();
 
-        tst.test(
-             "\"42\"\n")
+        tst.test("\"42\"\n")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .json_schema(const_schema)
             .expect_content(R"("42")")
@@ -6015,7 +6345,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         // Llama 3.2
         auto tst = peg_tester("models/templates/meta-llama-Llama-3.2-3B-Instruct.jinja", detailed_debug);
-        tst.test("Hello, world!\nWhat's up?").tools({ special_function_tool }).expect(message_assist).expect_reconstruction().run();
+        tst.test("Hello, world!\nWhat's up?")
+            .tools({ special_function_tool })
+            .expect(message_assist)
+            .expect_reconstruction()
+            .run();
 
         // Continuation tests
         tst.test("world!\nWhat's up?")
@@ -6029,7 +6363,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         // Llama 3.3
         auto tst = peg_tester("models/templates/meta-llama-Llama-3.3-70B-Instruct.jinja", detailed_debug);
-        tst.test("Hello, world!\nWhat's up?").tools({ python_tool }).expect(message_assist).expect_reconstruction().run();
+        tst.test("Hello, world!\nWhat's up?")
+            .tools({ python_tool })
+            .expect(message_assist)
+            .expect_reconstruction()
+            .run();
 
         // Continuation tests
         tst.test("world!\nWhat's up?")
@@ -6059,13 +6397,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // "Inform then act": the model answers the user and calls a tool in ONE generation,
         // closing the answer with <|eom|>. The answer must stop there rather than swallow it.
-        tst.test(" to=user<|message|>Hello, world!\nWhat's up?<|eom|>"
-                 "<|start|>assistant to=special_function<|message|>" +
-                 call_markup)
+        tst.test(
+               " to=user<|message|>Hello, world!\nWhat's up?<|eom|>"
+               "<|start|>assistant to=special_function<|message|>" +
+               call_markup)
             .tools({ special_function_tool })
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .expect(message_with_content_and_tool_call("Hello, world!\nWhat's up?", "special_function",
-                                                       "{\"arg1\":1}"))
+            .expect(message_with_content_and_tool_call("Hello, world!\nWhat's up?", "special_function", "{\"arg1\":1}"))
             .run();
 
         // Markup quoted in an answer has no preceding <|eom|>, so it stays content instead of
@@ -6077,7 +6415,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         // Tool markup inside the analysis channel is reasoning, not a call
-        tst.test(" to=self<|message|>I could use " + call_markup + " here<|eom|>"
+        tst.test(" to=self<|message|>I could use " + call_markup +
+                 " here<|eom|>"
                  "<|start|>assistant to=user<|message|>Hello!<|eot|>")
             .tools({ special_function_tool })
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
@@ -6098,7 +6437,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // Analysis channel (reasoning) with final channel (content)
         tst.test(
-               "<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, world!\nWhat's "
+               "<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, "
+               "world!\nWhat's "
                "up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist_thoughts)
@@ -6106,7 +6446,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // Analysis channel (reasoning) with final channel (content) with reasoning_format = none
         tst.test(
-               "<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, world!\nWhat's "
+               "<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, "
+               "world!\nWhat's "
                "up?")
             .reasoning_format(COMMON_REASONING_FORMAT_NONE)
             .expect_content("<|channel|>analysis<|message|>I'm\nthinking<|end|>Hello, world!\nWhat's up?")
@@ -6158,16 +6499,16 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // Complex tool calling
         tst.test(
-            "<|channel|>analysis<|message|>Thinking about edit...<|end|>"
-            "<|start|>assistant<|channel|>commentary to=functions.edit <|constrain|>json"
-            "<|message|>{\"oldString\": \"if (part < railCount - 1) {\", \"newString\": \"if (part < 4) {\", \"replaceAll\": false}"
-            )
+               "<|channel|>analysis<|message|>Thinking about edit...<|end|>"
+               "<|start|>assistant<|channel|>commentary to=functions.edit <|constrain|>json"
+               "<|message|>{\"oldString\": \"if (part < railCount - 1) {\", \"newString\": \"if (part < 4) {\", "
+               "\"replaceAll\": false}")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools({
                 {
-                    /* .name = */ "edit",
-                    /* .description = */ "Edit a file",
-                    /* .parameters = */ R"({
+                 /* .name = */ "edit",
+                 /* .description = */ "Edit a file",
+                 /* .parameters = */ R"({
                         "type": "object",
                         "properties": {
                             "oldString": {
@@ -6185,27 +6526,26 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                         },
                         "required": ["oldString", "newString"]
                     })",
-                }
-            })
+                 }
+        })
             .expect_reasoning("Thinking about edit...")
-            .expect_tool_calls({
-                { "edit", R"({"oldString": "if (part < railCount - 1) {", "newString": "if (part < 4) {", "replaceAll": false})", {} }
-            })
+            .expect_tool_calls(
+                { { "edit",
+                    R"({"oldString": "if (part < railCount - 1) {", "newString": "if (part < 4) {", "replaceAll": false})",
+                    {} } })
             .run();
 
         // Structured output
         tst.test(
-            "<|channel|>analysis<|message|>I need to output the invoice details in JSON<|end|>"
-            "<|start|>assistant<|channel|>final <|constrain|>json"
-            "<|message|>"
-            R"({"amount": 123.45, "date": "2025-12-03"})"
-            )
+               "<|channel|>analysis<|message|>I need to output the invoice details in JSON<|end|>"
+               "<|start|>assistant<|channel|>final <|constrain|>json"
+               "<|message|>"
+               R"({"amount": 123.45, "date": "2025-12-03"})")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .json_schema(invoice_schema)
             .expect_reasoning("I need to output the invoice details in JSON")
             .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
             .run();
-
 
         // Unsolicited tool calls. There is no good way to handle these, so we return empty content.
 
@@ -6231,7 +6571,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // "<|channel|>commentary to=assistant" before reasoning
         tst.test(
-               "<|channel|>commentary to=assistant<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, world!\nWhat's "
+               "<|channel|>commentary "
+               "to=assistant<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|"
+               "message|>Hello, world!\nWhat's "
                "up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist_thoughts)
@@ -6239,7 +6581,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         // "<|channel|>commentary to=assistant" before final message
         tst.test(
-               "<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>commentary to=assistant<|channel|>final<|message|>Hello, world!\nWhat's "
+               "<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>commentary "
+               "to=assistant<|channel|>final<|message|>Hello, world!\nWhat's "
                "up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .expect(message_assist_thoughts)
@@ -6270,12 +6613,12 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/StepFun3.5-Flash.jinja", detailed_debug);
 
-        tst.test("I was thinking\n</think>\nNow I'm not.").
-            enable_thinking(true).
-            reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK).
-            expect_reasoning("I was thinking").
-            expect_content("Now I'm not.")
-        .run();
+        tst.test("I was thinking\n</think>\nNow I'm not.")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .expect_reasoning("I was thinking")
+            .expect_content("Now I'm not.")
+            .run();
 
         // Test that numeric-looking string values are coerced to strings per the schema
         tst.test(
@@ -6289,7 +6632,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ magic_tool })
+            .tools({
+                magic_tool
+        })
             .expect_reasoning("Let me call the magic tool")
             .expect_tool_calls({
                 { "magic", R"({"name": "fooBar", "ref": "5123123"})", {} },
@@ -6307,7 +6652,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ special_function_tool })
+            .tools({
+                special_function_tool
+        })
             .expect_reasoning("Let me call the special function")
             .expect_tool_calls({
                 { "special_function", R"({"arg1": 42555916})", {} },
@@ -6324,7 +6671,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ special_function_tool_with_optional_param })
+            .tools({
+                special_function_tool_with_optional_param
+        })
             .expect_reasoning("Let me call the special function with opt")
             .expect_tool_calls({
                 { "special_function_with_opt", R"({"arg1": 42555916})", {} },
@@ -6342,7 +6691,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Let me call the magic_int function")
             .expect_tool_calls({
                 { "magic_int", R"({"ref": 42555916, "name": "baz"})", {} },
@@ -6359,7 +6710,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ string_param_tool })
+            .tools({
+                string_param_tool
+        })
             .expect_reasoning("Call string_param with empty text")
             .expect_tool_calls({
                 { "string_param", R"({"text": ""})", {} },
@@ -6377,7 +6730,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ quoted_unquoted_tool })
+            .tools({
+                quoted_unquoted_tool
+        })
             .expect_reasoning("Test simple quoted unquoted")
             .expect_tool_calls({
                 { "quoted_unquoted", R"({"quoted": "\"foo\"", "unquoted": "foo"})", {} },
@@ -6395,14 +6750,16 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ quoted_unquoted_tool })
+            .tools({
+                quoted_unquoted_tool
+        })
             .expect_reasoning("Test complex quoted unquoted")
-            .expect_tool_calls({
-                { "quoted_unquoted", R"({ "quoted" : "\"printf(\\\"foo\\\");\"", "unquoted": "printf(\"foo\");" })", {} }
-            })
+            .expect_tool_calls({ { "quoted_unquoted",
+                                   R"({ "quoted" : "\"printf(\\\"foo\\\");\"", "unquoted": "printf(\"foo\");" })",
+                                   {} } })
             .run();
 
-            tst.test(
+        tst.test(
                "Test negative number\n"
                "</think>\n"
                "<tool_call>\n"
@@ -6412,14 +6769,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ magic_int_tool })
+            .tools({
+                magic_int_tool
+        })
             .expect_reasoning("Test negative number")
-            .expect_tool_calls({
-                { "magic_int", R"({ "ref" : -14 })", {} }
-            })
+            .expect_tool_calls({ { "magic_int", R"({ "ref" : -14 })", {} } })
             .run();
 
-            tst.test(
+        tst.test(
                "Test decimal number\n"
                "</think>\n"
                "<tool_call>\n"
@@ -6429,14 +6786,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ amount_tool })
+            .tools({
+                amount_tool
+        })
             .expect_reasoning("Test decimal number")
-            .expect_tool_calls({
-                { "amount", R"({ "orig" : 3.14 })", {} }
-            })
+            .expect_tool_calls({ { "amount", R"({ "orig" : 3.14 })", {} } })
             .run();
 
-            tst.test(
+        tst.test(
                "Test imaginary number\n"
                "</think>\n"
                "<tool_call>\n"
@@ -6448,11 +6805,11 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                "</tool_call>")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
-            .tools({ imaginary_number_tool })
+            .tools({
+                imaginary_number_tool
+        })
             .expect_reasoning("Test imaginary number")
-            .expect_tool_calls({
-                { "imaginary_number", R"({ "number" : {"real":3.14,"imaginary":2.71 } })", {} }
-            })
+            .expect_tool_calls({ { "imaginary_number", R"({ "number" : {"real":3.14,"imaginary":2.71 } })", {} } })
             .run();
 
         // Continuation tests
@@ -6481,16 +6838,18 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/GigaChat3-10B-A1.8B.jinja", detailed_debug);
         tst.test("Hello, world!\nWhat's up?").expect(message_assist).expect_reconstruction().run();
-        tst.test("<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}")
+        tst.test(
+               "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"special_function\", \"arguments\": "
+               "{\"arg1\": 1}}")
             .tools({ special_function_tool })
             .expect(message_assist_call)
             .expect_reconstruction()
             .run();
 
         tst.test(
-            "Hello, world!\nWhat's up?"
-            "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}"
-        )
+               "Hello, world!\nWhat's up?"
+               "<|message_sep|>\n\nfunction call<|role_sep|>\n{\"name\": \"special_function\", \"arguments\": "
+               "{\"arg1\": 1}}")
             .tools({ special_function_tool })
             .expect(message_assist_call_content)
             .expect_reconstruction()
@@ -6516,9 +6875,8 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         tst.test(
-            "Hello, world!\nWhat's up?"
-            "<|function_call|>{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}"
-        )
+               "Hello, world!\nWhat's up?"
+               "<|function_call|>{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}")
             .tools({ special_function_tool })
             .expect(message_assist_call_content)
             .expect_reconstruction()
@@ -6546,7 +6904,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test(R"(<function name="python"><param name="code">print('Hello, World!')</param></function>)")
             .enable_thinking(false)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ python_tool })
+            .tools({
+                python_tool
+        })
             .expect_tool_calls({ { "python", R"#({"code": "print('Hello, World!')"})#", {} } })
             .run();
 
@@ -6561,22 +6921,29 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .enable_thinking(false)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
-            .tools({ python_tool })
+            .tools({
+                python_tool
+        })
             .expect_tool_calls({ { "python", R"#({"code": "print('x')"})#", {} } })
             .run();
 
         // CDATA lets a string value carry characters that would otherwise close the tag.
-        tst.test(R"(<function name="html"><param name="markup"><![CDATA[<a href="/x">hi</a> </param>]]></param></function>)")
+        tst.test(
+               R"(<function name="html"><param name="markup"><![CDATA[<a href="/x">hi</a> </param>]]></param></function>)")
             .enable_thinking(false)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ html_tool })
+            .tools({
+                html_tool
+        })
             .expect_tool_calls({ { "html", R"#({"markup": "<a href=\"/x\">hi</a> </param>"})#", {} } })
             .run();
 
         tst.test(R"(I'm thinking</think><function name="python"><param name="code">print('hey')</param></function>)")
             .enable_thinking(true)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
-            .tools({ python_tool })
+            .tools({
+                python_tool
+        })
             .expect_reasoning("I'm thinking")
             .expect_tool_calls({ { "python", R"#({"code": "print('hey')"})#", {} } })
             .run();
@@ -6586,7 +6953,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .enable_thinking(false)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .parallel_tool_calls(true)
-            .tools({ python_tool })
+            .tools({
+                python_tool
+        })
             .expect_tool_calls({
                 { "python", R"#({"code": "print('x')"})#", {} },
                 { "python", R"#({"code": "print('y')"})#", {} },
@@ -6607,16 +6976,16 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
 static void test_template_generation_prompt() {
     common_chat_msg system_msg;
-    system_msg.role = "system";
-    system_msg.content ="You are a helpful assistant.";
+    system_msg.role    = "system";
+    system_msg.content = "You are a helpful assistant.";
 
     common_chat_msg tool_call_msg = simple_assist_msg("", "", "special_function", "{\"arg1\": 1}");
 
     common_chat_msg tool_msg;
-    tool_msg.role = "tool";
-    tool_msg.tool_name = "special_function";
+    tool_msg.role         = "tool";
+    tool_msg.tool_name    = "special_function";
     tool_msg.tool_call_id = "call0";
-    tool_msg.content = "Sunny";
+    tool_msg.content      = "Sunny";
 
     struct test_case_options {
         std::vector<common_chat_msg> messages;
@@ -6647,8 +7016,7 @@ static void test_template_generation_prompt() {
         return opts;
     };
 
-    auto check = [&](const common_chat_templates_ptr & tmpls,
-                     const test_case_options & opts,
+    auto check = [&](const common_chat_templates_ptr & tmpls, const test_case_options & opts,
                      const std::string & expected_generation_prompt) {
         common_chat_templates_inputs inputs;
         inputs.messages               = opts.messages;
@@ -6666,55 +7034,59 @@ static void test_template_generation_prompt() {
 
     {
         auto tmpls = read_templates("models/templates/Qwen3.5-4B.jinja");
-        check(tmpls, basic(),                  "<|im_start|>assistant\n<think>\n");
-        check(tmpls, continuation_content(),   "<|im_start|>assistant\n<think>\nI'm thinking\n</think>\n\nHello, ");
+        check(tmpls, basic(), "<|im_start|>assistant\n<think>\n");
+        check(tmpls, continuation_content(), "<|im_start|>assistant\n<think>\nI'm thinking\n</think>\n\nHello, ");
         check(tmpls, continuation_reasoning(), "<|im_start|>assistant\n<think>\nI'm");
     }
 
     {
         auto tmpls = read_templates("models/templates/openai-gpt-oss-120b.jinja");
-        check(tmpls, basic(),                  "<|start|>assistant");
-        check(tmpls, continuation_content(),   "<|start|>assistant<|channel|>analysis<|message|>I'm thinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, ");
+        check(tmpls, basic(), "<|start|>assistant");
+        check(tmpls, continuation_content(),
+              "<|start|>assistant<|channel|>analysis<|message|>I'm "
+              "thinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, ");
         check(tmpls, continuation_reasoning(), "<|start|>assistant<|channel|>analysis<|message|>I'm");
     }
 
     {
         auto tmpls = read_templates("models/templates/mistralai-Ministral-3-14B-Reasoning-2512.jinja");
-        check(tmpls, basic(),                  "");
-        check(tmpls, continuation_content(),   "[THINK]I'm thinking[/THINK]Hello, ");
+        check(tmpls, basic(), "");
+        check(tmpls, continuation_content(), "[THINK]I'm thinking[/THINK]Hello, ");
         check(tmpls, continuation_reasoning(), "[THINK]I'm");
     }
 
     {
         auto tmpls = read_templates("models/templates/google-gemma-4-31B-it.jinja");
-        check(tmpls, basic(),                  "<|turn>model\n");
-        check(tmpls, continuation_content(),   "<|turn>model\n<|channel>thought\nI'm thinking<channel|>Hello, ");
+        check(tmpls, basic(), "<|turn>model\n");
+        check(tmpls, continuation_content(), "<|turn>model\n<|channel>thought\nI'm thinking<channel|>Hello, ");
         check(tmpls, continuation_reasoning(), "<|turn>model\n<|channel>thought\nI'm");
 
         // Special case when last message is a tool response
         test_case_options after_tool_call = continuation_reasoning();
-        after_tool_call.messages          = { system_msg, message_user, tool_call_msg, tool_msg, message_assist_prefill_reasoning };
+        after_tool_call.messages          = { system_msg, message_user, tool_call_msg, tool_msg,
+                                              message_assist_prefill_reasoning };
         check(tmpls, after_tool_call, "<|channel>thought\nI'm");
     }
 
     {
         auto tmpls = read_templates("models/templates/meetkai-functionary-medium-v3.2.jinja");
-        check(tmpls, basic(),                  "<|start_header_id|>assistant<|end_header_id|>\n\n>>>");
-        check(tmpls, continuation_content(),   "<|start_header_id|>assistant<|end_header_id|>\n\n>>>all\nHello, ");
+        check(tmpls, basic(), "<|start_header_id|>assistant<|end_header_id|>\n\n>>>");
+        check(tmpls, continuation_content(), "<|start_header_id|>assistant<|end_header_id|>\n\n>>>all\nHello, ");
         check(tmpls, continuation_reasoning(), "<|start_header_id|>assistant<|end_header_id|>\n\n>>>all\n");
     }
 
     {
         auto tmpls = read_templates("models/templates/Reka-Edge.jinja");
-        check(tmpls, basic(),                  "assistant: <think>\n");
-        check(tmpls, continuation_content(),   "assistant: <think>\nI'm thinking\n</think>\n\nHello, ");
+        check(tmpls, basic(), "assistant: <think>\n");
+        check(tmpls, continuation_content(), "assistant: <think>\nI'm thinking\n</think>\n\nHello, ");
         check(tmpls, continuation_reasoning(), "assistant: <think>\nI'm");
     }
 
     {
         auto tmpls = read_templates("models/templates/moonshotai-Kimi-K2.jinja");
-        check(tmpls, basic(),                  "<|im_assistant|>assistant<|im_middle|>");
-        check(tmpls, continuation_content(),   "<|im_assistant|>assistant<|im_middle|><think>I'm thinking</think>Hello, ");
+        check(tmpls, basic(), "<|im_assistant|>assistant<|im_middle|>");
+        check(tmpls, continuation_content(),
+              "<|im_assistant|>assistant<|im_middle|><think>I'm thinking</think>Hello, ");
         check(tmpls, continuation_reasoning(), "<|im_assistant|>assistant<|im_middle|><think>I'm");
     }
 
@@ -6724,85 +7096,85 @@ static void test_template_generation_prompt() {
              "models/templates/LFM2.5-8B-A1B.jinja",
          }) {
         auto tmpls = read_templates(tmpl);
-        check(tmpls, basic(),                  "<|im_start|>assistant\n");
-        check(tmpls, continuation_content(),   "<|im_start|>assistant\n<think>I'm thinking</think>Hello, ");
+        check(tmpls, basic(), "<|im_start|>assistant\n");
+        check(tmpls, continuation_content(), "<|im_start|>assistant\n<think>I'm thinking</think>Hello, ");
         check(tmpls, continuation_reasoning(), "<|im_start|>assistant\n<think>I'm");
     }
 
     {
         // 8B-A1B renders prior-turn reasoning via the "thinking" field
-        auto tmpls = read_templates("models/templates/LFM2.5-8B-A1B.jinja");
+        auto                         tmpls = read_templates("models/templates/LFM2.5-8B-A1B.jinja");
         common_chat_templates_inputs inputs;
         inputs.messages              = { message_user, message_assist_call_thoughts, tool_msg };
         inputs.add_generation_prompt = true;
-        auto params = common_chat_templates_apply(tmpls.get(), inputs);
+        auto params                  = common_chat_templates_apply(tmpls.get(), inputs);
         assert_contains(params.prompt, "<think>I'm\nthinking</think>");
     }
 
     {
         auto tmpls = read_templates("models/templates/GigaChat3-10B-A1.8B.jinja");
-        check(tmpls, basic(),                  "assistant<|role_sep|>\n");
-        check(tmpls, continuation_content(),   "assistant<|role_sep|>\nHello, ");
+        check(tmpls, basic(), "assistant<|role_sep|>\n");
+        check(tmpls, continuation_content(), "assistant<|role_sep|>\nHello, ");
         check(tmpls, continuation_reasoning(), "assistant<|role_sep|>\n");
     }
 
     {
         auto tmpls = read_templates("models/templates/deepseek-ai-DeepSeek-V3.2.jinja");
-        check(tmpls, basic(),                  "<｜Assistant｜><think>");
-        check(tmpls, continuation_content(),   "<｜Assistant｜><think>I'm thinking</think>Hello, ");
+        check(tmpls, basic(), "<｜Assistant｜><think>");
+        check(tmpls, continuation_content(), "<｜Assistant｜><think>I'm thinking</think>Hello, ");
         check(tmpls, continuation_reasoning(), "<｜Assistant｜><think>I'm");
     }
 
-    const std::string deepseek_v4_reasoning_effort_max = "Reasoning Effort: Absolute maximum";
+    const std::string deepseek_v4_reasoning_effort_max            = "Reasoning Effort: Absolute maximum";
     const std::string deepseek_v4_flash_0731_reasoning_effort_max = "Reasoning Effort: Beyond maximum";
 
     {
         auto tmpls = read_templates("models/templates/deepseek-ai-DeepSeek-V4.jinja");
-        check(tmpls, basic(),                  "<｜Assistant｜><think>");
-        check(tmpls, continuation_content(),   "<｜Assistant｜><think>I'm thinking</think>Hello, ");
+        check(tmpls, basic(), "<｜Assistant｜><think>");
+        check(tmpls, continuation_content(), "<｜Assistant｜><think>I'm thinking</think>Hello, ");
         check(tmpls, continuation_reasoning(), "<｜Assistant｜><think>I'm");
 
-        auto continuation_content_no_thinking = continuation_content();
-        continuation_content_no_thinking.messages = { system_msg, message_user, simple_assist_msg("Hello, ") };
+        auto continuation_content_no_thinking            = continuation_content();
+        continuation_content_no_thinking.messages        = { system_msg, message_user, simple_assist_msg("Hello, ") };
         continuation_content_no_thinking.enable_thinking = false;
         check(tmpls, continuation_content_no_thinking, "<｜Assistant｜></think>Hello, ");
 
         common_chat_templates_inputs max_inputs;
-        max_inputs.messages = { system_msg, message_user };
+        max_inputs.messages                                 = { system_msg, message_user };
         max_inputs.chat_template_kwargs["reasoning_effort"] = R"("max")";
-        auto max_params = common_chat_templates_apply(tmpls.get(), max_inputs);
+        auto max_params                                     = common_chat_templates_apply(tmpls.get(), max_inputs);
         assert_contains(max_params.prompt, deepseek_v4_reasoning_effort_max);
 
-        auto high_inputs = max_inputs;
+        auto high_inputs                                     = max_inputs;
         high_inputs.chat_template_kwargs["reasoning_effort"] = R"("high")";
-        auto high_params = common_chat_templates_apply(tmpls.get(), high_inputs);
+        auto high_params                                     = common_chat_templates_apply(tmpls.get(), high_inputs);
         assert_not_contains(high_params.prompt, deepseek_v4_reasoning_effort_max);
 
-        auto low_inputs = max_inputs;
+        auto low_inputs                                     = max_inputs;
         low_inputs.chat_template_kwargs["reasoning_effort"] = R"("low")";
-        auto low_params = common_chat_templates_apply(tmpls.get(), low_inputs);
+        auto low_params                                     = common_chat_templates_apply(tmpls.get(), low_inputs);
         assert_not_contains(low_params.prompt, deepseek_v4_reasoning_effort_max);
 
         common_chat_templates_inputs default_effort_inputs;
         default_effort_inputs.messages = { system_msg, message_user };
-        auto default_effort_params = common_chat_templates_apply(tmpls.get(), default_effort_inputs);
+        auto default_effort_params     = common_chat_templates_apply(tmpls.get(), default_effort_inputs);
         assert_not_contains(default_effort_params.prompt, deepseek_v4_reasoning_effort_max);
 
-        auto non_thinking_max_inputs = max_inputs;
+        auto non_thinking_max_inputs            = max_inputs;
         non_thinking_max_inputs.enable_thinking = false;
-        auto non_thinking_max_params = common_chat_templates_apply(tmpls.get(), non_thinking_max_inputs);
+        auto non_thinking_max_params            = common_chat_templates_apply(tmpls.get(), non_thinking_max_inputs);
         assert_not_contains(non_thinking_max_params.prompt, deepseek_v4_reasoning_effort_max);
 
         common_chat_templates_inputs response_format_inputs;
-        response_format_inputs.messages = { system_msg, message_user };
-        response_format_inputs.tools = { get_time_tool };
-        response_format_inputs.json_schema =
-            R"({"type":"object","properties":{"answer":{"type":"string"}}})";
-        auto response_format_params = common_chat_templates_apply(tmpls.get(), response_format_inputs);
-        const auto tools_pos = response_format_params.prompt.find("## Tools");
-        const auto response_format_pos = response_format_params.prompt.find(
+        response_format_inputs.messages    = { system_msg, message_user };
+        response_format_inputs.tools       = { get_time_tool };
+        response_format_inputs.json_schema = R"({"type":"object","properties":{"answer":{"type":"string"}}})";
+        auto       response_format_params  = common_chat_templates_apply(tmpls.get(), response_format_inputs);
+        const auto tools_pos               = response_format_params.prompt.find("## Tools");
+        const auto response_format_pos     = response_format_params.prompt.find(
             "## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n");
-        if (tools_pos == std::string::npos || response_format_pos == std::string::npos || tools_pos > response_format_pos) {
+        if (tools_pos == std::string::npos || response_format_pos == std::string::npos ||
+            tools_pos > response_format_pos) {
             LOG_ERR("Expected response format after tools\nActual: %s\n", response_format_params.prompt.c_str());
             common_log_flush(common_log_main());
             throw std::runtime_error("Test failed");
@@ -6810,7 +7182,7 @@ static void test_template_generation_prompt() {
         assert_contains(response_format_params.prompt, R"("answer": {"type": "string"})");
 
         response_format_inputs.json_schema = "{}";
-        auto json_object_params = common_chat_templates_apply(tmpls.get(), response_format_inputs);
+        auto json_object_params            = common_chat_templates_apply(tmpls.get(), response_format_inputs);
         assert_contains(json_object_params.prompt,
                         "## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n{}");
 
@@ -6825,79 +7197,78 @@ static void test_template_generation_prompt() {
 
         common_chat_templates_inputs default_history_inputs;
         default_history_inputs.messages = { message_user, assistant_history, user_followup };
-        auto default_history_params = common_chat_templates_apply(tmpls.get(), default_history_inputs);
+        auto default_history_params     = common_chat_templates_apply(tmpls.get(), default_history_inputs);
         assert_contains(default_history_params.prompt, "<｜Assistant｜></think>Previous answer");
 
-        auto drop_thinking_inputs = default_history_inputs;
+        auto drop_thinking_inputs                                  = default_history_inputs;
         drop_thinking_inputs.chat_template_kwargs["drop_thinking"] = "false";
         auto drop_thinking_params = common_chat_templates_apply(tmpls.get(), drop_thinking_inputs);
         assert_contains(drop_thinking_params.prompt, "<｜Assistant｜><think>Previous reasoning</think>Previous answer");
 
-        auto preserve_reasoning_inputs = default_history_inputs;
+        auto preserve_reasoning_inputs                                       = default_history_inputs;
         preserve_reasoning_inputs.chat_template_kwargs["preserve_reasoning"] = "true";
         auto preserve_reasoning_params = common_chat_templates_apply(tmpls.get(), preserve_reasoning_inputs);
-        assert_contains(preserve_reasoning_params.prompt, "<｜Assistant｜><think>Previous reasoning</think>Previous answer");
+        assert_contains(preserve_reasoning_params.prompt,
+                        "<｜Assistant｜><think>Previous reasoning</think>Previous answer");
         assert_equals(true, common_chat_templates_get_caps(tmpls.get()).at("supports_preserve_reasoning"));
 
-        auto no_preserve_reasoning_inputs = default_history_inputs;
+        auto no_preserve_reasoning_inputs                                       = default_history_inputs;
         no_preserve_reasoning_inputs.chat_template_kwargs["preserve_reasoning"] = "false";
         auto no_preserve_reasoning_params = common_chat_templates_apply(tmpls.get(), no_preserve_reasoning_inputs);
         assert_contains(no_preserve_reasoning_params.prompt, "<｜Assistant｜></think>Previous answer");
 
-        common_chat_msg empty_tool_call = simple_assist_msg("", "", "empty_args", "{}");
+        common_chat_msg              empty_tool_call = simple_assist_msg("", "", "empty_args", "{}");
         common_chat_templates_inputs empty_tool_inputs;
         empty_tool_inputs.messages = { message_user, empty_tool_call };
         empty_tool_inputs.tools    = { empty_args_tool };
-        auto empty_tool_params = common_chat_templates_apply(tmpls.get(), empty_tool_inputs);
-        assert_contains(empty_tool_params.prompt,
-                        "<｜DSML｜invoke name=\"empty_args\">\n\n</｜DSML｜invoke>");
+        auto empty_tool_params     = common_chat_templates_apply(tmpls.get(), empty_tool_inputs);
+        assert_contains(empty_tool_params.prompt, "<｜DSML｜invoke name=\"empty_args\">\n\n</｜DSML｜invoke>");
     }
 
     {
         auto tmpls = read_templates("models/templates/deepseek-ai-DeepSeek-V4-Flash-0731.jinja");
-        check(tmpls, basic(),                  "<｜Assistant｜><think>");
-        check(tmpls, continuation_content(),   "<｜Assistant｜><think>I'm thinking</think>Hello, ");
+        check(tmpls, basic(), "<｜Assistant｜><think>");
+        check(tmpls, continuation_content(), "<｜Assistant｜><think>I'm thinking</think>Hello, ");
         check(tmpls, continuation_reasoning(), "<｜Assistant｜><think>I'm");
 
-        auto continuation_content_no_thinking = continuation_content();
-        continuation_content_no_thinking.messages = { system_msg, message_user, simple_assist_msg("Hello, ") };
+        auto continuation_content_no_thinking            = continuation_content();
+        continuation_content_no_thinking.messages        = { system_msg, message_user, simple_assist_msg("Hello, ") };
         continuation_content_no_thinking.enable_thinking = false;
         check(tmpls, continuation_content_no_thinking, "<｜Assistant｜></think>Hello, ");
 
         common_chat_templates_inputs high_inputs;
-        high_inputs.messages = { system_msg, message_user };
+        high_inputs.messages                                 = { system_msg, message_user };
         high_inputs.chat_template_kwargs["reasoning_effort"] = R"("high")";
-        auto high_params = common_chat_templates_apply(tmpls.get(), high_inputs);
+        auto high_params                                     = common_chat_templates_apply(tmpls.get(), high_inputs);
         assert_contains(high_params.prompt, deepseek_v4_reasoning_effort_max);
 
-        auto max_inputs = high_inputs;
+        auto max_inputs                                     = high_inputs;
         max_inputs.chat_template_kwargs["reasoning_effort"] = R"("max")";
-        auto max_params = common_chat_templates_apply(tmpls.get(), max_inputs);
+        auto max_params                                     = common_chat_templates_apply(tmpls.get(), max_inputs);
         assert_contains(max_params.prompt, deepseek_v4_flash_0731_reasoning_effort_max);
 
-        auto low_inputs = high_inputs;
+        auto low_inputs                                     = high_inputs;
         low_inputs.chat_template_kwargs["reasoning_effort"] = R"("low")";
-        auto low_params = common_chat_templates_apply(tmpls.get(), low_inputs);
+        auto low_params                                     = common_chat_templates_apply(tmpls.get(), low_inputs);
         assert_not_contains(low_params.prompt, deepseek_v4_reasoning_effort_max);
         assert_not_contains(low_params.prompt, deepseek_v4_flash_0731_reasoning_effort_max);
 
         common_chat_templates_inputs default_effort_inputs;
         default_effort_inputs.messages = { system_msg, message_user };
-        auto default_effort_params = common_chat_templates_apply(tmpls.get(), default_effort_inputs);
+        auto default_effort_params     = common_chat_templates_apply(tmpls.get(), default_effort_inputs);
         assert_not_contains(default_effort_params.prompt, deepseek_v4_reasoning_effort_max);
         assert_not_contains(default_effort_params.prompt, deepseek_v4_flash_0731_reasoning_effort_max);
 
-        auto non_thinking_max_inputs = max_inputs;
+        auto non_thinking_max_inputs            = max_inputs;
         non_thinking_max_inputs.enable_thinking = false;
-        auto non_thinking_max_params = common_chat_templates_apply(tmpls.get(), non_thinking_max_inputs);
+        auto non_thinking_max_params            = common_chat_templates_apply(tmpls.get(), non_thinking_max_inputs);
         assert_not_contains(non_thinking_max_params.prompt, deepseek_v4_flash_0731_reasoning_effort_max);
 
         common_chat_templates_inputs response_format_inputs;
-        response_format_inputs.messages = { system_msg, message_user };
-        response_format_inputs.tools = { get_time_tool };
-        response_format_inputs.json_schema =
-            R"({"type":"object","properties":{"answer":{"type":"string"}}})";
-        auto response_format_params = common_chat_templates_apply(tmpls.get(), response_format_inputs);
+        response_format_inputs.messages    = { system_msg, message_user };
+        response_format_inputs.tools       = { get_time_tool };
+        response_format_inputs.json_schema = R"({"type":"object","properties":{"answer":{"type":"string"}}})";
+        auto response_format_params        = common_chat_templates_apply(tmpls.get(), response_format_inputs);
         assert_contains(response_format_params.prompt,
                         "## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n");
         assert_contains(response_format_params.prompt, R"("answer": {"type": "string"})");
@@ -6905,8 +7276,8 @@ static void test_template_generation_prompt() {
 
     {
         auto tmpls = read_templates("models/templates/openbmb-MiniCPM5-1B.jinja");
-        check(tmpls, basic(),                  "<|im_start|>assistant\n<think>\n");
-        check(tmpls, continuation_content(),   "<|im_start|>assistant\n<think>\nI'm thinking\n</think>\n\nHello, ");
+        check(tmpls, basic(), "<|im_start|>assistant\n<think>\n");
+        check(tmpls, continuation_content(), "<|im_start|>assistant\n<think>\nI'm thinking\n</think>\n\nHello, ");
         check(tmpls, continuation_reasoning(), "<|im_start|>assistant\n<think>\nI'm");
     }
 }
@@ -6930,10 +7301,10 @@ static void test_developer_role_to_system_workaround() {
     // After simplification we only test this case
     {
         common_chat_templates_inputs inputs;
-        common_chat_msg developer_msg;
-        developer_msg.role = "developer";
-        developer_msg.content = "You are a helpful developer assistant.";
-        inputs.messages = { developer_msg };
+        common_chat_msg              developer_msg;
+        developer_msg.role           = "developer";
+        developer_msg.content        = "You are a helpful developer assistant.";
+        inputs.messages              = { developer_msg };
         inputs.add_generation_prompt = false;
 
         auto params = common_chat_templates_apply(tmpls.get(), inputs);
@@ -6958,22 +7329,38 @@ static void test_deepseek_v4_thinking_retention() {
 
     auto tmpls = read_templates("models/templates/deepseek-ai-DeepSeek-V4.jinja");
 
-    common_chat_msg user_q1; user_q1.role = "user"; user_q1.content = "Question 1";
-    common_chat_msg user_q2; user_q2.role = "user"; user_q2.content = "Question 2";
+    common_chat_msg user_q1;
+    user_q1.role    = "user";
+    user_q1.content = "Question 1";
+    common_chat_msg user_q2;
+    user_q2.role            = "user";
+    user_q2.content         = "Question 2";
     common_chat_msg asst_a1 = simple_assist_msg("Answer 1", "thinking A1");
     common_chat_msg asst_a2 = simple_assist_msg("Answer 2", "thinking A2");
 
     common_chat_msg tool_assist = message_with_tool_calls("special_function", "{\"arg1\": 1}");
-    common_chat_msg tool_result; tool_result.role = "tool";
-    tool_result.tool_name = "special_function"; tool_result.tool_call_id = "0"; tool_result.content = "result";
+    common_chat_msg tool_result;
+    tool_result.role         = "tool";
+    tool_result.tool_name    = "special_function";
+    tool_result.tool_call_id = "0";
+    tool_result.content      = "result";
 
     // The template uses U+FF5C as the role separator and literal think tags
     // for the reasoning block.
-    const std::string asst_marker   = "<\xef\xbd\x9c" "Assistant" "\xef\xbd\x9c>";
+    const std::string asst_marker =
+        "<\xef\xbd\x9c"
+        "Assistant"
+        "\xef\xbd\x9c>";
     // Built via concatenation so the thinking tokens are not interpreted by
     // tooling processing this source file.
-    const std::string think_start   = "<" "think" ">";
-    const std::string think_end     = "</" "think" ">";
+    const std::string think_start =
+        "<"
+        "think"
+        ">";
+    const std::string think_end =
+        "</"
+        "think"
+        ">";
 
     const std::string think_a1      = asst_marker + think_start + "thinking A1" + think_end;
     const std::string think_a2      = asst_marker + think_start + "thinking A2" + think_end;
@@ -6981,9 +7368,9 @@ static void test_deepseek_v4_thinking_retention() {
 
     auto render = [&](const std::vector<common_chat_msg> & messages, bool drop_thinking) {
         common_chat_templates_inputs inputs;
-        inputs.messages = messages;
-        inputs.add_generation_prompt = false;
-        inputs.chat_template_kwargs["thinking"]     = "true";
+        inputs.messages                              = messages;
+        inputs.add_generation_prompt                 = false;
+        inputs.chat_template_kwargs["thinking"]      = "true";
         inputs.chat_template_kwargs["drop_thinking"] = drop_thinking ? "true" : "false";
         return common_chat_templates_apply(tmpls.get(), inputs).prompt;
     };
@@ -7044,21 +7431,29 @@ static void test_deepseek_v4_tool_result_ordering() {
 
     auto tmpls = read_templates("models/templates/deepseek-ai-DeepSeek-V4.jinja");
 
-    common_chat_msg user_q; user_q.role = "user"; user_q.content = "Question";
+    common_chat_msg user_q;
+    user_q.role    = "user";
+    user_q.content = "Question";
 
     common_chat_msg assist_calls;
     assist_calls.role = "assistant";
-    assist_calls.tool_calls.push_back({ "get_time",    "{\"city\": \"Paris\"}", "call_1" });
+    assist_calls.tool_calls.push_back({ "get_time", "{\"city\": \"Paris\"}", "call_1" });
     assist_calls.tool_calls.push_back({ "get_weather", "{\"city\": \"Paris\"}", "call_2" });
 
-    common_chat_msg time_result; time_result.role = "tool";
-    time_result.tool_name = "get_time"; time_result.tool_call_id = "call_1"; time_result.content = "12:00";
-    common_chat_msg weather_result; weather_result.role = "tool";
-    weather_result.tool_name = "get_weather"; weather_result.tool_call_id = "call_2"; weather_result.content = "sunny";
+    common_chat_msg time_result;
+    time_result.role         = "tool";
+    time_result.tool_name    = "get_time";
+    time_result.tool_call_id = "call_1";
+    time_result.content      = "12:00";
+    common_chat_msg weather_result;
+    weather_result.role         = "tool";
+    weather_result.tool_name    = "get_weather";
+    weather_result.tool_call_id = "call_2";
+    weather_result.content      = "sunny";
 
     auto render = [&](const std::vector<common_chat_msg> & messages) {
         common_chat_templates_inputs inputs;
-        inputs.messages = messages;
+        inputs.messages              = messages;
         inputs.add_generation_prompt = false;
         return common_chat_templates_apply(tmpls.get(), inputs).prompt;
     };
@@ -7077,12 +7472,14 @@ static void test_deepseek_v4_tool_result_ordering() {
 
     // Without tool call ids there is nothing to match against; order is preserved.
     {
-        auto no_id_calls = assist_calls;
+        auto no_id_calls             = assist_calls;
         no_id_calls.tool_calls[0].id = "";
         no_id_calls.tool_calls[1].id = "";
-        auto no_id_weather = weather_result; no_id_weather.tool_call_id = "";
-        auto no_id_time    = time_result;    no_id_time.tool_call_id = "";
-        auto prompt = render({ user_q, no_id_calls, no_id_weather, no_id_time });
+        auto no_id_weather           = weather_result;
+        no_id_weather.tool_call_id   = "";
+        auto no_id_time              = time_result;
+        no_id_time.tool_call_id      = "";
+        auto prompt                  = render({ user_q, no_id_calls, no_id_weather, no_id_time });
         assert_contains(prompt, "<tool_result>sunny</tool_result>\n\n<tool_result>12:00</tool_result>");
     }
 }
@@ -7103,15 +7500,16 @@ static void test_reasoning_budget_tokens_per_request() {
 
     // Body with per-request reasoning_budget_tokens=0 (suppress thinking).
     json body = {
-        {"messages", json::array({json{{"role", "user"}, {"content", "hello"}}})},
-        {"reasoning_budget_tokens", 0},
+        { "messages",                json::array({ json{ { "role", "user" }, { "content", "hello" } } }) },
+        { "reasoning_budget_tokens", 0                                                                   },
     };
     std::vector<raw_buffer> out_files;
-    auto llama_params = oaicompat_chat_params_parse(body, opt, out_files);
+    auto                    llama_params = oaicompat_chat_params_parse(body, opt, out_files);
 
     // The per-request value must win over the server default (-1).
     if (!llama_params.contains("reasoning_budget_tokens")) {
-        throw std::runtime_error("reasoning_budget_tokens missing from llama_params (thinking_end_tag may be empty for this template)");
+        throw std::runtime_error(
+            "reasoning_budget_tokens missing from llama_params (thinking_end_tag may be empty for this template)");
     }
     int got = llama_params["reasoning_budget_tokens"].get<int>();
     if (got != 0) {
@@ -7126,25 +7524,26 @@ static void test_reasoning_budget_message_per_request() {
     auto tmpls = read_templates("models/templates/Qwen-Qwen3-0.6B.jinja");
 
     server_chat_params opt;
-    opt.tmpls                   = std::move(tmpls);
-    opt.use_jinja               = true;
-    opt.enable_thinking         = true;
-    opt.reasoning_budget        = -1;
-    opt.reasoning_format        = COMMON_REASONING_FORMAT_NONE;
+    opt.tmpls                    = std::move(tmpls);
+    opt.use_jinja                = true;
+    opt.enable_thinking          = true;
+    opt.reasoning_budget         = -1;
+    opt.reasoning_format         = COMMON_REASONING_FORMAT_NONE;
     opt.reasoning_budget_message = "server default";
 
     // Body with a per-request reasoning_budget_message override.
     const std::string per_request_message = "per-request message";
-    json body = {
-        {"messages", json::array({json{{"role", "user"}, {"content", "hello"}}})},
-        {"reasoning_budget_message", per_request_message},
+    json              body                = {
+        { "messages",                 json::array({ json{ { "role", "user" }, { "content", "hello" } } }) },
+        { "reasoning_budget_message", per_request_message                                                 },
     };
     std::vector<raw_buffer> out_files;
-    auto llama_params = oaicompat_chat_params_parse(body, opt, out_files);
+    auto                    llama_params = oaicompat_chat_params_parse(body, opt, out_files);
 
     // The per-request value must win over the server default.
     if (!llama_params.contains("reasoning_budget_message")) {
-        throw std::runtime_error("reasoning_budget_message missing from llama_params (thinking_end_tag may be empty for this template)");
+        throw std::runtime_error(
+            "reasoning_budget_message missing from llama_params (thinking_end_tag may be empty for this template)");
     }
     std::string got = llama_params["reasoning_budget_message"].get<std::string>();
     if (got != per_request_message) {
@@ -7266,7 +7665,7 @@ int main(int argc, char ** argv) {
         }
         if (arg == "--force-reconstruction-test") {
             g_force_reconstruction_test = true;
-            only_run_filtered          = true;
+            only_run_filtered           = true;
         }
     }
 

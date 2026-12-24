@@ -2,6 +2,8 @@
 
 #include "server-common.h"
 
+#include <cstdlib>
+#include <map>
 #include <sstream>
 
 namespace {
@@ -99,7 +101,172 @@ std::string r2c_reasoning_text(const json & item) {
     return std::string();
 }
 
+// Byte budget for flattening Responses namespace tools into the prompt (32 KiB:
+// enough for goals/sub-agents/MCP helpers, far below the ~720 KiB connector apps).
+constexpr size_t R2C_NAMESPACE_BUDGET_BYTES = 32 * 1024;
+
+// Per-request namespace flattening budget; env override for experiments.
+size_t r2c_namespace_budget() {
+    const char * env = std::getenv("VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES");
+    if (env == nullptr || *env == '\0') {
+        return R2C_NAMESPACE_BUDGET_BYTES;
+    }
+    try {
+        const long long value = std::stoll(env);
+        return value < 0 ? 0 : static_cast<size_t>(value);
+    } catch (const std::exception &) {
+        return R2C_NAMESPACE_BUDGET_BYTES;
+    }
+}
+
+// Render skip counters as a compact "'type' xN" list (empty when none).
+std::string r2c_join_skips(const std::map<std::string, int> & counts) {
+    std::string out;
+    for (const auto & entry : counts) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += "'" + entry.first + "' x" + std::to_string(entry.second);
+    }
+    return out;
+}
+
+// Emit one aggregated warning per request for skipped Responses constructs.
+void r2c_warn_skips(const char * what, const std::map<std::string, int> & counts) {
+    if (counts.empty()) {
+        return;
+    }
+    SRV_WRN("Responses: skipped unsupported %s: %s\n", what, r2c_join_skips(counts).c_str());
+}
+
+// Flattened chat-completions tool name for a Responses namespace: bare for the
+// default "functions" namespace, "<namespace>.<name>" otherwise (the inverse of
+// server_chat_split_namespaced_tool_name).
+std::string r2c_flat_tool_name(const std::string & ns, const std::string & name) {
+    if (ns.empty() || ns == "functions") {
+        return name;
+    }
+    return ns + "." + name;
+}
+
+// Chat-completions tool name for a Responses input function_call item; keeps the
+// namespace prefix so history matches the flattened tool declarations.
+std::string r2c_input_tool_name(const json & item) {
+    const std::string ns = json_value(item, "namespace", std::string());
+    return r2c_flat_tool_name(ns, item.at("name").get<std::string>());
+}
+
+// Append one chat-completions function tool for an inner namespace function entry.
+void r2c_append_ns_function(const std::string & ns, json inner, std::vector<json> & out) {
+    const std::string name = json_value(inner, "name", std::string());
+    inner.erase("type");
+    inner["name"] = r2c_flat_tool_name(ns, name);
+    if (!inner.contains("strict")) {
+        inner["strict"] = true;
+    }
+    out.push_back(json{
+        { "type",     "function"       },
+        { "function", std::move(inner) },
+    });
+}
+
+// Flatten a Responses "namespace" tool into chat-completions function tools while
+// it fits the remaining JSON byte budget; skipped inner types are counted.
+// Returns the bytes consumed from the budget (0 when the namespace was skipped).
+size_t r2c_flatten_namespace(const json &                 ns_tool,
+                             std::vector<json> &          out,
+                             std::map<std::string, int> & skipped,
+                             size_t                       budget_left) {
+    if (!r2c_has_string(ns_tool, "name") || !r2c_has_array(ns_tool, "tools")) {
+        skipped["namespace(malformed)"] += 1;
+        return 0;
+    }
+    const std::string ns = ns_tool.at("name").get<std::string>();
+    if (ns.rfind("mcp__codex_apps__", 0) == 0) {
+        // Codex-hosted connector apps: ~720 KiB of schemas in a typical session.
+        skipped["namespace(codex-apps)"] += 1;
+        return 0;
+    }
+    const size_t entry_bytes = ns_tool.dump().size();
+    if (entry_bytes > budget_left) {
+        skipped["namespace(over-budget)"] += 1;
+        return 0;
+    }
+    for (const json & inner : ns_tool.at("tools")) {
+        const std::string inner_type = json_value(inner, "type", std::string());
+        if (inner_type != "function" || !r2c_has_string(inner, "name")) {
+            skipped["namespace." + inner_type] += 1;
+            continue;
+        }
+        r2c_append_ns_function(ns, inner, out);
+    }
+    return entry_bytes;
+}
+
+// Compact text for a Responses web_search_call action (search/open/find).
+std::string r2c_web_search_action(const json & item) {
+    const json action = item.contains("action") && item.at("action").is_object() ? item.at("action") : json::object();
+    const std::string type = json_value(action, "type", std::string("search"));
+    if (type == "search") {
+        std::string queries;
+        auto        add = [&queries](const json & q) {
+            if (!q.is_string()) {
+                return;
+            }
+            if (!queries.empty()) {
+                queries += " | ";
+            }
+            queries += q.get<std::string>();
+        };
+        if (r2c_has_string(action, "query")) {
+            add(action.at("query"));
+        }
+        if (r2c_has_array(action, "queries")) {
+            for (const json & q : action.at("queries")) {
+                add(q);
+            }
+        }
+        return queries.empty() ? std::string("search") : "search: " + queries;
+    }
+    const std::string url = json_value(action, "url", std::string("(unknown url)"));
+    if (type == "open_page") {
+        return "open page: " + url;
+    }
+    if (type == "find_in_page") {
+        return "find in page: " + url + " / " + json_value(action, "pattern", std::string());
+    }
+    return type + " " + action.dump();
+}
+
+// Convert a Responses web_search_call history item into a compact assistant note.
+// Codex does not resend search results with the item, so only the action and
+// status can be preserved.
+json r2c_web_search_message(const json & item) {
+    std::string       text   = "[web_search] " + r2c_web_search_action(item);
+    const std::string status = json_value(item, "status", std::string());
+    if (!status.empty()) {
+        text += " (" + status + ")";
+    }
+    if (text.size() > 2048) {
+        text = text.substr(0, 2048) + "...";
+    }
+    return json{
+        { "role",    "assistant"                                                   },
+        { "content", json::array({ json{ { "text", text }, { "type", "text" } } }) },
+    };
+}
+
 }  // namespace
+
+bool server_chat_split_namespaced_tool_name(const std::string & flat, std::string & ns, std::string & name) {
+    const size_t dot = flat.find('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= flat.size()) {
+        return false;
+    }
+    ns   = flat.substr(0, dot);
+    name = flat.substr(dot + 1);
+    return true;
+}
 
 json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     if (!response_body.contains("input")) {
@@ -138,6 +305,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
             return j.contains(key) && j.at(key).is_string();
         };
 
+        std::map<std::string, int> skipped_items;
         for (json item : input_value) {
             bool merge_prev = !chatcmpl_messages.empty() && chatcmpl_messages.back().value("role", "") == "assistant";
 
@@ -261,7 +429,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                     { "function",
                      json{
                           { "arguments", item.at("arguments") },
-                          { "name", item.at("name") },
+                          { "name", r2c_input_tool_name(item) },
                       }                              },
                     { "id",       item.at("call_id") },
                     { "type",     "function"         },
@@ -309,13 +477,17 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                         });
                     }
                 }
+            } else if (exists_and_is_string(item, "type") && item.at("type") == "web_search_call") {
+                // Codex web_search_call history item (results are never resent) -> compact assistant note.
+                chatcmpl_messages.push_back(r2c_web_search_message(item));
             } else {
-                // Forward-compatible gateway: unknown non-conversational items are skipped.
+                // Forward-compatible gateway: unknown non-conversational items are counted once per request.
                 const std::string item_type =
                     exists_and_is_string(item, "type") ? item.at("type").get<std::string>() : std::string("<missing>");
-                SRV_WRN("unsupported Responses input item type '%s' skipped\n", item_type.c_str());
+                skipped_items[item_type] += 1;
             }
         }
+        r2c_warn_skips("input item type(s)", skipped_items);
     } else {
         throw std::invalid_argument("'input' must be a string or array of objects");
     }
@@ -326,14 +498,23 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         if (!response_body.at("tools").is_array()) {
             throw std::invalid_argument("'tools' must be an array of objects");
         }
-        std::vector<json> chatcmpl_tools;
+        std::vector<json>          chatcmpl_tools;
+        std::map<std::string, int> skipped_tools;
+        size_t                     namespace_budget = r2c_namespace_budget();
         for (json resp_tool : response_body.at("tools")) {
             json chatcmpl_tool;
 
             const std::string type = json_value(resp_tool, "type", std::string());
+            if (type == "namespace") {
+                // Flatten small namespaces into callable tools; oversized ones are counted once.
+                const size_t consumed =
+                    r2c_flatten_namespace(resp_tool, chatcmpl_tools, skipped_tools, namespace_budget);
+                namespace_budget = consumed > namespace_budget ? 0 : namespace_budget - consumed;
+                continue;
+            }
             if (type != "function") {
                 // Non-function Responses tools have no Chat Completions equivalent.
-                SRV_WRN("unsupported Responses tool type '%s' skipped\n", type.c_str());
+                skipped_tools[type] += 1;
                 continue;
             }
             resp_tool.erase("type");
@@ -345,6 +526,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
             chatcmpl_tool["function"] = resp_tool;
             chatcmpl_tools.push_back(chatcmpl_tool);
         }
+        r2c_warn_skips("tool type(s)", skipped_tools);
         chatcmpl_body.erase("tools");
         if (!chatcmpl_tools.empty()) {
             chatcmpl_body["tools"] = chatcmpl_tools;

@@ -316,8 +316,17 @@ config_blessed() {
 HEADER_FILE="${PROJECT_DIR}/assets/vitriol-header.txt"
 CONFIG_DIR="${HOME}/.vitriol"
 CONFIG_FILE="${CONFIG_DIR}/config"
-# Telemetry log dir shared with vitriol-tui (same var the launch script honours)
-TELEMETRY_LOG_DIR="${COPULA_LOG_DIR:-/tmp/opencode}"
+# 2026-12-24: per-HOME engine log. The main lane keeps the historical
+# /tmp/opencode/vitriol_gen.log (vitriol-tui / Officina readers); a lane with an
+# isolated HOME (e.g. vitriol-gpu0) writes its own file under its config dir so
+# two engines never interleave into one log.
+if [[ -n "${COPULA_LOG_DIR:-}" ]]; then
+    TELEMETRY_LOG_DIR="$COPULA_LOG_DIR"
+elif [[ "$HOME" == "$(getent passwd "$(id -u)" | cut -d: -f6)" ]]; then
+    TELEMETRY_LOG_DIR="/tmp/opencode"
+else
+    TELEMETRY_LOG_DIR="$CONFIG_DIR/logs"
+fi
 GEN_LOG="$TELEMETRY_LOG_DIR/vitriol_gen.log"
 PROFILES_DIR="${CONFIG_DIR}/profiles"
 BUNDLED_PROFILES_DIR="${PROJECT_DIR}/profiles"

@@ -1,7 +1,12 @@
 [Unit]
-Description=VITRIOL dream engine on GPU0 (Lapis Occultus, SM-capped 0.65) — display-safe background tier
+Description=VITRIOL engine on GPU0 (Lapis Occultus, SM-capped 0.65) — display-safe background tier
 Wants=vitriol-autosave-gpu0.service
 After=vitriol-server.service
+# 2026-12-24: crash-loop containment. Restart=always + RestartSec=5 spins
+# silently every 5 s; stop trying after 3 starts in 300 s (a real crash loop
+# is visible as failed, not 75 s of thrash + repeated re-prefills).
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=forking
@@ -10,9 +15,9 @@ Group=randozart
 # Isolated config home: its own live config (HOME/.vitriol layout), pidfiles,
 # checkpoint dirs and fingerprint journal. Never touches ~/.vitriol (the 8279 lane).
 Environment=HOME=/home/randozart/vitriol-gpu0
-WorkingDirectory=/home/randozart/Desktop/Projects/VITRIOL-dreams
-ExecStartPre=-/home/randozart/Desktop/Projects/VITRIOL-dreams/scripts/vitriol stop
-ExecStart=/home/randozart/Desktop/Projects/VITRIOL-dreams/scripts/vitriol serve --detach
+WorkingDirectory=/home/randozart/Desktop/Projects/VITRIOL
+ExecStartPre=-/home/randozart/Desktop/Projects/VITRIOL/scripts/vitriol stop
+ExecStart=/home/randozart/Desktop/Projects/VITRIOL/scripts/vitriol serve --detach
 Restart=always
 RestartSec=5
 # SYSTEM scope: the OOM shield applies to the background lane too (CAP_SYS_RESOURCE).

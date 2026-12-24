@@ -244,6 +244,120 @@ static int ggml_cuda_get_physical_device(int device) {
     return info.devices[device].physical_device;
 }
 
+// VITRIOL dream engine: green-context SM cap for the display-safe background
+// tier (VITRIOL_GPU_SM_CAP, 0 < cap < 1). Capping the engine to part of the
+// device's SMs is the only structural way the compositor (kwin etc.) can keep
+// frames without the engine fighting for every SM.
+// Returns nullptr when the cap is off, unavailable, or creation fails — the
+// caller then simply runs on the full device (current behaviour).
+// VITRIOL dream engine: per-physical-device green-context caches. The stream
+// is created inside the green context because a green context has no
+// per-thread default stream, so the implicit cudaStreamPerThread handle is
+// not usable there.
+static CUcontext ggml_cuda_green_contexts[GGML_CUDA_MAX_DEVICES] = {};
+static cudaStream_t ggml_cuda_green_streams[GGML_CUDA_MAX_DEVICES] = {};
+
+static CUcontext ggml_cuda_get_green_context(int physical_device) {
+    static float cap = -1.0f;
+    static bool cap_read_once = false;
+
+    if (!cap_read_once) {
+        cap_read_once = true;
+        const char * env = getenv("VITRIOL_GPU_SM_CAP");
+        cap = (env != nullptr && env[0] != '\0') ? atof(env) : 1.0f;
+        if (cap <= 0.0f || cap > 1.0f) {
+            GGML_LOG_WARN("%s: VITRIOL_GPU_SM_CAP=\"%s\" out of range, ignoring\n", __func__, env ? env : "(empty)");
+            cap = 1.0f;
+        }
+    }
+    if (cap >= 1.0f) {
+        return nullptr;
+    }
+    if (physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
+        return nullptr;
+    }
+    if (ggml_cuda_green_contexts[physical_device] != nullptr) {
+        return ggml_cuda_green_contexts[physical_device];
+    }
+
+    CUdevice device;
+    if (cuDeviceGet(&device, physical_device) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuDeviceGet failed\n", __func__);
+        return nullptr;
+    }
+    CUcontext primary = nullptr;
+    if (cuDevicePrimaryCtxRetain(&primary, device) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuDevicePrimaryCtxRetain failed\n", __func__);
+        return nullptr;
+    }
+
+    CUdevResource res = {};
+    if (cuDeviceGetDevResource(device, &res, CU_DEV_RESOURCE_TYPE_SM) != CUDA_SUCCESS || res.type != CU_DEV_RESOURCE_TYPE_SM) {
+        GGML_LOG_WARN("%s: cuDeviceGetDevResource failed/unsupported\n", __func__);
+        return nullptr;
+    }
+    const int sm_total = (int)res.sm.smCount;
+    const int min_size = (int)res.sm.minSmPartitionSize;
+    int target = (int)((float)sm_total * cap);
+    if (target < min_size) target = min_size;
+    target = (target / 2) * 2; // keep to the 8.x alignment (multiple of 2)
+    if (target < min_size) {
+        GGML_LOG_WARN("%s: GPU %d cannot satisfy cap (total %d SMs, need >= %d); uncapped\n", __func__, physical_device, sm_total, min_size);
+        return nullptr;
+    }
+
+    // Single-group request: result is a 1-element array; nb_groups is the size
+    // of that array and is overwritten on return with the actual count.
+    CUdevResource out_res = {};
+    unsigned int nb_groups = 1;
+    CUresult rc = cuDevSmResourceSplitByCount(&out_res, &nb_groups, &res, nullptr,
+                                               CU_DEV_SM_RESOURCE_SPLIT_IGNORE_SM_COSCHEDULING,
+                                               (unsigned int)target);
+    if (rc != CUDA_SUCCESS || nb_groups != 1) {
+        GGML_LOG_WARN("%s: cuDevSmResourceSplitByCount failed (rc=%d, nb_groups=%u, target=%d)\n", __func__, (int)rc, nb_groups, target);
+        return nullptr;
+    }
+    CUdevResourceDesc desc = nullptr;
+    if (cuDevResourceGenerateDesc(&desc, &out_res, 1) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuDevResourceGenerateDesc failed\n", __func__);
+        return nullptr;
+    }
+    CUgreenCtx green_ctx = nullptr;
+    if (cuGreenCtxCreate(&green_ctx, desc, device, CU_GREEN_CTX_DEFAULT_STREAM) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuGreenCtxCreate failed (sm_86 support must be verified)\n", __func__);
+        return nullptr;
+    }
+    CUcontext converted = nullptr;
+    if (cuCtxFromGreenCtx(&converted, green_ctx) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuCtxFromGreenCtx failed\n", __func__);
+        return nullptr;
+    }
+
+    // explicit stream for host-side buffer ops; a green context provisions no
+    // default stream, and cuGreenCtxStreamCreate requires CU_STREAM_NON_BLOCKING
+    cudaStream_t green_stream = nullptr;
+    CUresult rc_stream = cuGreenCtxStreamCreate(&green_stream, green_ctx, CU_STREAM_NON_BLOCKING, 0);
+    if (rc_stream != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuGreenCtxStreamCreate failed (rc=%d)\n", __func__, (int)rc_stream);
+        return nullptr;
+    }
+
+    GGML_LOG_INFO("%s: SM cap %.2f (target %d SMs of %d) on physical device %d\n",
+                  __func__, cap, (int)out_res.sm.smCount, sm_total, physical_device);
+    ggml_cuda_green_contexts[physical_device] = converted;
+    ggml_cuda_green_streams[physical_device] = green_stream;
+    return converted;
+}
+
+// stream for host-side buffer ops on this (virtual) device: the green
+// context's explicit stream when an SM cap is active on the backing physical
+// device, otherwise the implicit per-thread default stream
+static cudaStream_t ggml_cuda_buffer_stream(int device) {
+    const int physical_device = ggml_cuda_get_physical_device(device);
+    const cudaStream_t green_stream = ggml_cuda_green_streams[physical_device];
+    return green_stream != nullptr ? green_stream : cudaStreamPerThread;
+}
+
 // this is faster on Windows
 // probably because the Windows CUDA libraries forget to make this check before invoking the drivers
 void ggml_cuda_set_device(int device) {
@@ -253,11 +367,20 @@ void ggml_cuda_set_device(int device) {
     int current_device;
     CUDA_CHECK(cudaGetDevice(&current_device));
 
-    if (physical_device == current_device) {
-        return;
+    if (physical_device != current_device) {
+        CUDA_CHECK(cudaSetDevice(physical_device));
     }
-
-    CUDA_CHECK(cudaSetDevice(physical_device));
+    // VITRIOL dream engine: if the SM cap knob is set (display-safe background
+    // tier), switch to the green context for this physical device. If creation
+    // fails the caller runs full-device (no GC_HARD_FAIL on hardware that
+    // lacks green-context support).
+    CUcontext green_ctx = ggml_cuda_get_green_context(physical_device);
+    if (green_ctx != nullptr) {
+        CUresult rc = cuCtxSetCurrent(green_ctx);
+        if (rc != CUDA_SUCCESS) {
+            GGML_LOG_WARN("%s: cuCtxSetCurrent(green) failed (rc=%d)\n", __func__, (int)rc);
+        }
+    }
 }
 
 int ggml_cuda_get_device() {
@@ -910,24 +1033,24 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-    CUDA_CHECK(cudaMemsetAsync((char *) tensor->data + offset, value, size, cudaStreamPerThread));
-    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    CUDA_CHECK(cudaMemsetAsync((char *) tensor->data + offset, value, size, ggml_cuda_buffer_stream(ctx->device)));
+    CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
 
 static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
-    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, ggml_cuda_buffer_stream(ctx->device)));
+    CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
 
 static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-    CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, ggml_cuda_buffer_stream(ctx->device)));
+    CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
 
 static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, const void * data,
@@ -936,8 +1059,8 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
 
     ggml_cuda_set_device(ctx->device);
     CUDA_CHECK(cudaMemcpy2DAsync(
-        (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
-    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, ggml_cuda_buffer_stream(ctx->device)));
+    CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
 
 static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer, const struct ggml_tensor * tensor, void * data,
@@ -946,8 +1069,8 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
 
     ggml_cuda_set_device(ctx->device);
     CUDA_CHECK(cudaMemcpy2DAsync(
-        data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, ggml_cuda_buffer_stream(ctx->device)));
+    CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
 
 static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * src, ggml_tensor * dst) {
@@ -958,16 +1081,18 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
         // in which case a same-device copy (not a peer copy) is required
         const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
         const int dst_physical = ggml_cuda_get_physical_device(dst_ctx->device);
+        ggml_cuda_set_device(dst_ctx->device);
+        const cudaStream_t cpy_stream = ggml_cuda_buffer_stream(dst_ctx->device);
         if (src_physical == dst_physical) {
-            CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(src), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+            CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(src), cudaMemcpyDeviceToDevice, cpy_stream));
         } else {
 #ifdef GGML_CUDA_NO_PEER_COPY
             return false;
 #else
-            CUDA_CHECK(cudaMemcpyPeerAsync(dst->data, dst_physical, src->data, src_physical, ggml_nbytes(src), cudaStreamPerThread));
+            CUDA_CHECK(cudaMemcpyPeerAsync(dst->data, dst_physical, src->data, src_physical, ggml_nbytes(src), cpy_stream));
 #endif
         }
-        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+        CUDA_CHECK(cudaStreamSynchronize(cpy_stream));
         return true;
     }
     return false;
@@ -979,8 +1104,8 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-    CUDA_CHECK(cudaMemsetAsync(ctx->dev_ptr, value, buffer->size, cudaStreamPerThread));
-    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    CUDA_CHECK(cudaMemsetAsync(ctx->dev_ptr, value, buffer->size, ggml_cuda_buffer_stream(ctx->device)));
+    CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
 
 static const ggml_backend_buffer_i ggml_backend_cuda_buffer_interface = {
@@ -6740,6 +6865,11 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
         GGML_LOG_ERROR("%s: invalid device %d\n", __func__, device);
         return nullptr;
     }
+
+    // VITRIOL dream engine: activate the SM-cap green context (if the knob is
+    // set) before the per-device context constructs its streams/events, so
+    // all runtime resources are created inside the capped context.
+    ggml_cuda_set_device(device);
 
     ggml_backend_cuda_context * ctx = new ggml_backend_cuda_context(device);
     if (ctx == nullptr) {

@@ -194,6 +194,7 @@ config_fingerprint() {
     [[ -n "${CFG_SPEC_DRAFT_TYPE_K:-}" ]] && fp="$fp dkv=${CFG_SPEC_DRAFT_TYPE_K}/${CFG_SPEC_DRAFT_TYPE_V:-f16}"
     [[ "${CFG_LOOKUP:-0}" -gt 0 ]] && fp="$fp lk=${CFG_LOOKUP}"
     [[ "${CFG_KV_VRAM_CELLS:-0}" -gt 0 ]] && fp="$fp kvc=${CFG_KV_VRAM_CELLS}"
+    [[ -n "${CFG_SM_CAP:-1.0}" && "${CFG_SM_CAP:-1.0}" != "1.0" ]] && fp="$fp smcap=${CFG_SM_CAP}"
     [[ -n "${CFG_SLOT_CONTEXT:-}" ]] && fp="$fp slots=$CFG_SLOT_CONTEXT"
     [[ -n "${CFG_SLOT_SAVE_PATH:-}" ]] && fp="$fp ssp=1"
     [[ "${CFG_PRESERVE_REASONING:-0}" =~ ^[01]$ ]] && fp="$fp pr=${CFG_PRESERVE_REASONING}"
@@ -411,6 +412,8 @@ CFG_KV_QUANT="$DEFAULT_KV_QUANT"
 # Tiered KV: cells of each layer's K/V kept in VRAM; the rest live in pinned system RAM
 # mapped into the same CUDA address range. 0 = all in VRAM (the ordinary buffer).
 CFG_KV_VRAM_CELLS=0
+# SM cap fraction, 0 < f <= 1.0 (1.0 = uncapped). Drives VITRIOL_GPU_SM_CAP.
+CFG_SM_CAP="1.0"
 CFG_KV_QUANT_V="$DEFAULT_KV_QUANT_V"
 CFG_LOOKUP="$DEFAULT_LOOKUP"
 CFG_ENGINE_MODE="$DEFAULT_ENGINE_MODE"
@@ -499,6 +502,7 @@ parse_config() {
                 server.parallel)       CFG_PARALLEL="$val" ;;
                 server.slot_context)   CFG_SLOT_CONTEXT="$val" ;;
                 server.slot_save_path)  CFG_SLOT_SAVE_PATH="$val" ;;
+                server.sm_cap)          CFG_SM_CAP="$val" ;;
         server.cache_ram)      CFG_CACHE_RAM="$val" ;;
                 server.cache_max_gb)   CFG_CACHE_MAX_GB="$val" ;;
                 server.cache_idle_slots) CFG_CACHE_IDLE_SLOTS="$val" ;;
@@ -648,6 +652,7 @@ port = $CFG_PORT
 # Parallel slots for concurrent requests
 parallel = $CFG_PARALLEL
 slot_context = $CFG_SLOT_CONTEXT
+sm_cap = ${CFG_SM_CAP:-1.0}
 slot_save_path = $CFG_SLOT_SAVE_PATH
 cache_ram = $CFG_CACHE_RAM
 # Disk cache budget in GiB (mirror states + slot snapshots). Empty = the
@@ -900,6 +905,7 @@ config_set() {
         server.parallel)       CFG_PARALLEL="$val" ;;
         server.slot_context)   CFG_SLOT_CONTEXT="$val" ;;
         server.slot_save_path)  CFG_SLOT_SAVE_PATH="$val" ;;
+        server.sm_cap)          CFG_SM_CAP="$val" ;;
         server.cache_ram)      CFG_CACHE_RAM="$val" ;;
                 server.cache_idle_slots) CFG_CACHE_IDLE_SLOTS="$val" ;;
                 server.cache_reuse)     CFG_CACHE_REUSE="$val" ;;
@@ -2432,6 +2438,12 @@ case "$CMD" in
         else
             unset VITRIOL_KV_VRAM_CELLS
         fi
+        SM_CAP="${CFG_SM_CAP:-1.0}"
+        if [[ "${SM_CAP}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "${SM_CAP}" != "1.0" ]]; then
+            export VITRIOL_GPU_SM_CAP="${SM_CAP}"
+        else
+            unset VITRIOL_GPU_SM_CAP
+        fi
         LOOKUP="${CLI_LOOKUP:-${CFG_LOOKUP}}"
         ENGINE_MODE="${CLI_ENGINE_MODE:-${CLI_ENGINE_MODE:-${CFG_ENGINE_MODE}}}"
         KV_QUANT_V="${CLI_KV_QUANT_V:-${CFG_KV_QUANT_V}}"
@@ -2489,6 +2501,7 @@ LRU_MB_GPU1="${LRU_MB_GPU##*,}"
         [[ "${LOOKUP:-0}" -gt 0 ]] && FINGERPRINT="$FINGERPRINT lk=$LOOKUP"
         # Tiered KV changes where the cache lives, so it is provenance-bearing.
         [[ "${KV_VRAM_CELLS:-0}" -gt 0 ]] && FINGERPRINT="$FINGERPRINT kvc=$KV_VRAM_CELLS"
+        [[ -n "${SM_CAP:-1.0}" && "${SM_CAP:-1.0}" != "1.0" ]] && FINGERPRINT="$FINGERPRINT smcap=$SM_CAP"
         [[ "${CFG_N_CPU_MOE:-0}" -gt 0 ]] && FINGERPRINT="$FINGERPRINT ncmoe=${CFG_N_CPU_MOE}"
         [[ "${CFG_DISK_OFFLOAD:-0}" == "1" ]] && FINGERPRINT="$FINGERPRINT dor=1"
         [[ "${CFG_STORE:-0}" == "1" ]] && FINGERPRINT="$FINGERPRINT st=1 mlm=${CFG_MAX_LOCKED_MB:-0}"
@@ -2777,6 +2790,12 @@ ${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
         else
             unset VITRIOL_KV_VRAM_CELLS
         fi
+        SM_CAP="${CFG_SM_CAP:-1.0}"
+        if [[ "${SM_CAP}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "${SM_CAP}" != "1.0" ]]; then
+            export VITRIOL_GPU_SM_CAP="${SM_CAP}"
+        else
+            unset VITRIOL_GPU_SM_CAP
+        fi
         LOOKUP="${CLI_LOOKUP:-${CFG_LOOKUP}}"
         ENGINE_MODE="${CLI_ENGINE_MODE:-${CLI_ENGINE_MODE:-${CFG_ENGINE_MODE}}}"
         KV_QUANT_V="${CLI_KV_QUANT_V:-${CFG_KV_QUANT_V}}"
@@ -2828,6 +2847,7 @@ ${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
         [[ "${LOOKUP:-0}" -gt 0 ]] && FINGERPRINT="$FINGERPRINT lk=$LOOKUP"
         # Tiered KV changes where the cache lives, so it is provenance-bearing.
         [[ "${KV_VRAM_CELLS:-0}" -gt 0 ]] && FINGERPRINT="$FINGERPRINT kvc=$KV_VRAM_CELLS"
+        [[ -n "${SM_CAP:-1.0}" && "${SM_CAP:-1.0}" != "1.0" ]] && FINGERPRINT="$FINGERPRINT smcap=$SM_CAP"
         [[ -n "${SLOT_CONTEXT:-}" ]] && FINGERPRINT="$FINGERPRINT slots=$SLOT_CONTEXT"
         [[ -n "${SLOT_SAVE_PATH:-}" ]] && FINGERPRINT="$FINGERPRINT ssp=1"
         # Thinking state is provenance-bearing (2026-11-19): rea=on / rb=N change

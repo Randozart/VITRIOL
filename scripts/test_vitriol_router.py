@@ -324,6 +324,63 @@ class PurePolicyTests(unittest.TestCase):
             vr.estimate_tokens({"input": "y" * 400}),
         )
 
+    def test_estimate_tokens_tool_schemas(self):
+        base = vr.estimate_tokens({"input": "x" * 400})
+        apps = {
+            "input": "x" * 400,
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "mcp__codex_apps__huge",
+                    "tools": [{"type": "function", "name": "f", "description": "d" * 4000}],
+                }
+            ],
+        }
+        self.assertEqual(base, vr.estimate_tokens(apps), "codex-apps namespace is ignored")
+        flat = {
+            "input": "x" * 400,
+            "tools": [{"type": "function", "name": "exec", "description": "d" * 4000}],
+        }
+        self.assertGreater(vr.estimate_tokens(flat), base + 800)
+        small_ns = {
+            "input": "x" * 400,
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "mcp__caduceus_dispatch",
+                    "tools": [{"type": "function", "name": "dispatch", "description": "d" * 4000}],
+                }
+            ],
+        }
+        self.assertGreater(vr.estimate_tokens(small_ns), base + 800)
+        over_budget = {
+            "input": "x" * 400,
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "big_ns",
+                    "tools": [{"type": "function", "name": "f", "description": "d" * 40000}],
+                }
+            ],
+        }
+        self.assertEqual(base, vr.estimate_tokens(over_budget), "over-budget namespace is ignored")
+
+    def test_spill_gate_uses_tool_estimate(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 100},
+            ]
+        )
+        body = {
+            "input": "x" * 400,
+            "tools": [{"type": "function", "name": "exec", "description": "d" * 40000}],
+        }
+        est = vr.estimate_tokens(body)
+        self.assertGreater(est, 10000)
+        d = vr.choose_route("s1", views, {}, {}, 0, est, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "queue"))
+
     def _views(self, fast_slots=None, slow_slots=None, fast_up=True, slow_up=True):
         return [
             vr.UpstreamView(

@@ -244,8 +244,59 @@ def session_key(header_get, body: Any) -> str:
     )
 
 
+DEFAULT_NAMESPACE_BUDGET_BYTES = 32768
+CODEX_APPS_NAMESPACE_PREFIX = "mcp__codex_apps__"
+
+
+def _namespace_budget_bytes() -> int:
+    """Engine-side Responses namespace byte budget (env override respected)."""
+    raw = os.environ.get("VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES")
+    if raw is None:
+        return DEFAULT_NAMESPACE_BUDGET_BYTES
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_NAMESPACE_BUDGET_BYTES
+
+
+def _serialized_chars(value: Any) -> int:
+    try:
+        return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _tool_chars(body: dict) -> int:
+    """Approximate tool-schema prompt chars the engine will actually flatten."""
+    total = 0
+    tools = body.get("tools")
+    if isinstance(tools, list):
+        budget = _namespace_budget_bytes()
+        ns_bytes = 0
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            ttype = tool.get("type")
+            if ttype == "function":
+                total += _serialized_chars(tool)
+            elif ttype == "namespace":
+                name = tool.get("name")
+                if isinstance(name, str) and name.startswith(CODEX_APPS_NAMESPACE_PREFIX):
+                    continue
+                raw = _serialized_chars(tool)
+                if ns_bytes + raw > budget:
+                    continue
+                ns_bytes += raw
+                total += raw
+    functions = body.get("functions")
+    if isinstance(functions, list):
+        for fn in functions:
+            total += _serialized_chars(fn)
+    return total
+
+
 def estimate_tokens(body: Any) -> int:
-    """Rough prompt size (chars/4) for spill decisions."""
+    """Prompt size estimate (chars/4): message text + engine-flattened tools."""
     if not isinstance(body, dict):
         return 0
     texts: list[str] = []
@@ -257,7 +308,7 @@ def estimate_tokens(body: Any) -> int:
             for item in x:
                 collect(item)
         elif isinstance(x, dict):
-            for key in ("content", "text", "input", "instructions", "prompt"):
+            for key in ("content", "text", "input", "instructions", "prompt", "arguments", "output"):
                 if key in x:
                     collect(x[key])
 
@@ -268,9 +319,11 @@ def estimate_tokens(body: Any) -> int:
         collect(body["input"])
     elif "prompt" in body:
         collect(body["prompt"])
-    if not texts:
+
+    total_chars = sum(len(t) for t in texts) + _tool_chars(body)
+    if total_chars == 0:
         return 0
-    return max(1, sum(len(t) for t in texts) // 4)
+    return max(1, total_chars // 4)
 
 
 @dataclasses.dataclass

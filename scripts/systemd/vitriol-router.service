@@ -1,0 +1,15 @@
+[Unit]
+Description=VITRIOL 4-slot front-door router (127.0.0.1:8279 -> gpu1:8281, gpu0:8280)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=randozart
+ExecStart=/usr/bin/python3 %h/Desktop/Projects/VITRIOL/scripts/vitriol-router.py --config %h/.vitriol/router.toml
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

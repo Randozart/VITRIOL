@@ -37,6 +37,11 @@ install -m 0644 "$HERE/systemd/vitriol-server.service.d/startlimit.conf" \
 # 2026-12-24: superseded by the launcher's --kv-unified-per-slot flag
 rm -f /etc/systemd/system/vitriol-server.service.d/kv-per-slot.conf
 
+# 4-slot router: the GPU1 engine moves to 8281 behind the 8279 router
+install -d -m 0755 /etc/systemd/system/vitriol-autosave.service.d
+install -m 0644 "$HERE/systemd/vitriol-autosave.service.d/router-port.conf" \
+    /etc/systemd/system/vitriol-autosave.service.d/router-port.conf
+
 install -m 0644 "$HERE/systemd/vitriol-server-gpu0.service" \
     /etc/systemd/system/vitriol-server-gpu0.service
 install -m 0644 "$HERE/systemd/vitriol-autosave-gpu0.service" \
@@ -52,6 +57,7 @@ systemctl daemon-reload
 
 echo "installed:"
 echo "  /etc/systemd/system/vitriol-server.service.d/startlimit.conf"
+echo "  /etc/systemd/system/vitriol-autosave.service.d/router-port.conf"
 echo "  /etc/systemd/system/vitriol-server-gpu0.service"
 echo "  /etc/systemd/system/vitriol-autosave-gpu0.service"
 echo "  /etc/polkit-1/rules.d/11-vitriol-gpu0.rules"

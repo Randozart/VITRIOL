@@ -617,7 +617,15 @@ export default function (pi: ExtensionAPI) {
     // FAIL-OPEN (I2): a probe error leaves probeBusy false and the decision
     // falls back to the stale snapshot exactly as before.
     const probe = await probeAdmission(250);
-    const probeBusy = probe.ok && probe.anyBusy;
+    // 2026-12-24 (4-slot router front, plan 2026-12-24-1913): the engine base
+    // can front several upstreams (2 slots each). A free slot anywhere means
+    // the turn is placeable, so treat the pool as contended only when every
+    // reported slot is busy (fallback to anyBusy when busyCount is absent).
+    const probeBusyCount = probe.ok
+      ? (probe.busyCount ?? (probe.anyBusy ? 1 : 0))
+      : 0;
+    const probeBusy =
+      probe.ok && probe.slotCount > 0 && probeBusyCount >= probe.slotCount;
     const freshIdle = probe.ok && !probeBusy;
     const contended = probeBusy || (!probe.ok && localContended(now));
     const localDown = cfg.failover && !probe.ok && snap.polled && !snap.up;
@@ -1254,10 +1262,12 @@ export default function (pi: ExtensionAPI) {
     const previousIsLocalTurn = previous
       ? isEngineProvider(previous.provider)
       : false;
-    const nimbusProbeBusy =
-      request.reason === "continuation" && previousIsLocalTurn
-        ? (await probeAdmission(250)).anyBusy
-        : false;
+    let nimbusProbeBusy = false;
+    if (request.reason === "continuation" && previousIsLocalTurn) {
+      const np = await probeAdmission(250);
+      const nb = np.busyCount ?? (np.anyBusy ? 1 : 0);
+      nimbusProbeBusy = np.ok && np.slotCount > 0 && nb >= np.slotCount;
+    }
     // Mid tool-loop: never swap the physical model under the agent.
     if (
       request.reason === "continuation" &&

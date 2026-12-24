@@ -1,0 +1,28 @@
+# VITRIOL 4-slot front-door router configuration (example).
+# Copy to ~/.vitriol/router.toml — see docs/vitriol-router.md and
+# .opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md.
+#
+# Topology: the router listens on the loopback port clients expect (8279).
+# The fast GPU1 engine runs one port higher (8281, priority 0); the SM-capped
+# GPU0 engine stays on 8280 (priority 1).
+
+[router]
+host = "127.0.0.1"
+port = 8279
+probe_ms = 500            # upstream /slots poll cadence
+session_ttl_s = 1800      # session affinity idle expiry
+max_sessions = 256
+spill_max_tokens = 16384  # new sessions above this prompt size wait for a fast slot
+
+[[upstream]]
+name = "gpu1"
+url = "http://127.0.0.1:8281"
+priority = 0              # fast (RTX 3060 full SM count)
+
+[[upstream]]
+name = "gpu0"
+url = "http://127.0.0.1:8280"
+priority = 1              # display-safe capped tier (VITRIOL_GPU_SM_CAP=0.65)
+
+[log]
+file = "/home/randozart/.vitriol/router.log"

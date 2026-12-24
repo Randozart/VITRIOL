@@ -1,0 +1,649 @@
+#!/usr/bin/env python3
+"""Tests for scripts/vitriol-router.py (run: python3 -m unittest scripts/test_vitriol_router.py -v)."""
+
+import importlib.util
+import json
+import os
+import pathlib
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+_MOD_PATH = pathlib.Path(__file__).with_name("vitriol-router.py")
+_spec = importlib.util.spec_from_file_location("vitriol_router", _MOD_PATH)
+vr = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(vr)
+
+
+# ---------------------------------------------------------------------------
+# fake upstream engine
+# ---------------------------------------------------------------------------
+
+FAKE_METRICS_TEMPLATE = """\
+# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed, excluding cached tokens
+# TYPE llamacpp:prompt_tokens_total counter
+llamacpp:prompt_tokens_total {pp}
+# TYPE llamacpp:prompt_tokens_cached_total counter
+llamacpp:prompt_tokens_cached_total 5
+# TYPE llamacpp:prompt_seconds_total counter
+llamacpp:prompt_seconds_total {ps}
+# TYPE llamacpp:tokens_predicted_total counter
+llamacpp:tokens_predicted_total {tp}
+# TYPE llamacpp:tokens_predicted_seconds_total counter
+llamacpp:tokens_predicted_seconds_total {ts}
+# TYPE llamacpp:prompt_tokens_seconds gauge
+llamacpp:prompt_tokens_seconds {pp}
+# TYPE llamacpp:predicted_tokens_seconds gauge
+llamacpp:predicted_tokens_seconds {tp}
+# TYPE llamacpp:requests_processing gauge
+llamacpp:requests_processing {rp}
+# TYPE llamacpp:requests_deferred gauge
+llamacpp:requests_deferred 0
+# TYPE llamacpp:n_busy_slots_per_decode gauge
+llamacpp:n_busy_slots_per_decode {busy}
+# TYPE llamacpp:kv_ejected_total gauge
+llamacpp:kv_ejected_total 2
+# TYPE llamacpp:ttft_seconds_sum gauge
+llamacpp:ttft_seconds_sum 1.5
+# TYPE llamacpp:ttft_seconds_count gauge
+llamacpp:ttft_seconds_count 3
+# TYPE llamacpp:spec_decode_num_draft_tokens_total counter
+llamacpp:spec_decode_num_draft_tokens_total 0
+# TYPE llamacpp:spec_decode_num_accepted_tokens_total counter
+llamacpp:spec_decode_num_accepted_tokens_total 0
+# TYPE llamacpp:spec_decode_num_drafts_total counter
+llamacpp:spec_decode_num_drafts_total 0
+# TYPE vitriol:prompt_tokens_total counter
+vitriol:prompt_tokens_total {pp}
+# TYPE vitriol:predicted_tokens_seconds gauge
+vitriol:predicted_tokens_seconds {tp}
+"""
+
+
+class FakeEngine(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, name: str):
+        self.name = name
+        self.slots = [
+            {"id": 0, "n_ctx": 184320, "is_processing": False, "n_prompt_tokens": 0},
+            {"id": 1, "n_ctx": 184320, "is_processing": False, "n_prompt_tokens": 0},
+        ]
+        self.requests = []  # (method, path, body_json_or_none)
+        self.alive = True  # False -> /slots 500 (probe marks downstream)
+        self.pp = 100.0
+        self.ps = 1.0
+        self.tp = 200.0
+        self.ts = 4.0
+        self.rp = 0
+        super().__init__(("127.0.0.1", 0), FakeHandler)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def metrics_text(self) -> str:
+        return FAKE_METRICS_TEMPLATE.format(
+            pp=self.pp,
+            ps=self.ps,
+            tp=self.tp,
+            ts=self.ts,
+            rp=self.rp,
+            busy=sum(1 for s in self.slots if s["is_processing"]) or 1,
+        )
+
+    def start(self):
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+        return self
+
+
+class FakeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def eng(self) -> FakeEngine:
+        return self.server
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, status, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def _read_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        try:
+            return json.loads(raw) if raw else None
+        except ValueError:
+            return None
+
+    def do_GET(self):
+        if self.path == "/slots":
+            if not self.eng.alive:
+                self._json(500, {"error": "down"})
+                return
+            self._json(200, self.eng.slots)
+        elif self.path == "/health":
+            self._json(200, {"status": "ok"})
+        elif self.path == "/metrics":
+            body = self.eng.metrics_text().encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+        elif self.path == "/props":
+            self._json(200, {"model_path": f"/fake/{self.eng.name}"})
+        elif self.path == "/v1/models":
+            self._json(200, {"object": "list", "data": [{"id": "Lapis Occultus"}]})
+        else:
+            self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        body = self._read_json()
+        self.eng.requests.append((self.path, body))
+        if self.path.startswith("/v1/chat/completions") or self.path.startswith(
+            "/completion"
+        ):
+            if isinstance(body, dict) and body.get("stream"):
+                # SSE stream: 3 events, flushed, then close
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for i in range(3):
+                    self.wfile.write(f"data: chunk{i}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.01)
+                self.close_connection = True
+                return
+            self._json(
+                200,
+                {
+                    "id": "cmpl-1",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": f"ok from {self.eng.name}",
+                            }
+                        }
+                    ],
+                    "echo_id_slot": (body or {}).get("id_slot"),
+                    "echo_model": (body or {}).get("model"),
+                },
+            )
+        elif self.path.startswith("/slots/"):
+            self._json(200, {"id_slot": self.path, "body": body})
+        else:
+            self._json(200, {"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# router test harness
+# ---------------------------------------------------------------------------
+
+
+def make_router(engines, priorities=None, **cfg_kw):
+    ups = []
+    for i, eng in enumerate(engines):
+        prio = priorities[i] if priorities else i
+        ups.append(vr.UpstreamConfig(name=eng.name, url=eng.url, priority=prio))
+    cfg = vr.RouterConfig(
+        host="127.0.0.1", port=0, probe_ms=60000, upstreams=ups, **cfg_kw
+    )
+    server = vr.make_server(cfg, start_probe=False)
+    server.router_state.probe_once()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    return server, base
+
+
+def http_get(url, timeout=5):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.status, r.read()
+
+
+def http_post(url, obj, headers=None, timeout=10):
+    data = json.dumps(obj).encode() if obj is not None else b""
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json", **(headers or {})},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def chat_req(text="hi", stream=False, **extra):
+    body = {
+        "model": "Lapis Occultus",
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": text},
+        ],
+        "stream": stream,
+    }
+    body.update(extra)
+    return body
+
+
+class PurePolicyTests(unittest.TestCase):
+    def test_prefix_hash_stable_when_growing(self):
+        a = chat_req("first")
+        b = {
+            "messages": a["messages"]
+            + [
+                {"role": "assistant", "content": "ans"},
+                {"role": "user", "content": "second"},
+            ]
+        }
+        c = chat_req("different first")
+        self.assertEqual(vr.prefix_session_key(a), vr.prefix_session_key(b))
+        self.assertNotEqual(vr.prefix_session_key(a), vr.prefix_session_key(c))
+
+    def test_responses_and_prompt_prefixes(self):
+        r1 = {"instructions": "sys", "input": "hello there"}
+        r2 = {
+            "instructions": "sys",
+            "input": [
+                {"role": "user", "content": "hello there"},
+                {"role": "assistant", "content": "x"},
+            ],
+        }
+        # same prefix bytes? instructions + input differ (string vs array) -> may differ; key must at least be stable
+        self.assertEqual(vr.prefix_session_key(r1), vr.prefix_session_key(dict(r1)))
+        self.assertIsNotNone(vr.prefix_session_key({"prompt": "abc"}))
+        self.assertIsNone(vr.prefix_session_key({"messages": []}))
+        self.assertEqual(vr.prompt_prefix_payload({"prompt": "abc"}), {"prompt": "abc"})
+
+    def test_header_key_precedence(self):
+        def g(vals):
+            return lambda k: vals.get(k)
+
+        self.assertEqual(
+            vr.session_key(g({"x-session-id": "S1"}), chat_req()), "hdr:S1"
+        )
+        self.assertEqual(
+            vr.session_key(g({"x-codex-session-id": "C1", "x-session-id": "S1"}), {}),
+            "hdr:S1",
+        )
+        self.assertEqual(
+            vr.session_key(g({"x-codex-session-id": "C1"}), chat_req("x")), "hdr:C1"
+        )
+        k = vr.session_key(g({}), chat_req("hello"))
+        self.assertTrue(k.startswith("pfx:"))
+        self.assertEqual(k, vr.session_key(g({}), chat_req("hello")))
+
+    def test_estimate_tokens(self):
+        big = chat_req("x" * 4000)
+        self.assertGreaterEqual(vr.estimate_tokens(big), 900)
+        self.assertLess(vr.estimate_tokens(chat_req("hi")), 10)
+        self.assertEqual(vr.estimate_tokens({}), 0)
+        self.assertEqual(
+            vr.estimate_tokens({"input": "y" * 400}),
+            vr.estimate_tokens({"input": "y" * 400}),
+        )
+
+    def _views(self, fast_slots=None, slow_slots=None, fast_up=True, slow_up=True):
+        return [
+            vr.UpstreamView(
+                "gpu1",
+                0,
+                fast_up,
+                fast_slots
+                if fast_slots is not None
+                else [
+                    {"id": 0, "is_processing": False, "n_prompt_tokens": 10},
+                    {"id": 1, "is_processing": False, "n_prompt_tokens": 20},
+                ],
+            ),
+            vr.UpstreamView(
+                "gpu0",
+                1,
+                slow_up,
+                slow_slots
+                if slow_slots is not None
+                else [
+                    {"id": 0, "is_processing": False, "n_prompt_tokens": 0},
+                    {"id": 1, "is_processing": False, "n_prompt_tokens": 0},
+                ],
+            ),
+        ]
+
+    def test_priority_prefers_fast(self):
+        views = self._views()
+        d = vr.choose_route("s1", views, {}, {}, 0, 1000, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "free-fast"))
+
+    def test_free_slot_picks_cheapest_eviction(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": False, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 100},
+            ]
+        )
+        d = vr.choose_route("s1", views, {}, {}, 0, 1000, 60, 10000)
+        self.assertEqual(d.slot, 1)
+
+    def test_spill_only_when_fast_full(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 100},
+            ]
+        )
+        d = vr.choose_route("s1", views, {}, {}, 0, 1000, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu0", 0, "spill"))
+
+    def test_no_spill_of_large_prompt(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 100},
+            ]
+        )
+        d = vr.choose_route("s1", views, {}, {}, 0, 50000, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "queue"))
+
+    def test_busy_slot_keeps_affinity(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": False, "n_prompt_tokens": 0},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 400},
+            ]
+        )
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 100, 60, 10000)
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity), ("gpu1", 1, "affinity", True)
+        )
+
+    def test_expired_affinity_is_rerouted(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": False, "n_prompt_tokens": 0},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 400},
+            ]
+        )
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 1000.0, 100, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "free-fast"))
+
+    def test_down_upstream_reassigns(self):
+        views = self._views(fast_up=False)
+        aff = {"s1": ("gpu1", 0, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 100, 60, 10000)
+        self.assertEqual((d.upstream, d.reason), ("gpu0", "spill"))
+
+    def test_none_when_all_down(self):
+        self.assertIsNone(
+            vr.choose_route(
+                "s1",
+                self._views(fast_up=False, slow_up=False),
+                {},
+                {},
+                0,
+                10,
+                60,
+                10000,
+            )
+        )
+
+    def test_merge_slots_global_ids(self):
+        views = self._views()
+        merged = vr.merge_slots(views)
+        self.assertEqual([m["id"] for m in merged], [0, 1, 2, 3])
+        self.assertEqual(
+            [m["upstream"] for m in merged], ["gpu1", "gpu1", "gpu0", "gpu0"]
+        )
+        self.assertEqual([m["upstream_slot"] for m in merged], [0, 1, 0, 1])
+        off = vr.merge_slots(self._views(fast_up=False))
+        self.assertEqual(
+            [(m["id"], m["upstream"]) for m in off], [(0, "gpu0"), (1, "gpu0")]
+        )
+
+    def test_merge_metrics(self):
+        m1 = FAKE_METRICS_TEMPLATE.format(pp=100, ps=2, tp=200, ts=4, rp=1, busy=1)
+        m2 = FAKE_METRICS_TEMPLATE.format(pp=300, ps=4, tp=300, ts=6, rp=2, busy=2)
+        merged = vr.merge_metrics([m1, m2])
+        lines = {
+            ln.split()[0]: ln.split()[1]
+            for ln in merged.splitlines()
+            if ln and not ln.startswith("#")
+        }
+        self.assertEqual(float(lines["llamacpp:prompt_tokens_total"]), 400.0)
+        self.assertEqual(float(lines["llamacpp:tokens_predicted_total"]), 500.0)
+        # rates recomputed: 400/6 prompt, 500/10 predicted
+        self.assertAlmostEqual(
+            float(lines["llamacpp:prompt_tokens_seconds"]), 400.0 / 6.0, places=3
+        )
+        self.assertAlmostEqual(
+            float(lines["llamacpp:predicted_tokens_seconds"]), 50.0, places=3
+        )
+        self.assertEqual(float(lines["llamacpp:requests_processing"]), 3.0)
+        # gauge max
+        self.assertEqual(float(lines["llamacpp:n_busy_slots_per_decode"]), 2.0)
+        for required in (
+            "llamacpp:prompt_tokens_total",
+            "llamacpp:prompt_tokens_cached_total",
+            "llamacpp:tokens_predicted_total",
+            "llamacpp:predicted_tokens_seconds",
+            "llamacpp:prompt_tokens_seconds",
+            "llamacpp:requests_processing",
+            "llamacpp:kv_ejected_total",
+            "llamacpp:ttft_seconds_sum",
+            "llamacpp:ttft_seconds_count",
+            "llamacpp:spec_decode_num_draft_tokens_total",
+            "llamacpp:spec_decode_num_accepted_tokens_total",
+            "llamacpp:spec_decode_num_drafts_total",
+        ):
+            self.assertIn(required, lines, required)
+
+
+class HttpIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.fast = FakeEngine("gpu1").start()
+        self.slow = FakeEngine("gpu0").start()
+        self.servers = [self.fast, self.slow]
+
+    def tearDown(self):
+        for s in self.servers:
+            s.shutdown()
+            s.server_close()
+
+    def _router(self, engines, priorities=None, **kw):
+        server, base = make_router(engines, priorities, **kw)
+        self.servers.append(server)
+        return server, base
+
+    def test_single_upstream_passthrough(self):
+        server, base = self._router([self.fast])
+        status, raw = http_post(base + "/v1/chat/completions", chat_req("hello"))
+        self.assertEqual(status, 200)
+        doc = json.loads(raw)
+        self.assertEqual(doc["echo_id_slot"], 0)
+        self.assertEqual(doc["echo_model"], "Lapis Occultus")
+        # the upstream received the pinned slot
+        self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
+
+        # SSE streaming: bytes arrive unconcatenated in order
+        req = urllib.request.Request(
+            base + "/v1/chat/completions",
+            data=json.dumps(chat_req("stream", stream=True)).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            body = r.read().decode()
+        self.assertEqual(body, "data: chunk0\n\ndata: chunk1\n\ndata: chunk2\n\n")
+        # health passed through
+        st, h = http_get(base + "/health")
+        self.assertEqual((st, json.loads(h)["status"]), (200, "ok"))
+
+    def test_health_slots_metrics(self):
+        server, base = self._router([self.fast, self.slow])
+        st, raw = http_get(base + "/slots")
+        slots = json.loads(raw)
+        self.assertEqual([s["id"] for s in slots], [0, 1, 2, 3])
+        self.assertEqual(
+            [s["upstream"] for s in slots], ["gpu1", "gpu1", "gpu0", "gpu0"]
+        )
+        self.assertEqual(slots[0]["n_ctx"], 184320)
+        st, raw = http_get(base + "/metrics")
+        text = raw.decode()
+        self.assertIn("llamacpp:prompt_tokens_total", text)
+        self.assertIn('vitriol_router_upstream_up{name="gpu1"} 1', text)
+        self.assertIn("vitriol_router_requests_routed_total", text)
+        self.assertIn("vitriol_router_affinity_hits_total", text)
+        # /router/status
+        st, raw = http_get(base + "/router/status")
+        status = json.loads(raw)
+        self.assertEqual(len(status["upstreams"]), 2)
+        self.assertTrue(status["upstreams"][0]["up"])
+
+    def test_sticky_and_priority_through_http(self):
+        server, base = self._router([self.fast, self.slow])
+
+        # session A -> fast slot 0
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("A"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
+        self.assertEqual(len(self.slow.requests), 0)
+
+        # session A again (even after fast slot 0 turns busy) -> same slot (engine queues)
+        self.fast.slots[0]["is_processing"] = True
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("A"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
+        self.assertEqual(len(self.slow.requests), 0)
+
+        # session B (new, no header -> prefix hash) -> fast slot 1 (free)
+        st, raw = http_post(base + "/v1/chat/completions", chat_req("B"))
+        self.assertEqual(st, 200)
+        self.assertEqual(self.fast.requests[-1][1]["id_slot"], 1)
+        self.assertEqual(len(self.slow.requests), 0)
+
+        # both fast slots busy -> new session C spills to slow slot 0
+        self.fast.slots[1]["is_processing"] = True
+        server.router_state.probe_once()
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("C"), headers={"x-session-id": "C"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(self.slow.requests), 1)
+        self.assertEqual(self.slow.requests[0][1]["id_slot"], 0)
+
+        # session C stays on slow
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("C"), headers={"x-session-id": "C"}
+        )
+        self.assertEqual(len(self.slow.requests), 2)
+        self.assertEqual(self.slow.requests[1][1]["id_slot"], 0)
+
+    def test_failover_when_fast_down(self):
+        server, base = self._router([self.fast, self.slow])
+        http_post(
+            base + "/v1/chat/completions", chat_req("A"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(len(self.fast.requests), 1)
+        self.fast.alive = False
+        server.router_state.probe_once()
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("A"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(self.slow.requests), 1)
+
+    def test_all_down_502(self):
+        dead = type(
+            "Dead",
+            (),
+            {
+                "name": "dead",
+                "url": "http://127.0.0.1:1",
+            },
+        )()
+        server, base = self._router([dead])
+        st, raw = http_post(base + "/v1/chat/completions", chat_req("x"))
+        self.assertEqual(st, 502)
+        self.assertIn("error", json.loads(raw))
+
+    def test_slot_action_global_to_local_mapping(self):
+        server, base = self._router([self.fast, self.slow])
+        st, raw = http_post(base + "/slots/3?action=erase", None)
+        self.assertEqual(st, 200)
+        self.assertEqual(self.slow.requests[-1][0], "/slots/1?action=erase")
+        st, raw = http_get(base + "/slots/2")
+        self.assertEqual(json.loads(raw)["upstream"], "gpu0")
+
+    def test_prefix_hash_session_through_http(self):
+        server, base = self._router([self.fast, self.slow])
+        first = {
+            "model": "m",
+            "messages": [
+                {"role": "system", "content": "sys long prompt"},
+                {"role": "user", "content": "question one"},
+            ],
+        }
+        second = {
+            "model": "m",
+            "messages": first["messages"]
+            + [
+                {"role": "assistant", "content": "answer one"},
+                {"role": "user", "content": "question two"},
+            ],
+        }
+        http_post(base + "/v1/chat/completions", first)
+        http_post(base + "/v1/chat/completions", second)
+        self.assertEqual(len(self.fast.requests), 2)
+        self.assertEqual([r[1]["id_slot"] for r in self.fast.requests], [0, 0])
+
+    def test_explicit_global_id_slot(self):
+        server, base = self._router([self.fast, self.slow])
+        http_post(base + "/v1/chat/completions", chat_req("x", id_slot=3))
+        self.assertEqual(len(self.slow.requests), 1)
+        self.assertEqual(self.slow.requests[0][1]["id_slot"], 1)
+
+    def test_router_log_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            logf = os.path.join(td, "router.log")
+            server, base = self._router([self.fast, self.slow], log_file=logf)
+            http_post(
+                base + "/v1/chat/completions",
+                chat_req("log me"),
+                headers={"x-session-id": "L"},
+            )
+            with open(logf) as f:
+                line = json.loads(f.readline())
+            self.assertEqual(line["upstream"], "gpu1")
+            self.assertEqual(line["slot"], 0)
+            self.assertEqual(line["reason"], "free-fast")
+            self.assertEqual(line["session"], "hdr:L")
+
+
+if __name__ == "__main__":
+    unittest.main()

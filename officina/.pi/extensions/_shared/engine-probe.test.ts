@@ -52,7 +52,34 @@ describe("probeAdmission", () => {
       res.end(JSON.stringify([{ id: 0, is_processing: true }]));
     });
     const probe = await probeAdmission(250);
-    expect(probe).toEqual({ anyBusy: true, slotCount: 1, ok: true });
+    expect(probe).toEqual({
+      anyBusy: true,
+      busyCount: 1,
+      slotCount: 1,
+      ok: true,
+    });
+  });
+
+  it("reports busyCount over multiple slots (router front)", async () => {
+    await serve((res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify([
+          { id: 0, is_processing: true },
+          { id: 1, is_processing: false, n_ctx: 184_320 },
+          { id: 2, is_processing: false, n_ctx: 184_320 },
+          { id: 3, is_processing: false, n_ctx: 184_320 },
+        ]),
+      );
+    });
+    const probe = await probeAdmission(250);
+    expect(probe).toEqual({
+      anyBusy: true,
+      busyCount: 1,
+      contextWindow: 184_320,
+      slotCount: 4,
+      ok: true,
+    });
   });
 
   it("reports a free slot", async () => {
@@ -62,6 +89,7 @@ describe("probeAdmission", () => {
     });
     expect(await probeAdmission(250)).toEqual({
       anyBusy: false,
+      busyCount: 0,
       contextWindow: 65_536,
       slotCount: 1,
       ok: true,
@@ -76,6 +104,7 @@ describe("probeAdmission", () => {
     });
     expect(await probeAdmission(250)).toEqual({
       anyBusy: false,
+      busyCount: 0,
       slotCount: 0,
       ok: false,
     });

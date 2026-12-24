@@ -15,8 +15,14 @@ const laneHealthState = {
 };
 vi.mock("../_shared/lane-health.ts", () => ({
   getLaneHealth: async () => laneHealthState,
-  formatLanes: (rows: Array<{ id: string }>) => rows.map((r) => r.id).join("\n"),
-  EMPTY_HEALTH: () => ({ hardDown: new Set(), backoff: new Set(), active: new Set(), checkedAt: 0 }),
+  formatLanes: (rows: Array<{ id: string }>) =>
+    rows.map((r) => r.id).join("\n"),
+  EMPTY_HEALTH: () => ({
+    hardDown: new Set(),
+    backoff: new Set(),
+    active: new Set(),
+    checkedAt: 0,
+  }),
 }));
 
 const engine = {
@@ -27,6 +33,9 @@ const engine = {
   probeBusy: false,
   forceFreshIdle: false,
   probeWindow: undefined as number | undefined,
+  /** 2026-12-24 4-slot router: total slots + explicit busy count. */
+  slotCount: 1,
+  busyCount: undefined as number | undefined,
   /** Contention mark observed by the router. */
   contended: false,
 };
@@ -36,12 +45,18 @@ vi.mock("../_shared/engine.ts", () => ({
   // 2026-11-20 (slot contention): the probe answers from the same fixture,
   // and the contention mark is a plain flag so tests can assert BOTH inputs
   // (fresh probe vs recorded contention) independently.
-  probeAdmission: async () => ({
-    anyBusy: engine.probeBusy || (engine.busy && !engine.forceFreshIdle),
-    slotCount: 1,
-    contextWindow: engine.probeWindow,
-    ok: engine.up || engine.forceFreshIdle,
-  }),
+  probeAdmission: async () => {
+    const busyFallback =
+      engine.probeBusy || (engine.busy && !engine.forceFreshIdle);
+    const busyCount = engine.busyCount ?? (busyFallback ? 1 : 0);
+    return {
+      anyBusy: busyCount > 0,
+      busyCount,
+      slotCount: engine.slotCount,
+      contextWindow: engine.probeWindow,
+      ok: engine.up || engine.forceFreshIdle,
+    };
+  },
   markLocalContended: () => {
     engine.contended = true;
   },
@@ -70,15 +85,40 @@ vi.mock("../_shared/events.ts", () => ({
 
 import register from "./index.ts";
 
-const local = { provider: "llamacpp", id: "Lapis Occultus", api: "llamacpp", contextWindow: 262144 };
-const cloud = { provider: "caduceus", id: "test-model", api: "openai-completions", contextWindow: 1000000 };
-const cloud2 = { provider: "caduceus", id: "second-model", api: "openai-completions", contextWindow: 500000 };
-const previous = { provider: "caduceus", id: "previous-model", api: "openai-completions", contextWindow: 1000000 };
+const local = {
+  provider: "llamacpp",
+  id: "Lapis Occultus",
+  api: "llamacpp",
+  contextWindow: 262144,
+};
+const cloud = {
+  provider: "caduceus",
+  id: "test-model",
+  api: "openai-completions",
+  contextWindow: 1000000,
+};
+const cloud2 = {
+  provider: "caduceus",
+  id: "second-model",
+  api: "openai-completions",
+  contextWindow: 500000,
+};
+const previous = {
+  provider: "caduceus",
+  id: "previous-model",
+  api: "openai-completions",
+  contextWindow: 1000000,
+};
 
-function harness(opts: { tokens?: number; localId?: string | null; noLocal?: boolean } = {}) {
+function harness(
+  opts: { tokens?: number; localId?: string | null; noLocal?: boolean } = {},
+) {
   const virtuals: Record<string, any> = {};
   const handlers = new Map<string, Array<(event: any, ctx: any) => unknown>>();
-  const commands = new Map<string, { handler: (args: string, ctx: any) => unknown }>();
+  const commands = new Map<
+    string,
+    { handler: (args: string, ctx: any) => unknown }
+  >();
   const pi = {
     on: (event: string, fn: (event: any, ctx: any) => unknown) => {
       const list = handlers.get(event) ?? [];
@@ -86,7 +126,10 @@ function harness(opts: { tokens?: number; localId?: string | null; noLocal?: boo
       handlers.set(event, list);
       return () => undefined;
     },
-    registerCommand: (name: string, command: { handler: (args: string, ctx: any) => unknown }) => commands.set(name, command),
+    registerCommand: (
+      name: string,
+      command: { handler: (args: string, ctx: any) => unknown },
+    ) => commands.set(name, command),
     registerVirtualModel: (m: any) => {
       virtuals[m.id] = m;
     },
@@ -94,13 +137,18 @@ function harness(opts: { tokens?: number; localId?: string | null; noLocal?: boo
   register(pi as never);
   if (!virtuals["lapis"]) throw new Error("lapis virtual model not registered");
   const staleLocal = { ...local, id: "Qwen3.8-27B-Q3_K_M.gguf" };
-  const localList = opts.noLocal ? [] : opts.localId === null ? [staleLocal] : [local];
+  const localList = opts.noLocal
+    ? []
+    : opts.localId === null
+      ? [staleLocal]
+      : [local];
   const ctx = {
     modelRegistry: {
       getAll: () => (opts.noLocal ? [] : localList),
       getAvailable: () => localList,
       find: (provider: string, id: string) => {
-        if (provider === "llamacpp") return opts.noLocal || opts.localId === null ? undefined : local;
+        if (provider === "llamacpp")
+          return opts.noLocal || opts.localId === null ? undefined : local;
         if (id === "test-model") return cloud;
         if (id === "second-model") return cloud2;
         if (id === "previous-model") return previous;
@@ -115,7 +163,11 @@ function harness(opts: { tokens?: number; localId?: string | null; noLocal?: boo
     }),
     ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn() },
   };
-  const run = (reason: string, prompt = "do work", extra: Record<string, unknown> = {}) =>
+  const run = (
+    reason: string,
+    prompt = "do work",
+    extra: Record<string, unknown> = {},
+  ) =>
     virtuals["lapis"].route(
       {
         reason,
@@ -127,23 +179,33 @@ function harness(opts: { tokens?: number; localId?: string | null; noLocal?: boo
       },
       ctx,
     );
-  const runLane = (id: string) => (reason: string, prompt = "do work", extra: Record<string, unknown> = {}) =>
-    virtuals[id].route(
-      {
-        reason,
-        model: { provider: "officina", id, api: "pi-virtual" },
-        thinkingLevel: "off",
-        messages: [{ role: "user", content: prompt }],
-        state: undefined,
-        ...extra,
-      },
-      ctx,
-    );
+  const runLane =
+    (id: string) =>
+    (reason: string, prompt = "do work", extra: Record<string, unknown> = {}) =>
+      virtuals[id].route(
+        {
+          reason,
+          model: { provider: "officina", id, api: "pi-virtual" },
+          thinkingLevel: "off",
+          messages: [{ role: "user", content: prompt }],
+          state: undefined,
+          ...extra,
+        },
+        ctx,
+      );
   const fire = async (event: string, payload: any): Promise<void> => {
     for (const fn of handlers.get(event) ?? []) await fn(payload, ctx);
   };
   const command = (name: string) => commands.get(name)!.handler("", ctx);
-  return { run, runLane, fire, ctx, command, virtual: virtuals["lapis"], virtuals };
+  return {
+    run,
+    runLane,
+    fire,
+    ctx,
+    command,
+    virtual: virtuals["lapis"],
+    virtuals,
+  };
 }
 
 describe("resilient-default", () => {
@@ -155,19 +217,27 @@ describe("resilient-default", () => {
     engine.forceFreshIdle = false;
     engine.probeWindow = undefined;
     engine.contended = false;
+    engine.slotCount = 1;
+    engine.busyCount = undefined;
     process.env.OFFICINA_RESILIENT_DEFAULT = "1";
     process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK = "caduceus/test-model";
     // Never honour the operator's routing prefs in tests (panel I1).
-    process.env.OFFICINA_CADUCEUS_PREFS_FILE = "/tmp/officina-caduceus-prefs-none.json";
-    process.env.OFFICINA_PROVIDER_HEALTH_FILE = "/tmp/officina-resilient-health-test.json";
+    process.env.OFFICINA_CADUCEUS_PREFS_FILE =
+      "/tmp/officina-caduceus-prefs-none.json";
+    process.env.OFFICINA_PROVIDER_HEALTH_FILE =
+      "/tmp/officina-resilient-health-test.json";
     process.env.OFFICINA_ROUTE_LEDGER_DIR = join(testRegistry, "ledger");
-    process.env.OFFICINA_ROUTING_PROFILE_FILE = "/tmp/officina-resilient-profile-test";
+    process.env.OFFICINA_ROUTING_PROFILE_FILE =
+      "/tmp/officina-resilient-profile-test";
     process.env.OFFICINA_FREE_DAILY_TOKENS = "2000000";
     // Deterministic picks: never consult the operator's live peer registry.
     process.env.OFFICINA_NO_LANE_SPREAD = "1";
     process.env.OFFICINA_NO_GATEWAY_MARKS = "1";
     // Never touch the operator's live provider-health file.
-    process.env.OFFICINA_PROVIDER_HEALTH_FILE = join(tmpdir(), "officina-resilient-health-test.json");
+    process.env.OFFICINA_PROVIDER_HEALTH_FILE = join(
+      tmpdir(),
+      "officina-resilient-health-test.json",
+    );
     rmSync(process.env.OFFICINA_PROVIDER_HEALTH_FILE, { force: true });
     process.env.OFFICINA_FREE_MONTHLY_TOKENS = "40000000";
   });
@@ -189,13 +259,41 @@ describe("resilient-default", () => {
 
   it("registers the keyless officina/lapis virtual model", () => {
     const h = harness();
-    expect(h.virtual).toMatchObject({ provider: "officina", id: "lapis", name: "Lapis Occultus" });
+    expect(h.virtual).toMatchObject({
+      provider: "officina",
+      id: "lapis",
+      name: "Lapis Occultus",
+    });
   });
 
   it("routes to local when the engine is up and idle", async () => {
     const h = harness();
     const route = await h.run("user");
-    expect(route.model).toMatchObject({ provider: "llamacpp", id: "Lapis Occultus" });
+    expect(route.model).toMatchObject({
+      provider: "llamacpp",
+      id: "Lapis Occultus",
+    });
+  });
+
+  it("treats a partly busy 4-slot pool as available (router front)", async () => {
+    engine.slotCount = 4;
+    engine.busyCount = 1;
+    engine.probeBusy = true; // anyBusy would have been true under the old rule
+    const h = harness();
+    const route = await h.run("user");
+    expect(route.model).toMatchObject({
+      provider: "llamacpp",
+      id: "Lapis Occultus",
+    });
+  });
+
+  it("treats an all-busy 4-slot pool as contended", async () => {
+    engine.slotCount = 4;
+    engine.busyCount = 4;
+    engine.probeBusy = true;
+    const h = harness();
+    const route = await h.run("user");
+    expect(route.model).not.toMatchObject({ provider: "llamacpp" });
   });
 
   it("tries a freshly idle slot despite stale load and cloud affinity", async () => {
@@ -207,14 +305,28 @@ describe("resilient-default", () => {
       engine.contended = true;
       engine.probeWindow = 65_536;
       const h = harness({ tokens: 16_000 });
-      const route = await h.run("user", "Implement and debug the distributed cache migration.", {
-        previous: { model: cloud },
-        state: { tier: "cloud", switches: 2, turnsOnTier: 1, failoverActive: true },
-      });
+      const route = await h.run(
+        "user",
+        "Implement and debug the distributed cache migration.",
+        {
+          previous: { model: cloud },
+          state: {
+            tier: "cloud",
+            switches: 2,
+            turnsOnTier: 1,
+            failoverActive: true,
+          },
+        },
+      );
       expect(route.model).toBe(local);
-      await h.fire("message_end", { message: { role: "assistant", stopReason: "stop" } });
+      await h.fire("message_end", {
+        message: { role: "assistant", stopReason: "stop" },
+      });
       expect(lastRouteEntry()).toMatchObject({
-        tier: "local", reason: "user", selectionReason: "fresh local slot available", localState: "up",
+        tier: "local",
+        reason: "user",
+        selectionReason: "fresh local slot available",
+        localState: "up",
       });
     } finally {
       engine.forceFreshIdle = false;
@@ -228,14 +340,23 @@ describe("resilient-default", () => {
     try {
       const h = harness({ tokens: 92_233 });
       expect((await h.run("user")).model).toBe(cloud);
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("65,536"), "warning");
-      await h.fire("message_end", { message: { role: "assistant", stopReason: "stop" } });
+      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("65,536"),
+        "warning",
+      );
+      await h.fire("message_end", {
+        message: { role: "assistant", stopReason: "stop" },
+      });
       expect(lastRouteEntry()).toMatchObject({
-        tier: "cloud", localState: "up",
+        tier: "cloud",
+        localState: "up",
         selectionReason: expect.stringContaining("92,233 input tokens"),
       });
       await h.command("route-why");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("65,536"), "info");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("65,536"),
+        "info",
+      );
     } finally {
       engine.probeWindow = undefined;
     }
@@ -245,8 +366,9 @@ describe("resilient-default", () => {
     engine.probeWindow = 65_536;
     try {
       const h = harness({ tokens: 92_233 });
-      await expect(h.run("user", "Look at the local .env file."))
-        .rejects.toThrow(/protected turn needs local.*compact the session/);
+      await expect(
+        h.run("user", "Look at the local .env file."),
+      ).rejects.toThrow(/protected turn needs local.*compact the session/);
       expect(lastRouteEntry()).toBeNull();
     } finally {
       engine.probeWindow = undefined;
@@ -260,9 +382,15 @@ describe("resilient-default", () => {
     engine.busy = true;
     engine.slots = [{ id: 0 }];
     date.mockReturnValue(now + 2000);
-    writeRegistryEntry({ ts: now + 1500, sessionStartedAt: now - 10_000,
-      tuiPid: process.pid + 1000, sessionId: "senior", tier: "local",
-      model: "llamacpp/Lapis Occultus", ctxTokens: 100_000 });
+    writeRegistryEntry({
+      ts: now + 1500,
+      sessionStartedAt: now - 10_000,
+      tuiPid: process.pid + 1000,
+      sessionId: "senior",
+      tier: "local",
+      model: "llamacpp/Lapis Occultus",
+      ctxTokens: 100_000,
+    });
     const route = await h.run("user");
     expect(route.model.provider).toBe("caduceus");
     date.mockRestore();
@@ -271,32 +399,59 @@ describe("resilient-default", () => {
   it("restores the physical backend badge on sticky cloud continuations", async () => {
     const h = harness();
     await h.run("continuation", "continue", { previous: { model: previous } });
-    expect(h.ctx.ui.setStatus).toHaveBeenCalledWith("overflow", expect.stringContaining("previous-model"));
-    await h.fire("message_end", { message: { role: "assistant", stopReason: "stop" } });
-    expect(lastRouteEntry()).toMatchObject({ tuiPid: process.pid, sessionId: `tui-${process.pid}` });
+    expect(h.ctx.ui.setStatus).toHaveBeenCalledWith(
+      "overflow",
+      expect.stringContaining("previous-model"),
+    );
+    await h.fire("message_end", {
+      message: { role: "assistant", stopReason: "stop" },
+    });
+    expect(lastRouteEntry()).toMatchObject({
+      tuiPid: process.pid,
+      sessionId: `tui-${process.pid}`,
+    });
   });
 
   it("explains this session's pending/completed route instead of another session's latest record", async () => {
     const h = harness();
     await h.run("user");
     await h.command("route-why");
-    expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("in flight"), "info");
-    await h.fire("message_end", { message: { role: "assistant", stopReason: "stop" } });
-    recordRoute({ ts: new Date(Date.now() + 100).toISOString(), sessionId: "someone-else", reason: "user", tier: "cloud", model: "other-session" });
+    expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining("in flight"),
+      "info",
+    );
+    await h.fire("message_end", {
+      message: { role: "assistant", stopReason: "stop" },
+    });
+    recordRoute({
+      ts: new Date(Date.now() + 100).toISOString(),
+      sessionId: "someone-else",
+      reason: "user",
+      tier: "cloud",
+      model: "other-session",
+    });
     await h.command("route-why");
-    expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("llamacpp/Lapis Occultus"), "info");
+    expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining("llamacpp/Lapis Occultus"),
+      "info",
+    );
   });
 
   it("routes to cloud when the engine is down", async () => {
     engine.up = false;
     const h = harness();
     const route = await h.run("user");
-    expect(route.model).toMatchObject({ provider: "caduceus", id: "test-model" });
+    expect(route.model).toMatchObject({
+      provider: "caduceus",
+      id: "test-model",
+    });
   });
 
   it("sticks to the previous physical model on continuation", async () => {
     const h = harness();
-    const route = await h.run("continuation", "continue", { previous: { model: previous } });
+    const route = await h.run("continuation", "continue", {
+      previous: { model: previous },
+    });
     expect(route.model).toBe(previous);
     expect(route.state).toBeUndefined();
   });
@@ -362,7 +517,12 @@ describe("resilient-default", () => {
         models: {},
         owners: {},
         invalid: {},
-        pauses: { "test-model": { until: Date.now() + 5 * 60_000, safeBytes: 56 * 1024 } },
+        pauses: {
+          "test-model": {
+            until: Date.now() + 5 * 60_000,
+            safeBytes: 56 * 1024,
+          },
+        },
       }),
     );
     process.env.OFFICINA_NO_GATEWAY_MARKS = "0";
@@ -379,7 +539,10 @@ describe("resilient-default", () => {
     process.env.OFFICINA_CLOUD_RETRIES = "0";
     const h = harness();
     const route = await h.run("retry", "continue", {
-      failed: { model: { provider: "caduceus", id: "test-model" }, message: { errorMessage: "429" } },
+      failed: {
+        model: { provider: "caduceus", id: "test-model" },
+        message: { errorMessage: "429" },
+      },
     });
     expect(route.model.provider).toBe("llamacpp");
     delete process.env.OFFICINA_CLOUD_RETRIES;
@@ -410,7 +573,8 @@ describe("resilient-default", () => {
     );
     process.env.OFFICINA_NO_GATEWAY_MARKS = "0";
     process.env.OFFICINA_GATEWAY_HEALTH_FILE = path;
-    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK = "caduceus/test-model,caduceus/second-model";
+    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK =
+      "caduceus/test-model,caduceus/second-model";
     const h = harness({ noLocal: true });
     const route = await h.run("user");
     expect(route.model.id).toBe("second-model");
@@ -420,18 +584,25 @@ describe("resilient-default", () => {
   it("records admission skip reasons in the route ledger", async () => {
     engine.up = true;
     engine.busy = false;
-    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK = "caduceus/test-model,caduceus/second-model";
+    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK =
+      "caduceus/test-model,caduceus/second-model";
     const healthDir = mkdtempSync(join(tmpdir(), "gw-ledger-health-"));
     process.env.OFFICINA_PROVIDER_HEALTH_FILE = join(healthDir, "health.json");
     recordFailure("caduceus", "test-model", 429, { retryAfterMs: 120_000 });
     const h = harness({ noLocal: true });
     await h.run("user");
     await h.fire("message_end", {
-      message: { role: "assistant", stopReason: "end_turn", usage: { input: 10, output: 5 } },
+      message: {
+        role: "assistant",
+        stopReason: "end_turn",
+        usage: { input: 10, output: 5 },
+      },
     });
     const entry = lastRouteEntry();
     expect(entry?.model).toBe("second-model");
-    expect(entry?.candidatesSkipped?.some((s: string) => s.includes("test-model"))).toBe(true);
+    expect(
+      entry?.candidatesSkipped?.some((s: string) => s.includes("test-model")),
+    ).toBe(true);
     rmSync(healthDir, { recursive: true, force: true });
     delete process.env.OFFICINA_PROVIDER_HEALTH_FILE;
   });
@@ -446,16 +617,28 @@ describe("resilient-default", () => {
 
   it("fails over to cloud on a local retry", async () => {
     const h = harness();
-    const route = await h.run("retry", "retry", { failed: { model: local, message: {} } });
-    expect(route.model).toMatchObject({ provider: "caduceus", id: "test-model" });
+    const route = await h.run("retry", "retry", {
+      failed: { model: local, message: {} },
+    });
+    expect(route.model).toMatchObject({
+      provider: "caduceus",
+      id: "test-model",
+    });
   });
 
   it("returns the fresh replacement after cooling the originally selected cloud lane", async () => {
-    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK = "caduceus/test-model,caduceus/second-model";
-    process.env.OFFICINA_GATEWAY_HEALTH_FILE = join(testRegistry, "lapis-failure-marks.json");
+    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK =
+      "caduceus/test-model,caduceus/second-model";
+    process.env.OFFICINA_GATEWAY_HEALTH_FILE = join(
+      testRegistry,
+      "lapis-failure-marks.json",
+    );
     const h = harness();
     const result = await h.run("retry", "continue", {
-      failed: { model: cloud, message: { errorMessage: '429 model_cooldown {"reset_seconds":120}' } },
+      failed: {
+        model: cloud,
+        message: { errorMessage: '429 model_cooldown {"reset_seconds":120}' },
+      },
     });
     expect(result.model).toBe(cloud2);
   });
@@ -469,11 +652,17 @@ describe("nimbus (cloud-only lane)", () => {
     engine.up = true;
     engine.busy = false;
     process.env.OFFICINA_RESILIENT_DEFAULT = "1";
-    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK = "caduceus/test-model,caduceus/second-model";
-    process.env.OFFICINA_PROVIDER_HEALTH_FILE = "/tmp/officina-nimbus-health-test.json";
+    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK =
+      "caduceus/test-model,caduceus/second-model";
+    process.env.OFFICINA_PROVIDER_HEALTH_FILE =
+      "/tmp/officina-nimbus-health-test.json";
     process.env.OFFICINA_ROUTE_LEDGER_DIR = join(testRegistry, "ledger");
-    process.env.OFFICINA_ROUTING_PROFILE_FILE = "/tmp/officina-nimbus-profile-test";
-    process.env.OFFICINA_GATEWAY_HEALTH_FILE = join(testRegistry, "nimbus-failure-marks.json");
+    process.env.OFFICINA_ROUTING_PROFILE_FILE =
+      "/tmp/officina-nimbus-profile-test";
+    process.env.OFFICINA_GATEWAY_HEALTH_FILE = join(
+      testRegistry,
+      "nimbus-failure-marks.json",
+    );
     rmSync(process.env.OFFICINA_GATEWAY_HEALTH_FILE, { force: true });
     process.env.OFFICINA_FREE_DAILY_TOKENS = "2000000";
     process.env.OFFICINA_FREE_MONTHLY_TOKENS = "40000000";
@@ -498,14 +687,23 @@ describe("nimbus (cloud-only lane)", () => {
 
   it("registers officina/nimbus alongside lapis", () => {
     const h = harness();
-    expect(h.virtuals["nimbus"]).toMatchObject({ provider: "officina", id: "nimbus" });
-    expect(h.virtuals["lapis"]).toMatchObject({ provider: "officina", id: "lapis" });
+    expect(h.virtuals["nimbus"]).toMatchObject({
+      provider: "officina",
+      id: "nimbus",
+    });
+    expect(h.virtuals["lapis"]).toMatchObject({
+      provider: "officina",
+      id: "lapis",
+    });
   });
 
   it("routes cloud on an idle local engine — the whole point of the lane", async () => {
     const h = harness();
     const route = await h.runLane("nimbus")("user");
-    expect(route.model).toMatchObject({ provider: "caduceus", id: "test-model" });
+    expect(route.model).toMatchObject({
+      provider: "caduceus",
+      id: "test-model",
+    });
   });
 
   it("routes cloud with the engine DOWN too (no local anywhere)", async () => {
@@ -517,7 +715,9 @@ describe("nimbus (cloud-only lane)", () => {
 
   it("sticks to the previous physical model on continuation", async () => {
     const h = harness();
-    const route = await h.runLane("nimbus")("continuation", "continue", { previous: { model: previous } });
+    const route = await h.runLane("nimbus")("continuation", "continue", {
+      previous: { model: previous },
+    });
     expect(route.model).toBe(previous);
   });
 
@@ -537,8 +737,15 @@ describe("nimbus (cloud-only lane)", () => {
     const h = harness();
     const run = h.runLane("nimbus");
     const first = await run("user");
-    const replacement = await run("retry", "continue", { state: first.state,
-      failed: { model: first.model, message: { errorMessage: "All credentials for model aion-labs/aion-3.0 are cooling down" } },
+    const replacement = await run("retry", "continue", {
+      state: first.state,
+      failed: {
+        model: first.model,
+        message: {
+          errorMessage:
+            "All credentials for model aion-labs/aion-3.0 are cooling down",
+        },
+      },
     });
     expect(replacement.model).toBe(cloud2);
     expect(replacement.state.cloudRetries).toBe(2);
@@ -547,20 +754,30 @@ describe("nimbus (cloud-only lane)", () => {
   it("refuses to resurrect cooling lanes when every cloud lane is cooling", async () => {
     recordFailure("caduceus", cloud.id, 429);
     recordFailure("caduceus", cloud2.id, 429);
-    await expect(harness().runLane("nimbus")("user")).rejects.toThrow(/candidates cooling/);
+    await expect(harness().runLane("nimbus")("user")).rejects.toThrow(
+      /candidates cooling/,
+    );
   });
 
   it("stops at the Nimbus retry budget without selecting local", async () => {
     process.env.OFFICINA_CLOUD_RETRIES = "1";
     const h = harness();
-    await expect(h.runLane("nimbus")("retry", "continue", { state: { cloudRetries: 1, turnsOnTier: 1 },
-      failed: { model: cloud, message: { errorMessage: "429 model_cooldown" } },
-    })).rejects.toThrow(/Nimbus: cloud retry budget exhausted/);
+    await expect(
+      h.runLane("nimbus")("retry", "continue", {
+        state: { cloudRetries: 1, turnsOnTier: 1 },
+        failed: {
+          model: cloud,
+          message: { errorMessage: "429 model_cooldown" },
+        },
+      }),
+    ).rejects.toThrow(/Nimbus: cloud retry budget exhausted/);
   });
 
   it("dies loudly when no free lane fits — never falls back to local", async () => {
     const h = harness({ tokens: 2_000_000 }); // fits no mock lane
-    await expect(h.runLane("nimbus")("user")).rejects.toThrow(/no free cloud lane/);
+    await expect(h.runLane("nimbus")("user")).rejects.toThrow(
+      /no free cloud lane/,
+    );
   });
 });
 
@@ -569,10 +786,13 @@ describe("nimbus lane health (gateway-marked endpoints)", () => {
     engine.up = true;
     engine.busy = false;
     process.env.OFFICINA_RESILIENT_DEFAULT = "1";
-    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK = "caduceus/test-model,caduceus/second-model";
-    process.env.OFFICINA_PROVIDER_HEALTH_FILE = "/tmp/officina-nimbus-health-test.json";
+    process.env.OFFICINA_OVERFLOW_CLOUD_FALLBACK =
+      "caduceus/test-model,caduceus/second-model";
+    process.env.OFFICINA_PROVIDER_HEALTH_FILE =
+      "/tmp/officina-nimbus-health-test.json";
     process.env.OFFICINA_ROUTE_LEDGER_DIR = join(testRegistry, "ledger");
-    process.env.OFFICINA_ROUTING_PROFILE_FILE = "/tmp/officina-nimbus-profile-test";
+    process.env.OFFICINA_ROUTING_PROFILE_FILE =
+      "/tmp/officina-nimbus-profile-test";
     process.env.OFFICINA_FREE_DAILY_TOKENS = "2000000";
     process.env.OFFICINA_FREE_MONTHLY_TOKENS = "40000000";
     rmSync("/tmp/officina-nimbus-health-test.json", { force: true });
@@ -593,7 +813,10 @@ describe("nimbus lane health (gateway-marked endpoints)", () => {
     laneHealthState.hardDown = new Set(["test-model"]);
     const h = harness();
     const route = await h.runLane("nimbus")("user");
-    expect(route.model).toMatchObject({ provider: "caduceus", id: "second-model" });
+    expect(route.model).toMatchObject({
+      provider: "caduceus",
+      id: "second-model",
+    });
   });
 
   it("demotes a gateway-backoff lane behind healthy ones", async () => {
@@ -618,9 +841,11 @@ beforeEach(() => {
   process.env.OFFICINA_ROUTE_LEDGER_DIR = join(testRegistry, "ledger");
 });
 afterEach(() => {
-  if (originalRegistry === undefined) delete process.env.OFFICINA_ROUTING_REGISTRY_DIR;
+  if (originalRegistry === undefined)
+    delete process.env.OFFICINA_ROUTING_REGISTRY_DIR;
   else process.env.OFFICINA_ROUTING_REGISTRY_DIR = originalRegistry;
-  if (originalLedger === undefined) delete process.env.OFFICINA_ROUTE_LEDGER_DIR;
+  if (originalLedger === undefined)
+    delete process.env.OFFICINA_ROUTE_LEDGER_DIR;
   else process.env.OFFICINA_ROUTE_LEDGER_DIR = originalLedger;
   rmSync(testRegistry, { recursive: true, force: true });
 });
@@ -726,7 +951,12 @@ describe("continuation stick", () => {
     expect(route.model.provider).toBe("llamacpp");
   });
 
-  const localPrev = { provider: "llamacpp", id: "Lapis Occultus", api: "llamacpp", contextWindow: 262144 };
+  const localPrev = {
+    provider: "llamacpp",
+    id: "Lapis Occultus",
+    api: "llamacpp",
+    contextWindow: 262144,
+  };
 
   it("nimbus re-decides off a local leftover (cloud-first)", async () => {
     const h = harness();
@@ -741,7 +971,10 @@ describe("continuation stick", () => {
     const route = await h.runLane("nimbus")("continuation", "work", {
       previous: { model: cloud, thinkingLevel: "off" },
     });
-    expect(route.model).toMatchObject({ provider: "caduceus", id: "test-model" });
+    expect(route.model).toMatchObject({
+      provider: "caduceus",
+      id: "test-model",
+    });
   });
 
   it("lapis leaves a contended local leftover", async () => {

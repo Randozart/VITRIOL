@@ -392,6 +392,8 @@ export function getEngineSnapshot(): EngineSnapshot {
 export interface AdmissionProbe {
   /** True when /slots answered and at least one slot is processing. */
   anyBusy: boolean;
+  /** Slots reported as processing by this probe (2026-12-24, 4-slot router). */
+  busyCount: number;
   /** Slots reported by this probe (0 when it failed). */
   slotCount: number;
   /** Largest reported per-slot window, in tokens. */
@@ -413,12 +415,18 @@ export interface AdmissionProbe {
 export async function probeAdmission(timeoutMs = 250): Promise<AdmissionProbe> {
   const base = state.base || process.env.VITRIOL_BASE_URL || DEFAULT_ENDPOINT;
   const out = await fetchText(`${base.replace(/\/$/, "")}/slots`, timeoutMs);
-  if (out.kind !== "ok") return { anyBusy: false, slotCount: 0, ok: false };
+  if (out.kind !== "ok")
+    return { anyBusy: false, busyCount: 0, slotCount: 0, ok: false };
   const slots = parseSlots(out.text);
-  if (slots.length === 0) return { anyBusy: false, slotCount: 0, ok: false };
-  const contextWindow = Math.max(...slots.map((slot) => slot.contextWindow ?? 0));
+  if (slots.length === 0)
+    return { anyBusy: false, busyCount: 0, slotCount: 0, ok: false };
+  const contextWindow = Math.max(
+    ...slots.map((slot) => slot.contextWindow ?? 0),
+  );
+  const busyCount = slots.filter((s) => s.busy).length;
   return {
-    anyBusy: slots.some((s) => s.busy),
+    anyBusy: busyCount > 0,
+    busyCount,
     ...(contextWindow > 0 ? { contextWindow } : {}),
     slotCount: slots.length,
     ok: true,

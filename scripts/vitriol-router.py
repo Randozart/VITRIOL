@@ -1,0 +1,1070 @@
+#!/usr/bin/env python3
+"""VITRIOL 4-slot front-door router.
+
+Plan: .opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md
+
+Listens on the loopback endpoint clients already use (default 127.0.0.1:8279) and
+routes completion requests across several vitriol-server upstreams, each with
+its own parallel slots (GPU1 fast engine, GPU0 SM-capped engine):
+
+  * new sessions prefer the fast upstream's free slots (priority order)
+  * a session keeps the (upstream, slot) it was using: the request is sent with
+    llama-server's explicit `id_slot` body field, which pins the slot, and a
+    busy slot queues the task there (per-slot FIFO) without touching its KV
+  * spill to a lower-priority (capped) upstream only when every fast slot is
+    busy and the estimated prompt is small enough (spill_max_tokens)
+  * transparent HTTP/SSE proxy; aggregated /health, /slots, /metrics, /props,
+    /v1/models ; observability at GET /router/status and a decision log file
+
+Stdlib only (Python 3.11+; uses tomllib).
+"""
+
+import argparse
+import collections
+import dataclasses
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import signal
+import threading
+import time
+import tomllib
+import urllib.parse
+from typing import Any, Mapping, Optional
+
+# ---------------------------------------------------------------------------
+# config
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class UpstreamConfig:
+    name: str
+    url: str
+    priority: int = 0
+
+    @property
+    def host(self) -> str:
+        return urllib.parse.urlsplit(self.url).hostname or "127.0.0.1"
+
+    @property
+    def port(self) -> int:
+        u = urllib.parse.urlsplit(self.url)
+        return u.port or (443 if u.scheme == "https" else 80)
+
+
+@dataclasses.dataclass
+class RouterConfig:
+    host: str = "127.0.0.1"
+    port: int = 8279
+    probe_ms: int = 500
+    session_ttl_s: int = 1800
+    max_sessions: int = 256
+    spill_max_tokens: int = 16384
+    log_file: str = ""
+    upstreams: list[UpstreamConfig] = dataclasses.field(default_factory=list)
+
+    def sorted_upstreams(self) -> list[UpstreamConfig]:
+        return sorted(self.upstreams, key=lambda u: (u.priority, u.name))
+
+
+def load_config(path: str, port_override: Optional[int] = None) -> RouterConfig:
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    r = data.get("router", {})
+    ups = [
+        UpstreamConfig(
+            name=str(u.get("name") or f"up{idx}"),
+            url=str(u["url"]).rstrip("/"),
+            priority=int(u.get("priority", idx)),
+        )
+        for idx, u in enumerate(data.get("upstream", []))
+    ]
+    if not ups:
+        raise ValueError(f"{path}: no [[upstream]] entries")
+    log_cfg = data.get("log", {})
+    cfg = RouterConfig(
+        host=str(r.get("host", "127.0.0.1")),
+        port=int(r.get("port", 8279)),
+        probe_ms=max(50, int(r.get("probe_ms", 500))),
+        session_ttl_s=max(1, int(r.get("session_ttl_s", 1800))),
+        max_sessions=max(1, int(r.get("max_sessions", 256))),
+        spill_max_tokens=max(0, int(r.get("spill_max_tokens", 16384))),
+        log_file=str(log_cfg.get("file", "")),
+        upstreams=ups,
+    )
+    if port_override is not None:
+        cfg.port = port_override
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# pure helpers (unit-tested, no I/O)
+# ---------------------------------------------------------------------------
+
+SESSION_HEADERS = (
+    "x-vitriol-session",
+    "x-session-id",
+    "x-codex-session-id",
+    "x-openai-session-id",
+    "x-codex-thread-id",
+    "session_id",
+)
+
+COMPLETION_PATHS = {
+    "/completion",
+    "/infill",
+    "/v1/completions",
+    "/v1/chat/completions",
+    "/v1/responses",
+}
+
+RATE_GAUGES = {
+    "llamacpp:prompt_tokens_seconds": (
+        "llamacpp:prompt_tokens_total",
+        "llamacpp:prompt_seconds_total",
+    ),
+    "llamacpp:predicted_tokens_seconds": (
+        "llamacpp:tokens_predicted_total",
+        "llamacpp:tokens_predicted_seconds_total",
+    ),
+    "vitriol:prompt_tokens_seconds": (
+        "vitriol:prompt_tokens_total",
+        "vitriol:prompt_seconds_total",
+    ),
+    "vitriol:predicted_tokens_seconds": (
+        "vitriol:tokens_predicted_total",
+        "vitriol:tokens_predicted_seconds_total",
+    ),
+}
+
+
+def header_session_key(header_get, names=SESSION_HEADERS) -> Optional[str]:
+    """Session id from a client session header, if the client sends one."""
+    for name in names:
+        value = header_get(name)
+        if value:
+            value = value.strip()
+            if value:
+                return "hdr:" + value
+    return None
+
+
+def prompt_prefix_payload(body: Any) -> Any:
+    """The session-defining head of a request (stable as the conversation grows).
+
+    The first system/developer message plus the first non-system message (chat),
+    instructions + first input item (Responses), or the first part of the prompt
+    (native completion). Appended turns never change these bytes.
+    """
+    if not isinstance(body, dict):
+        return None
+    if isinstance(body.get("messages"), list):
+        msgs = [m for m in body["messages"] if isinstance(m, dict)]
+        sys_msgs = [m for m in msgs if m.get("role") in ("system", "developer")]
+        other = [m for m in msgs if m.get("role") not in ("system", "developer")]
+        take = ([sys_msgs[0]] if sys_msgs else []) + ([other[0]] if other else [])
+        if not take:
+            return None
+        return {"messages": take}
+    if "input" in body:
+        instr = body.get("instructions")
+        inp = body.get("input")
+        if isinstance(inp, str):
+            return {"instructions": instr, "input": inp[:2048]}
+        if isinstance(inp, list):
+            first = next(
+                (
+                    x
+                    for x in inp
+                    if isinstance(x, dict)
+                    and x.get("role") in ("user", "system", "developer")
+                ),
+                inp[0] if inp else None,
+            )
+            if first is None:
+                return None
+            return {"instructions": instr, "input": first}
+        return None
+    if "prompt" in body:
+        prompt = body.get("prompt")
+        if isinstance(prompt, str):
+            return {"prompt": prompt[:2048]}
+        return {"prompt": prompt}
+    return None
+
+
+def prefix_session_key(body: Any) -> Optional[str]:
+    """Hash of the canonical session head (first system + first user turn)."""
+    payload = prompt_prefix_payload(body)
+    if payload is None:
+        return None
+    try:
+        raw = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+    if not raw:
+        return None
+    return "pfx:" + hashlib.sha256(raw[:16384]).hexdigest()[:16]
+
+
+def session_key(header_get, body: Any) -> str:
+    return header_session_key(header_get) or prefix_session_key(body) or "anon"
+
+
+def estimate_tokens(body: Any) -> int:
+    """Rough prompt size (chars/4) for spill decisions."""
+    if not isinstance(body, dict):
+        return 0
+    texts: list[str] = []
+
+    def collect(x: Any) -> None:
+        if isinstance(x, str):
+            texts.append(x)
+        elif isinstance(x, list):
+            for item in x:
+                collect(item)
+        elif isinstance(x, dict):
+            for key in ("content", "text", "input", "instructions", "prompt"):
+                if key in x:
+                    collect(x[key])
+
+    if "messages" in body:
+        collect(body["messages"])
+    elif "input" in body:
+        collect(body.get("instructions"))
+        collect(body["input"])
+    elif "prompt" in body:
+        collect(body["prompt"])
+    if not texts:
+        return 0
+    return max(1, sum(len(t) for t in texts) // 4)
+
+
+@dataclasses.dataclass
+class UpstreamView:
+    name: str
+    priority: int
+    up: bool
+    slots: list[dict]  # last /slots answer (possibly stale while down)
+
+
+@dataclasses.dataclass
+class Decision:
+    upstream: str
+    slot: int
+    reason: str  # affinity | free-fast | spill | queue
+    affinity: bool
+
+
+def _slot_ids(view: UpstreamView) -> Optional[set[int]]:
+    if not view.slots:
+        return None
+    return {int(s.get("id", i)) for i, s in enumerate(view.slots)}
+
+
+def choose_route(
+    session: Optional[str],
+    views: list[UpstreamView],
+    affinity: Mapping[str, tuple[str, int, float]],
+    slot_assigned: Mapping[tuple[str, int], float],
+    now: float,
+    est_tokens: int,
+    ttl_s: float,
+    spill_max_tokens: int,
+) -> Optional[Decision]:
+    """Pure routing decision (plan I3-I5). None = no upstream healthy."""
+    by_name = {v.name: v for v in views}
+
+    # 1. affinity: stick to the session's (upstream, slot) while healthy
+    if session is not None:
+        entry = affinity.get(session)
+        if entry is not None:
+            name, slot, last_used = entry
+            view = by_name.get(name)
+            ids = _slot_ids(view) if view is not None else None
+            if (
+                view is not None
+                and view.up
+                and (now - last_used) <= ttl_s
+                and (ids is None or slot in ids)
+            ):
+                return Decision(name, slot, "affinity", True)
+
+    ordered = sorted(views, key=lambda v: (v.priority, v.name))
+    any_higher_up = [v for v in ordered if v.up]
+
+    # 2. new session: first upstream (by priority) with a free slot
+    for view in ordered:
+        if not view.up:
+            continue
+        if view.priority >= 1 and est_tokens > spill_max_tokens:
+            # do not cold-prefill a big prompt on a capped upstream while any
+            # faster upstream is still alive (wait for it instead)
+            if any(o.up and o.priority < view.priority for o in ordered):
+                continue
+        free = [s for s in view.slots if not s.get("is_processing")]
+        if not free:
+            continue
+        pick = min(
+            free,
+            key=lambda s: (
+                int(s.get("n_prompt_tokens") or 0),
+                float(slot_assigned.get((view.name, int(s.get("id", 0))), 0.0)),
+                int(s.get("id", 0)),
+            ),
+        )
+        slot = int(pick.get("id", 0))
+        return Decision(
+            view.name, slot, "free-fast" if view.priority == 0 else "spill", False
+        )
+
+    # 3. everything busy: queue on the highest-priority healthy upstream (LRU slot)
+    if not any_higher_up:
+        return None
+    view = any_higher_up[0]
+    if view.slots:
+        pick = min(
+            view.slots,
+            key=lambda s: (
+                float(slot_assigned.get((view.name, int(s.get("id", 0))), 0.0)),
+                int(s.get("id", 0)),
+            ),
+        )
+        slot = int(pick.get("id", 0))
+    else:
+        slot = 0
+    return Decision(view.name, slot, "queue", False)
+
+
+def merge_slots(views: list[UpstreamView]) -> list[dict]:
+    """Merged /slots: global ids ordered by priority, upstream fields kept."""
+    out: list[dict] = []
+    gid = 0
+    for view in sorted(views, key=lambda v: (v.priority, v.name)):
+        if not view.up:
+            continue
+        for slot in view.slots:
+            item = dict(slot)
+            local = slot.get("id", gid)
+            item["id"] = gid
+            item["upstream"] = view.name
+            item["upstream_slot"] = local
+            gid += 1
+            out.append(item)
+    return out
+
+
+_SAMPLE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+(\S+)")
+
+
+@dataclasses.dataclass
+class _Metric:
+    value: float
+    kind: str  # counter | gauge
+    help: str = ""
+    labels: str = ""
+
+
+def _parse_metrics(
+    text: str,
+    acc: dict[tuple[str, str], _Metric],
+    helps: dict[str, str],
+    types: dict[str, str],
+) -> None:
+    for line in text.splitlines():
+        if line.startswith("# HELP "):
+            parts = line.split(" ", 3)
+            if len(parts) >= 4:
+                helps.setdefault(parts[2], parts[3])
+            continue
+        if line.startswith("# TYPE "):
+            parts = line.split(" ", 3)
+            if len(parts) >= 4:
+                types[parts[2]] = parts[3].strip()
+            continue
+        if not line or line.startswith("#"):
+            continue
+        m = _SAMPLE_RE.match(line)
+        if not m:
+            continue
+        name, labels, raw = m.group(1), m.group(2) or "", m.group(3)
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        key = (name, labels)
+        mtype = types.get(
+            name, "counter" if name.endswith(("_total", "_sum", "_count")) else "gauge"
+        )
+        prev = acc.get(key)
+        is_sum = (
+            mtype == "counter"
+            or name.endswith(("_total", "_sum", "_count"))
+            or name.startswith(("llamacpp:requests_", "vitriol:requests_"))
+        )
+        if prev is None:
+            acc[key] = _Metric(
+                value=value, kind=mtype, help=helps.get(name, ""), labels=labels
+            )
+        elif is_sum:
+            acc[key].value += value
+        else:
+            acc[key].value = max(acc[key].value, value)
+
+
+def merge_metrics(texts: list[str]) -> str:
+    """Aggregate prometheus texts from the upstream engines (plan I6).
+
+    counters (_total/_sum/_count or TYPE counter) -> sum; the throughput gauges
+    (prompt/predicted tokens_seconds) -> recomputed from the summed counters;
+    requests_processing/deferred -> sum; other gauges -> max.
+    """
+    acc: dict[tuple[str, str], _Metric] = {}
+    helps: dict[str, str] = {}
+    types: dict[str, str] = {}
+    for text in texts:
+        _parse_metrics(text, acc, helps, types)
+
+    # recompute throughput gauges from summed counters
+    for rate_name, (num_name, den_name) in RATE_GAUGES.items():
+        nums = [m.value for (n, _), m in acc.items() if n == num_name]
+        dens = [m.value for (n, _), m in acc.items() if n == den_name]
+        if nums and dens:
+            total_den = sum(dens)
+            rate = (sum(nums) / total_den) if total_den > 0 else 0.0
+            for key in list(acc):
+                if key[0] == rate_name:
+                    acc[key].value = rate
+
+    lines: list[str] = []
+    emitted_types: set[str] = set()
+    emitted_help: set[str] = set()
+    for (name, labels), metric in sorted(acc.items()):
+        if name not in emitted_types:
+            emitted_types.add(name)
+            lines.append(f"# TYPE {name} {metric.kind}")
+        if name in helps and name not in emitted_help:
+            emitted_help.add(name)
+            lines.append(f"# HELP {name} {helps[name]}")
+        val = metric.value
+        lines.append(
+            f"{name}{labels} {val:.6g}"
+            if val != int(val)
+            else f"{name}{labels} {int(val)}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# runtime state
+# ---------------------------------------------------------------------------
+
+
+class RouterState:
+    def __init__(self, cfg: RouterConfig):
+        self.cfg = cfg
+        self.lock = threading.RLock()
+        self.up: dict[str, bool] = {u.name: False for u in cfg.upstreams}
+        self.slots: dict[str, list[dict]] = {u.name: [] for u in cfg.upstreams}
+        self.last_ok: dict[str, float] = {u.name: 0.0 for u in cfg.upstreams}
+        self.affinity: dict[str, tuple[str, int, float]] = {}
+        self.slot_assigned: dict[tuple[str, int], float] = {}
+        self.routed: dict[tuple[str, int], int] = collections.defaultdict(int)
+        self.affinity_hits = 0
+        self.spills = 0
+        self.failovers = 0
+        self.decisions: collections.deque = collections.deque(maxlen=50)
+        self._log_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._probe_thread: Optional[threading.Thread] = None
+
+    # -- upstream probing ------------------------------------------------
+
+    def _fetch_slots(
+        self, up: UpstreamConfig, timeout: float = 1.0
+    ) -> Optional[list[dict]]:
+        try:
+            conn = http.client.HTTPConnection(up.host, up.port, timeout=timeout)
+            conn.request("GET", "/slots", headers={"Accept-Encoding": "identity"})
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+            if resp.status != 200:
+                return None
+            data = json.loads(body.decode("utf-8", "replace"))
+            if isinstance(data, dict):
+                data = data.get("slots", [])
+            if not isinstance(data, list):
+                return None
+            return data
+        except Exception:
+            return None
+
+    def probe_once(self) -> None:
+        now = time.time()
+        for up in self.cfg.upstreams:
+            slots = self._fetch_slots(up)
+            with self.lock:
+                if slots is not None:
+                    self.up[up.name] = True
+                    self.last_ok[up.name] = now
+                    self.slots[up.name] = slots
+                else:
+                    self.up[up.name] = False
+
+    def start_probe(self) -> None:
+        def loop() -> None:
+            while not self._stop.is_set():
+                self.probe_once()
+                self._stop.wait(self.cfg.probe_ms / 1000.0)
+
+        self._stop.clear()
+        self._probe_thread = threading.Thread(
+            target=loop, name="vitriol-router-probe", daemon=True
+        )
+        self._probe_thread.start()
+
+    def stop_probe(self) -> None:
+        self._stop.set()
+
+    def views(self) -> list[UpstreamView]:
+        with self.lock:
+            return [
+                UpstreamView(
+                    u.name, u.priority, self.up[u.name], list(self.slots[u.name])
+                )
+                for u in self.cfg.upstreams
+            ]
+
+    # -- routing ---------------------------------------------------------
+
+    def route_completion(
+        self, key: str, est_tokens: int, explicit_global: Optional[int]
+    ) -> Optional[tuple[UpstreamConfig, int, Decision]]:
+        now = time.time()
+        with self.lock:
+            views = [
+                UpstreamView(
+                    u.name, u.priority, self.up[u.name], list(self.slots[u.name])
+                )
+                for u in self.cfg.upstreams
+            ]
+            # lazily probe when everything looks down (fast recovery)
+            if not any(v.up for v in views):
+                pass
+            chosen: Optional[Decision] = None
+
+            if explicit_global is not None:
+                merged = merge_slots(views)
+                if 0 <= explicit_global < len(merged):
+                    item = merged[explicit_global]
+                    chosen = Decision(
+                        str(item["upstream"]),
+                        int(item["upstream_slot"]),
+                        "explicit",
+                        False,
+                    )
+
+            if chosen is None:
+                chosen = choose_route(
+                    key,
+                    views,
+                    self.affinity,
+                    self.slot_assigned,
+                    now,
+                    est_tokens,
+                    float(self.cfg.session_ttl_s),
+                    self.cfg.spill_max_tokens,
+                )
+                if chosen is not None and explicit_global is None:
+                    # was this an affinity hit or a failover?
+                    ent = self.affinity.get(key)
+                    if (
+                        ent is not None
+                        and ent[0] != chosen.upstream
+                        and chosen.affinity is False
+                        and not (now - ent[2] > self.cfg.session_ttl_s)
+                    ):
+                        self.failovers += 1
+
+            # explicit id_slot from a client pins that slot only
+            if chosen is None:
+                return None
+
+            if chosen.reason == "affinity":
+                self.affinity_hits += 1
+            elif chosen.reason == "spill":
+                self.spills += 1
+
+            self.affinity[key] = (chosen.upstream, chosen.slot, now)
+            self.slot_assigned[(chosen.upstream, chosen.slot)] = now
+            self.routed[(chosen.upstream, chosen.slot)] += 1
+            self._evict_sessions_locked(now)
+
+            up = next(u for u in self.cfg.upstreams if u.name == chosen.upstream)
+            self._record_decision_locked(chosen, key, est_tokens)
+            return up, chosen.slot, chosen
+
+    def _evict_sessions_locked(self, now: float) -> None:
+        ttl = float(self.cfg.session_ttl_s)
+        expired = [k for k, (_, _, last) in self.affinity.items() if now - last > ttl]
+        for k in expired:
+            self.affinity.pop(k, None)
+        while len(self.affinity) > self.cfg.max_sessions:
+            oldest = min(self.affinity.items(), key=lambda kv: kv[1][2])[0]
+            self.affinity.pop(oldest, None)
+
+    def _record_decision_locked(self, d: Decision, key: str, est_tokens: int) -> None:
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "session": key[:40],
+            "upstream": d.upstream,
+            "slot": d.slot,
+            "reason": d.reason,
+            "est_tokens": est_tokens,
+        }
+        self.decisions.append(rec)
+        if self.cfg.log_file:
+            try:
+                with self._log_lock:
+                    os.makedirs(
+                        os.path.dirname(self.cfg.log_file) or ".", exist_ok=True
+                    )
+                    with open(self.cfg.log_file, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec) + "\n")
+            except OSError:
+                pass
+
+    def status(self) -> dict:
+        now = time.time()
+        with self.lock:
+            return {
+                "upstreams": [
+                    {
+                        "name": u.name,
+                        "url": u.url,
+                        "priority": u.priority,
+                        "up": self.up[u.name],
+                        "last_ok_age_s": (now - self.last_ok[u.name])
+                        if self.last_ok[u.name]
+                        else None,
+                        "slots": self.slots[u.name],
+                    }
+                    for u in self.cfg.sorted_upstreams()
+                ],
+                "sessions": {
+                    "count": len(self.affinity),
+                    "ttl_s": self.cfg.session_ttl_s,
+                    "max": self.cfg.max_sessions,
+                },
+                "counters": {
+                    "routed": {f"{u}:{s}": n for (u, s), n in self.routed.items()},
+                    "affinity_hits": self.affinity_hits,
+                    "spills": self.spills,
+                    "failovers": self.failovers,
+                },
+                "recent": list(self.decisions),
+            }
+
+    def router_metrics_text(self) -> str:
+        with self.lock:
+            lines = [
+                "# HELP vitriol_router_upstream_up 1 when the upstream answered its last probe",
+                "# TYPE vitriol_router_upstream_up gauge",
+            ]
+            for u in self.cfg.sorted_upstreams():
+                lines.append(
+                    f'vitriol_router_upstream_up{{name="{u.name}"}} {1 if self.up[u.name] else 0}'
+                )
+            lines.append("# TYPE vitriol_router_requests_routed_total counter")
+            for (uname, slot), n in sorted(self.routed.items()):
+                lines.append(
+                    f'vitriol_router_requests_routed_total{{upstream="{uname}",slot="{slot}"}} {n}'
+                )
+            lines.append("# TYPE vitriol_router_affinity_hits_total counter")
+            lines.append(f"vitriol_router_affinity_hits_total {self.affinity_hits}")
+            lines.append("# TYPE vitriol_router_spills_total counter")
+            lines.append(f"vitriol_router_spills_total {self.spills}")
+            lines.append("# TYPE vitriol_router_failovers_total counter")
+            lines.append(f"vitriol_router_failovers_total {self.failovers}")
+        return "\n".join(lines) + "\n"
+
+    # -- aggregation -----------------------------------------------------
+
+    def merged_slots(self) -> list[dict]:
+        return merge_slots(self.views())
+
+    def first_upstream(self) -> Optional[UpstreamConfig]:
+        with self.lock:
+            for u in self.cfg.sorted_upstreams():
+                if self.up[u.name]:
+                    return u
+        return None
+
+    def refresh_if_all_down(self) -> None:
+        with self.lock:
+            any_up = any(self.up.values())
+        if not any_up:
+            self.probe_once()
+
+
+# ---------------------------------------------------------------------------
+# HTTP server
+# ---------------------------------------------------------------------------
+
+
+class RouterHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "vitriol-router/1"
+    sys_version = ""
+
+    # server.router_state is set by RouterHTTPServer
+    @property
+    def state(self) -> RouterState:
+        return self.server.router_state  # type: ignore[attr-defined]
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # noqa: ARG002
+        pass
+
+    # -- small writers ----------------------------------------------------
+
+    def _send_bytes(self, status: int, ctype: str, body: bytes) -> None:
+        self.send_response_only(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        self.close_connection = True
+
+    def _send_json(self, status: int, obj: Any) -> None:
+        self._send_bytes(
+            status,
+            "application/json",
+            json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+        )
+
+    def _send_error_json(self, status: int, message: str) -> None:
+        self._send_json(status, {"error": {"message": message, "type": "router_error"}})
+
+    def _read_body(self) -> bytes:
+        length = self.headers.get("Content-Length")
+        if not length:
+            return b""
+        try:
+            n = int(length)
+        except ValueError:
+            return b""
+        if n <= 0:
+            return b""
+        return self.rfile.read(n)
+
+    # -- dispatch ----------------------------------------------------------
+
+    def do_GET(self) -> None:
+        self._handle("GET")
+
+    def do_HEAD(self) -> None:
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        self._handle("POST")
+
+    def do_OPTIONS(self) -> None:
+        self._handle("OPTIONS")
+
+    def do_DELETE(self) -> None:
+        self._handle("DELETE")
+
+    def _handle(self, method: str) -> None:
+        split = urllib.parse.urlsplit(self.path)
+        path = split.path
+        query = split.query
+        body = self._read_body() if method in ("POST", "PUT", "PATCH") else b""
+
+        try:
+            if method == "GET" and path == "/health":
+                self._health()
+                return
+            if method == "GET" and path == "/slots":
+                self._send_json(200, self.state.merged_slots())
+                return
+            if method == "GET" and path.startswith("/slots/"):
+                self._slot_get(path)
+                return
+            if method == "POST" and path.startswith("/slots/"):
+                self._slot_action(path, query, body)
+                return
+            if method == "GET" and path == "/metrics":
+                self._metrics()
+                return
+            if method == "GET" and path == "/router/status":
+                self._send_json(200, self.state.status())
+                return
+            if method == "GET" and path in ("/props", "/v1/models"):
+                up = self.state.first_upstream()
+                if up is None:
+                    self.state.refresh_if_all_down()
+                    up = self.state.first_upstream()
+                if up is None:
+                    self._send_error_json(503, "no upstream available")
+                    return
+                self._proxy(up, method, self.path, body)
+                return
+            if method == "POST" and path in COMPLETION_PATHS:
+                self._completion(path, query, body)
+                return
+            # everything else: first healthy upstream, unchanged
+            up = self.state.first_upstream()
+            if up is None:
+                self.state.refresh_if_all_down()
+                up = self.state.first_upstream()
+            if up is None:
+                self._send_error_json(502, "no upstream available")
+                return
+            self._proxy(up, method, self.path, body)
+        except Exception as exc:  # fail closed with a visible error, never hang
+            try:
+                self._send_error_json(500, f"router error: {exc}")
+            except Exception:
+                pass
+
+    # -- local endpoints ---------------------------------------------------
+
+    def _health(self) -> None:
+        views = self.state.views()
+        if any(v.up for v in views):
+            self._send_json(200, {"status": "ok"})
+        else:
+            self._send_error_json(503, "no upstream available")
+
+    def _slot_get(self, path: str) -> None:
+        try:
+            gid = int(path.rsplit("/", 1)[1])
+        except ValueError:
+            self._send_error_json(404, "unknown slot")
+            return
+        merged = self.state.merged_slots()
+        for item in merged:
+            if item.get("id") == gid:
+                self._send_json(200, item)
+                return
+        self._send_error_json(404, "unknown slot")
+
+    def _slot_action(self, path: str, query: str, body: bytes) -> None:
+        try:
+            gid = int(path.rsplit("/", 1)[1])
+        except ValueError:
+            self._send_error_json(404, "unknown slot")
+            return
+        merged = self.state.merged_slots()
+        item = next((m for m in merged if m.get("id") == gid), None)
+        if item is None:
+            self._send_error_json(404, "unknown slot")
+            return
+        up = next(
+            (u for u in self.state.cfg.upstreams if u.name == item["upstream"]), None
+        )
+        if up is None:
+            self._send_error_json(404, "unknown upstream")
+            return
+        target = f"/slots/{item['upstream_slot']}" + (f"?{query}" if query else "")
+        self._proxy(up, self.command, target, body)
+
+    def _metrics(self) -> None:
+        texts: list[str] = []
+        for up in self.state.cfg.sorted_upstreams():
+            if not self.state.up.get(up.name):
+                continue
+            try:
+                conn = http.client.HTTPConnection(up.host, up.port, timeout=2.0)
+                conn.request("GET", "/metrics", headers={"Accept-Encoding": "identity"})
+                resp = conn.getresponse()
+                data = resp.read()
+                conn.close()
+                if resp.status == 200:
+                    texts.append(data.decode("utf-8", "replace"))
+            except Exception:
+                continue
+        merged = merge_metrics(texts)
+        merged += self.state.router_metrics_text()
+        self._send_bytes(200, "text/plain; version=0.0.4", merged.encode("utf-8"))
+
+    # -- completion routing ------------------------------------------------
+
+    def _completion(self, path: str, query: str, body: bytes) -> None:
+        try:
+            obj = json.loads(body.decode("utf-8")) if body else {}
+        except (ValueError, UnicodeDecodeError):
+            self._send_error_json(400, "invalid JSON body")
+            return
+        if not isinstance(obj, dict):
+            self._send_error_json(400, "JSON body must be an object")
+            return
+
+        key = session_key(self.headers.get, obj)
+        est = estimate_tokens(obj)
+
+        explicit: Optional[int] = None
+        raw_explicit = obj.get("id_slot")
+        if isinstance(raw_explicit, int) and raw_explicit >= 0:
+            explicit = raw_explicit
+
+        route = self.state.route_completion(key, est, explicit)
+        if route is None:
+            self.state.refresh_if_all_down()
+            route = self.state.route_completion(key, est, explicit)
+        if route is None:
+            self._send_error_json(502, "no upstream available")
+            return
+        up, slot, _decision = route
+
+        obj["id_slot"] = slot
+        new_body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        target = path + (f"?{query}" if query else "")
+        self._proxy(up, "POST", target, new_body)
+
+    # -- raw streaming proxy ----------------------------------------------
+
+    def _proxy(self, up: UpstreamConfig, method: str, target: str, body: bytes) -> None:
+        hop = {
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+            "content-length",
+            "host",
+            "accept-encoding",
+        }
+        headers: dict[str, str] = {}
+        for k, v in self.headers.items():
+            if k.lower() in hop:
+                continue
+            headers[k] = v
+        headers["Accept-Encoding"] = "identity"
+        if body or method in ("POST", "PUT", "PATCH"):
+            headers["Content-Length"] = str(len(body))
+
+        conn = http.client.HTTPConnection(up.host, up.port, timeout=3.0)
+        try:
+            conn.request(method, target, body=body or None, headers=headers)
+            resp = conn.getresponse()
+        except Exception as exc:
+            conn.close()
+            # upstream just died: mark down and try the next healthy one once
+            with self.state.lock:
+                self.state.up[up.name] = False
+            self._send_error_json(502, f"upstream {up.name} failed: {exc}")
+            return
+
+        try:
+            self.send_response_only(resp.status, resp.reason)
+            skip = {
+                "connection",
+                "keep-alive",
+                "proxy-authenticate",
+                "proxy-authorization",
+                "te",
+                "trailer",
+                "transfer-encoding",
+                "upgrade",
+                "content-length",
+            }
+            for k, v in resp.getheaders():
+                if k.lower() in skip:
+                    continue
+                self.send_header(k, v)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            if method == "HEAD":
+                return
+            while True:
+                chunk = (
+                    resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
+                )
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    # client went away: abort upstream so the engine cancels
+                    break
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+class RouterHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, cfg: RouterConfig, state: RouterState):
+        self.router_state = state
+        self.router_cfg = cfg
+        super().__init__((cfg.host, cfg.port), RouterHandler)
+
+
+def make_server(cfg: RouterConfig, start_probe: bool = True) -> RouterHTTPServer:
+    state = RouterState(cfg)
+    state.probe_once()
+    if start_probe:
+        state.start_probe()
+    return RouterHTTPServer(cfg, state)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="VITRIOL 4-slot front-door router")
+    ap.add_argument("--config", default=os.path.expanduser("~/.vitriol/router.toml"))
+    ap.add_argument("--port", type=int, default=None)
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config, args.port)
+    server = make_server(cfg)
+    stop = threading.Event()
+
+    def on_sig(_signum, _frame):
+        stop.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, on_sig)
+    signal.signal(signal.SIGINT, on_sig)
+
+    print(
+        f"vitriol-router listening on http://{cfg.host}:{server.server_address[1]} -> "
+        + ", ".join(
+            f"{u.name} {u.url} (p{u.priority})" for u in cfg.sorted_upstreams()
+        ),
+        flush=True,
+    )
+    try:
+        server.serve_forever(poll_interval=0.25)
+    finally:
+        server.server_close()
+        server.router_state.stop_probe()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -362,6 +362,31 @@ no physical-residency claim. Publicv9/currentvoice/20B restored within the appro
 window; no runtime/profile/home-PC changes. See .opencode/plans/ptl-memory-final-
 prime-2026-11-18.md; Avatar owns tested private code/evidence.0auto employeehours.
 
+## Anchored summary — 2026-12-24 18:25
+
+4-slot VITRIOL hardening landed on `main` (`41904ea` gallocr fail-closed + pool
+bound, `e3783b2` launcher pool arithmetic, `bc232e1` banded attention any cell
+layout, `e5623cd` W4 hygiene; dream branch fast-forwarded). Two crashes/OMEs
+root-caused from cores: (1) `ggml_gallocr_alloc_graph` SEGV when a failed
+re-reserve left `galloc->buffers[0] == NULL` while placements were already
+written (ignored reserve return in `ggml_backend_sched_alloc_splits`) — now
+fail-closed, regression `test_sched_reserve_failure_no_segv`; (2) deep prefill
+OOM (3.3 GiB CUDA reserve at 66k) because unified-pool cell index != position
+disabled the banded path and fell to dense `kq_b` — fixed via `cell_start`
+offset + `pos_q`/`pos_kv` inputs (`scripts/test-banded-unified.sh` passes,
+live 8279 prefilled 66,004 tokens at 288 t/s).
+
+Live: GPU1 lane 8279 `c=368640 par=2 slots=184320 kvc=65536 ckpts=8` (10,722
+MiB used / 1,210 free); GPU0 lane 8280 same window `kvc=32768 smcap=0.65`
+(10,818 used / 1,115 free); MemAvailable ~23.7 GiB. Both blessed 18:20.
+W4: per-HOME log, StartLimit 300s/3, gpu0 units point at main, Officina
+background lane → 8280 (`VITRIOL_BG_BASE_URL`). Operator step pending: sudo
+`scripts/install-dream-units.sh` + daemon-reload/restarts to install the new
+units/StartLimit drop-in and drop `kv-per-slot.conf` (the launcher now emits
+`--kv-unified-per-slot`). Plan:
+`.opencode/plans/2026-12-24-1603-4slot-hardening-plan.md`; report
+`.opencode/plans/2026-12-24-1830-4slot-hardening-report.md`.
+
 ## Anchored summary — 2026-12-24 15:07
 
 Dream engine (branch `dream-inference-engine`, worktree `/home/randozart/Desktop/Projects/VITRIOL-dreams`,

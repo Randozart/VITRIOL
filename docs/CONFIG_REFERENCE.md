@@ -191,9 +191,9 @@ physical GPU to a fraction of the device's SMs via a CUDA **green context**
 (`cuDevSmResourceSplitByCount` + `cuGreenCtxCreate`, driver API; on sm_86 the
 partition rounds to a multiple of 2 SMs). Purpose: display-safe background tier —
 an engine sharing its GPU with the compositor (kwin) can use at most `f` of the
-SMs, leaving the rest free for frame work. Dream-branch feature
-(`dream-inference-engine`, worktree `VITRIOL-dreams`); the mainline engine ignores
-the key.
+SMs, leaving the rest free for frame work. Promoted to `main` 2026-12-24
+(was `dream-inference-engine` / `VITRIOL-dreams`); `VITRIOL_GPU_SM_CAP` is
+unset (= 1.0) on the GPU1 daily lane.
 
 - Launcher: `[server] sm_cap = 0.65` → exports `VITRIOL_GPU_SM_CAP=0.65` on serve
   (only when ≠ `1.0`); fingerprint token `smcap=0.65` (emitted only when ≠ 1.0,
@@ -209,6 +209,46 @@ the key.
 - Evidence (2026-12-24, Kintsugi-Inkling-2-Mini, display-owning GPU0, cap 0.65):
   33.26 t/s engine-side decode over 256 tokens, e2e bench 8.34 vs 11.11 t/s uncapped,
   compositor unaffected, no aborts.
+
+## `slot_context` (`[server]` config key) and the unified-KV pool arithmetic (2026-12-24)
+
+With `--kv-unified` (the launcher always passes it) the engine's `-c` is the
+**total KV pool across slots** (`cparams.n_ctx_seq = n_ctx`) and `--kv-unified-per-slot N`
+caps the per-slot admission window. `[server] slot_context = N` is that per-slot
+window:
+
+- launcher emits `-c (parallel * slot_context)` (pool) and `--kv-unified-per-slot
+  slot_context`; primary flag/env: `--kv-unified-per-slot` / `LLAMA_ARG_KV_UNIFIED_PER_SLOT`
+- unset `slot_context`: argv is unchanged from the legacy behaviour (`-c context`,
+  no cap) — legacy profiles keep their exact flags
+- fingerprint: `c=` is the `-c` pool; `slots=` is the per-slot window (e.g. daily
+  lane `c=368640 par=2 slots=184320` — two 184,320-token slots)
+- engine refuses to boot (`load_model` error) when
+  `n_parallel * n_ctx_capped > llama_n_ctx()` (kv_unified + per-slot cap set),
+  so an over-subscribed pool can no longer start silently
+
+Daily-lane settings (2026-12-24): `context = 184320`, `slot_context = 184320`,
+`parallel = 2`, `vram_cells = 65536` (GPU1; the host tier holds the rest).
+`ctx_checkpoints = 8` on the daily lane (one checkpoint ≈ 48.7 MiB host;
+8 × 8,192 = 65,536 tokens of in-session overshoot cover).
+
+Related hardening shipped 2026-12-24:
+- `ggml_gallocr_reserve_n` failure now fails closed (no SEGV on a NULL buffer
+  placement; regression test `test_sched_reserve_failure_no_segv` in
+  `engine/tests/test-alloc.cpp`).
+- Banded attention works for any unified-pool cell layout (contiguous run offset
+  `cell_start == position 0's cell`; otherwise the banded op's explicit
+  `pos_q`/`pos_kv` inputs). Regression: `scripts/test-banded-unified.sh`.
+- Per-HOME engine log: a lane with an isolated `HOME` (e.g. `vitriol-gpu0`)
+  writes `$HOME/.vitriol/logs/vitriol_gen.log`; the main lane keeps
+  `/tmp/opencode/vitriol_gen.log` (TUI readers). `COPULA_LOG_DIR` still overrides.
+- Crash-loop containment: `StartLimitIntervalSec=300` / `StartLimitBurst=3`
+  (`scripts/systemd/vitriol-server.service.d/startlimit.conf` + gpu0 unit).
+- Officina background lane (patch reviewer) honours `VITRIOL_BG_BASE_URL`
+  (`~/.vitriol/officina/env` sets it to `http://127.0.0.1:8280` — the GPU0 tier).
+- Unit install / refresh: `scripts/install-dream-units.sh` (sudo; installs the
+  StartLimit drop-in + gpu0 units + polkit rule; removes the superseded
+  `kv-per-slot.conf` env drop-in).
 
 ## Recommended Configs by Use Case
 

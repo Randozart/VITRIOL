@@ -133,12 +133,15 @@ The Dashboard uses one visual encoding per fact instead of prose cards:
   `context_pct` (120 samples / ~4 min at 2 s polls; idle pushes 0 for rates
   and keeps context while the inactive trace stays dimmed-ramp coloured).
   Slot histories reset when a new task acquires that physical slot
-  (`id_task` change while processing), so old task traces never bleed into
-  the new signal; engine histories continue across slot tasks. Engine/focus
-  prefill/decode graphs use shared per-engine sticky rounded fixed ceilings
-  derived from tracked peaks (`nice_ceiling`, e.g. 336→400, 545→600, 40→50,
-  15→20) so they do not rescale when window peaks change; peaks reset only on
-  engine PID/identity change.
+  (a concrete `id_task` change while processing), so old task traces never
+  bleed into the new signal; a transient missing `id_task` preserves the last
+  known task and never wipes history. Engine histories continue across slot
+  tasks. Engine/focus prefill/decode graphs use shared per-engine sticky
+  rounded fixed ceilings derived from tracked peaks (`nice_ceiling`, e.g.
+  336→400, 545→600, 40→50, 15→20) so they do not rescale when window peaks
+  change; peaks reset only on engine PID/identity change. At terminal width
+  ≥110 the focus pane appends a muted `scale pre N t/s · dec M t/s` note
+  exposing those ceilings.
 - **Engine/slot table**: one header per router upstream with port, health,
   physical GPU, cap, compact `Done` totals (`new/cache/gen`, cache hit, TTFT),
   followed by one persistent single-row engine graph line (`▲ pre` and `▼ dec`
@@ -157,7 +160,13 @@ The Dashboard uses one visual encoding per fact instead of prose cards:
   phase/rate/task, full prompt count (processed new + cached), completed
   prompt/generated totals, cache hit, TTFT, draft acceptance when reported,
   PID/physical GPU/VRAM placement, cap, restore and KV I/O, last completed
-  request.
+  request. On wide layouts (≥110 cols) an engine header also shows a compact
+  `KV save|restore sN Nms` badge when a checkpoint operation was observed.
+  Per-engine sidecar units are discovered from `/proc/<engine_pid>/cgroup`
+  (`vitriol-server-gpu0.service` → `vitriol-autosave-gpu0.service`, fallback
+  `vitriol-autosave.service`), so each engine's checkpoint I/O/restore lines
+  come from its own autosave journal while the Logs tab aggregate and
+  `vitriol-tui --dump` remain unchanged.
 - **GPU/host strip**: every GPU metric (VRAM/Util/Temp/Power/Clocks) is a
   1-row vertical braille time-series raster with exact value, plus host
   MemAvailable raster, PCIe/split/process lines. On short terminals the GPU
@@ -226,8 +235,14 @@ Placement sweeps remain available through [the sweep CLI](../libvitriol/sweep_co
 - **Fast local verifier:** `scripts/verify-fast.sh` runs shell syntax, Python
   compile/unit tests (`test_vitriol_router.py`, `test_split_plan.py`,
   `test_router_contract.py`, `test_sidecar_state.py`), the static runtime-knob
-  check, `vitriol-tui` fmt/tests, and the CPU-only engine build + selected ctest
-  subset (`scripts/verify-engine-cpu.sh`). Safe while production is serving.
+  check, `vitriol-tui` fmt/tests + warning-baseline check
+  (`scripts/check-tui-warnings.py` vs `scripts/tui-warning-baseline.json`), and
+  the CPU-only engine build + selected ctest subset
+  (`scripts/verify-engine-cpu.sh`). Safe while production is serving.
+- **Preservation runbook:** `.opencode/plans/2026-12-25-2240-preservation-archive-runbook.md`
+  documents read-only inventory, timestamped pre-restart backups with SHA256
+  manifests, and date-gated (R5 after 2026-12-27 15:12 CET) copy-only archival;
+  nothing is deleted and originals remain in place.
 - **CI:** `.github/workflows/ci.yml` now includes `engine-cpu` (same CPU build
   and selected tests), `engine-sanitize` (ASAN+UBSAN subset), Python router/
   split/contract/state unittests, and the static knob consistency check. GPU

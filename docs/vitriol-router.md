@@ -89,6 +89,13 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
     `requests_*` summed; throughput gauges `llamacpp:prompt_tokens_seconds` /
     `predicted_tokens_seconds` (and their `vitriol:` mirror) recomputed from
     the summed counters; other gauges max; plus `vitriol_router_*` counters
+    (existing flattened output unchanged)
+  - `GET /metrics/per-upstream` — additive per-engine view: each healthy
+    upstream's metric samples keep their own values and gain an injected
+    `upstream="<name>"` label (`llamacpp:prompt_tokens_total{upstream="gpu1"}`,
+    existing labels preserved, one TYPE/HELP per family), plus the same
+    `vitriol_router_*` metrics. Use this endpoint for per-card dashboards or
+    Prometheus relabeling; `/metrics` remains the aggregate contract.
   - `GET /props`, `GET /runtime`, `GET /v1/models` — first healthy upstream
   - `GET /router/status` — upstream health, slot tables, per-upstream
     `reserved` (unexpired `session_ttl_s` affinity sessions assigned to that
@@ -164,7 +171,7 @@ systemctl restart vitriol-server.service
 
 ## Tests
 
-- `python3 -m unittest scripts/test_vitriol_router.py -v` — 37 tests: pure
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 39 tests: pure
   policy (priority, spill, affinity, merge_slots/metrics, prefix hash, body
   session key) and HTTP integration with fake engines (id_slot injection per
   endpoint, SSE streaming, throttling/stickiness, failover, all-down 502, slot

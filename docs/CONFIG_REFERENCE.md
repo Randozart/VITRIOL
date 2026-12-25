@@ -483,15 +483,20 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
   rounded fixed rate ceilings from tracked peaks; no window-peak rescaling),
   slot rows are sorted by `slot.id` with fixed columns across idle/prefill/
   decode and always show the context-fill history raster at fixed 0..1 plus
-  `ctx NN%`, phase/rate, count and task; slot histories reset on new task
-  acquisition so old traces do not bleed across tasks. The focus pane
-  (selected with `↑`/`↓` or `k`/`j`) shows one row of per-slot
-  prefill/decode/context rasters plus exact raw prompt/done/restore/KV/TTFT
-  facts. Histories are in-memory, cap 120 samples (~4 min at 2 s polls), never
-  phase-mixed, reset on engine/GPU identity change or slot task acquisition,
-  and remain visibly dimmed-ramp coloured when inactive. GPU hardware gauges
-  (VRAM/util/temp/power/clocks) and host memory use braille rasters and compact
-  on short terminals.
+  `ctx NN%`, phase/rate, count and task; slot histories reset on new concrete
+  task acquisition (`id_task` change while processing; transient missing
+  `id_task` preserves the last known task) so old traces do not bleed across
+  tasks. The focus pane (selected with `↑`/`↓` or `k`/`j`) shows one row of
+  per-slot prefill/decode/context rasters plus exact raw
+  prompt/done/restore/KV/TTFT facts; at width ≥110 it adds a
+  `scale pre N t/s · dec M t/s` note exposing sticky rate ceilings. Histories
+  are in-memory, cap 120 samples (~4 min at 2 s polls), never phase-mixed,
+  reset on engine/GPU identity change or slot task acquisition, and remain
+  visibly dimmed-ramp coloured when inactive. Per-engine autosave units are
+  discovered from `/proc/<pid>/cgroup` so GPU0 checkpoint I/O uses
+  `vitriol-autosave-gpu0.service`; wide engine headers show a compact
+  `KV save|restore` badge. GPU hardware gauges (VRAM/util/temp/power/clocks)
+  and host memory use braille rasters and compact on short terminals.
   `Now` is live `/slots`+gauges; `Done` is per-engine `/metrics` completed
   counters; pool values sum per-engine values (never router flattened
   `/metrics`). `vitriol-tui --dump` remains the exhaustive plain-text one-poll

@@ -8,6 +8,115 @@ use crate::model::{
     EngineSnapshot, GpuProcess, GpuSnapshot, MetricsTotals, SlotSnapshot, Snapshot,
 };
 
+/// Slot phase shown by the btop-style Dashboard and focus pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotPhase {
+    Idle,
+    Prefill,
+    Decode,
+}
+
+/// Phase of one slot; `Prefill` while processing before first decoded token.
+pub fn slot_phase(slot: &SlotSnapshot) -> SlotPhase {
+    if !slot.is_processing {
+        return SlotPhase::Idle;
+    }
+    if slot.is_prompt_eval() {
+        SlotPhase::Prefill
+    } else {
+        SlotPhase::Decode
+    }
+}
+
+/// Rate (t/s) represented by a slot's recent-history sparkline.
+/// Prefill uses prompt tps, decode uses decode tps, idle is zero.
+pub fn slot_rate(slot: &SlotSnapshot) -> f64 {
+    match slot_phase(slot) {
+        SlotPhase::Prefill => slot.prompt_tps.unwrap_or(0.0),
+        SlotPhase::Decode => slot.decode_tps.unwrap_or(0.0),
+        SlotPhase::Idle => 0.0,
+    }
+}
+
+/// Phase-appropriate progress bar for an active slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlotBar {
+    /// Fill ratio in `0..1`.
+    pub ratio: f64,
+    /// Percentage in `0..100`.
+    pub percent: f64,
+    /// Label (`pre` for prefill progress, `ctx` for decode context fill).
+    pub label: &'static str,
+}
+
+/// Return the one progress bar shown on an active slot row.
+pub fn slot_bar(engine: &EngineSnapshot, slot: &SlotSnapshot) -> Option<SlotBar> {
+    match slot_phase(slot) {
+        SlotPhase::Idle => None,
+        SlotPhase::Prefill => {
+            let ratio = slot.prefill_percent().unwrap_or(0.0).clamp(0.0, 1.0);
+            Some(SlotBar {
+                ratio,
+                percent: ratio * 100.0,
+                label: "pre",
+            })
+        }
+        SlotPhase::Decode => {
+            let ratio = slot
+                .context_percent()
+                .or_else(|| {
+                    let window = slot.n_ctx.or(engine.gen.n_ctx).filter(|w| *w > 0)?;
+                    Some((slot.filled? as f64 / window as f64).clamp(0.0, 1.0))
+                })
+                .unwrap_or(0.0);
+            Some(SlotBar {
+                ratio,
+                percent: ratio * 100.0,
+                label: "ctx",
+            })
+        }
+    }
+}
+
+/// Compact human token count (`998`, `137.7k`, `3.21M`, `1.20G`).
+pub fn compact_count(value: u64) -> String {
+    if value < 1_000 {
+        return value.to_string();
+    }
+    if value < 1_000_000 {
+        return format!("{:.1}k", value as f64 / 1_000.0);
+    }
+    if value < 1_000_000_000 {
+        return format!("{:.2}M", value as f64 / 1_000_000.0);
+    }
+    format!("{:.2}G", value as f64 / 1_000_000_000.0)
+}
+
+/// Engine header completed-totals summary for the visual Dashboard.
+pub fn compact_done_label(engine: &EngineSnapshot, short: bool) -> String {
+    if !engine.gen.up {
+        return "done —".into();
+    }
+    let done = EngineDone::from_totals(&engine.gen.totals);
+    let new = compact_count(done.prompt_new);
+    let cache = compact_count(done.prompt_cached);
+    let gen = compact_count(done.generated);
+    if short {
+        let hit = done
+            .cache_hit_pct
+            .map_or_else(|| "—".into(), |p| format!("{p:.0}%"));
+        return format!("D {new}/{cache}/{gen} {hit}");
+    }
+    let mut text = format!("done {new} new · {cache} cache · {gen} gen");
+    if let Some(hit) = done.cache_hit_pct {
+        text.push_str(&format!(" · {hit:.0}% hit"));
+    }
+    if let Some(ttft) = done.ttft_mean_s {
+        text.push_str(&format!(" · TTFT {ttft:.1}s"));
+    }
+    text
+}
+
 /// Live (in-progress) token state for one engine, derived from `/slots` and
 /// that engine's live `/metrics` gauges.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -243,6 +352,112 @@ pub fn detail_line(engine: &EngineSnapshot) -> Option<String> {
         ));
     }
     (!parts.is_empty()).then(|| format!("Detail {}", parts.join(" · ")))
+}
+
+/// Exact focus-pane lines for a selected engine/slot.
+pub fn focus_lines(
+    engine: &EngineSnapshot,
+    slot: &SlotSnapshot,
+    snapshot: &Snapshot,
+) -> Vec<String> {
+    let mut lines = vec![focus_slot_line(engine, slot), focus_done_line(engine)];
+    if let Some(extra) = focus_extra_line(engine, snapshot) {
+        lines.push(extra);
+    }
+    lines
+}
+
+fn focus_slot_line(engine: &EngineSnapshot, slot: &SlotSnapshot) -> String {
+    let task = slot.id_task.map_or_else(|| "—".into(), |id| id.to_string());
+    let window = slot
+        .n_ctx
+        .or(engine.gen.n_ctx)
+        .map_or_else(|| "—".into(), |v| v.to_string());
+    let filled = slot.filled.map_or_else(|| "—".into(), |v| v.to_string());
+    match slot_phase(slot) {
+        SlotPhase::Idle => format!("idle · task {task} · filled {filled}/{window}"),
+        SlotPhase::Prefill => {
+            let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
+            let pct = slot.prefill_percent().map_or(0.0, |p| 100.0 * p);
+            format!(
+                "prefill {pct:.0}% · {} new + {} cached of {total} · {:.1} t/s · task {task}",
+                slot.prompt_processed.unwrap_or(0),
+                slot.prompt_cached.unwrap_or(0),
+                slot.prompt_tps.unwrap_or(0.0)
+            )
+        }
+        SlotPhase::Decode => {
+            let ctx = slot.context_percent().map_or(0.0, |p| 100.0 * p);
+            let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
+            format!(
+                "decode {} gen · {:.1} t/s · ctx {filled}/{window} ({ctx:.0}%) · prompt {total} · task {task}",
+                slot.n_decoded,
+                slot.decode_tps.unwrap_or(0.0)
+            )
+        }
+    }
+}
+
+fn focus_done_line(engine: &EngineSnapshot) -> String {
+    if !engine.gen.up {
+        return "done —".into();
+    }
+    let done = EngineDone::from_totals(&engine.gen.totals);
+    let mut line = format!(
+        "done {} new + {} cached prompt · {} generated",
+        done.prompt_new, done.prompt_cached, done.generated
+    );
+    if let Some(hit) = done.cache_hit_pct {
+        line.push_str(&format!(" · cache hit {hit:.0}%"));
+    }
+    if let Some(ttft) = done.ttft_mean_s {
+        line.push_str(&format!(" · TTFT mean {ttft:.2}s"));
+    }
+    line
+}
+
+fn focus_extra_line(engine: &EngineSnapshot, snapshot: &Snapshot) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(pid) = engine.gen.model_pid {
+        parts.push(format!("pid {pid}"));
+    }
+    if let Some(placement) = engine_placement(engine, &snapshot.gpu_processes) {
+        parts.push(placement);
+    }
+    if let Some(cap) = engine_cap_label(engine) {
+        parts.push(cap);
+    }
+    if let Some(restore) = engine.gen.restores.last() {
+        parts.push(format!(
+            "restore slot {} {} tok {:.2}s",
+            restore.slot,
+            restore.tokens,
+            restore.milliseconds / 1000.0
+        ));
+    }
+    if let Some(io) = &engine.gen.checkpoint_io {
+        parts.push(format!(
+            "KV {} s{} {:.1}MiB {:.2}s",
+            io.operation,
+            io.slot,
+            io.bytes as f64 / (1024.0 * 1024.0),
+            io.milliseconds / 1000.0
+        ));
+    }
+    if let Some(request) = engine.gen.completed_requests.first() {
+        parts.push(format!(
+            "last task s{} {} ({} new · {} cached)",
+            request.slot,
+            request.task,
+            request
+                .prompt_tokens
+                .map_or_else(|| "—".into(), |n| n.to_string()),
+            request
+                .cached_tokens
+                .map_or_else(|| "—".into(), |n| n.to_string())
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Title line for an engine card / dump section.
@@ -687,6 +902,59 @@ mod tests {
         assert!(got[0].contains("engine gpu1 unreachable"));
         assert!(got[1].contains("profile/model mismatch"));
         assert!(got[2].contains("GPU0 free VRAM"));
+    }
+
+    #[test]
+    fn compact_counts_use_short_units() {
+        assert_eq!(compact_count(998), "998");
+        assert_eq!(compact_count(18_741), "18.7k");
+        assert_eq!(compact_count(137_718), "137.7k");
+        assert_eq!(compact_count(3_205_320), "3.21M");
+        assert_eq!(compact_count(1_200_000_000), "1.20G");
+    }
+
+    #[test]
+    fn phase_bar_rate_and_focus_lines_are_consistent() {
+        let snap = snapshot();
+        let prefill_engine = &snap.engines[0];
+        let prefill_slot = &prefill_engine.gen.slots[0];
+        assert_eq!(slot_phase(prefill_slot), SlotPhase::Prefill);
+        assert_eq!(slot_rate(prefill_slot), 200.0);
+        let bar = slot_bar(prefill_engine, prefill_slot).expect("prefill bar");
+        assert_eq!(bar.label, "pre");
+        assert!((bar.percent - 50.0).abs() < 1e-9);
+
+        let decode_engine = &snap.engines[1];
+        let decode_slot = &decode_engine.gen.slots[0];
+        assert_eq!(slot_phase(decode_slot), SlotPhase::Decode);
+        assert_eq!(slot_rate(decode_slot), 15.0);
+        assert!(slot_bar(decode_engine, decode_slot).is_none() || decode_slot.filled.is_none());
+
+        let focus = focus_lines(prefill_engine, prefill_slot, &snap);
+        assert!(focus[0].contains("prefill 50%"));
+        assert!(focus[0].contains("400 new + 100 cached of 1000"));
+        assert!(focus[1].contains("done 33 new + 0 cached prompt"));
+        let idle = SlotSnapshot {
+            id: 0,
+            id_task: Some(9),
+            ..Default::default()
+        };
+        assert_eq!(slot_phase(&idle), SlotPhase::Idle);
+        assert_eq!(slot_bar(prefill_engine, &idle), None);
+        assert_eq!(slot_rate(&idle), 0.0);
+    }
+
+    #[test]
+    fn compact_done_label_respects_up_and_short_forms() {
+        let snap = snapshot();
+        let wide = compact_done_label(&snap.engines[1], false);
+        assert!(wide.contains("done 565 new · 36.8k cache"), "{wide}");
+        assert!(wide.contains("324 gen · 98% hit"), "{wide}");
+        let short = compact_done_label(&snap.engines[1], true);
+        assert!(short.starts_with("D "));
+        let mut down = snap.engines[1].clone();
+        down.gen.up = false;
+        assert_eq!(compact_done_label(&down, true), "done —");
     }
 
     #[test]

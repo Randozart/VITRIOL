@@ -5,6 +5,7 @@ mod braille;
 mod caduceus;
 mod config;
 mod control;
+mod graph;
 mod intel;
 mod logs;
 mod model;

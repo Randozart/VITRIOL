@@ -124,14 +124,14 @@ function parseModelsFile(raw: string): ModelsFile {
  * diagnostics rather than crashing pi.
  */
 /**
- * Output budget for a model given its window. A summary of a deep conversation
- * needs thousands of tokens and pi rejects a summary that hit the cap, so the
- * historical 4096 default silently broke every local compaction (2026-11-17).
- * 32k+ windows afford 16k; smaller windows keep the conservative floor.
+ * Output budget for a model given its window. No artificial output cap: the
+ * budget follows the context window and pi's `clampMaxTokensToContext` still
+ * leaves room for the prompt (so the engine naturally stops at EOS or the
+ * remaining window). Small/unknown windows keep the historical 4096 floor.
  */
 export function engineMaxTokens(contextWindow: number | undefined): number {
   const ctx = Number(contextWindow) || 0;
-  return ctx >= 32768 ? 16384 : 4096;
+  return ctx >= 4096 ? ctx : 4096;
 }
 
 export function fillModelDefaults(

@@ -5,17 +5,23 @@ import { engineMaxTokens } from "./config.ts";
 // writes thousands of tokens. The alias was registered with
 // fillModelDefaults' 4096 default, so a 134k-token conversation summarised into
 // "generation hit the token cap and the summary is incomplete" — every local
-// compaction failed. The alias must advertise a real output budget.
+// compaction failed. The engine alias must advertise a real output budget.
+//
+// 2026-12-25 (plan 1410 W3): the artificial 16,384 cap is removed too; the
+// budget follows the context window and pi clamps it to the room left after
+// the prompt (`clampMaxTokensToContext`), while the engine itself is unbounded
+// (`n_predict = -1`).
 describe("engineMaxTokens", () => {
-  it("gives a deep-context engine room for a summary", () => {
-    expect(engineMaxTokens(262144)).toBe(16384);
-    expect(engineMaxTokens(131072)).toBe(16384);
+  it("follows the context window", () => {
+    expect(engineMaxTokens(262144)).toBe(262144);
+    expect(engineMaxTokens(131072)).toBe(131072);
+    expect(engineMaxTokens(32768)).toBe(32768);
   });
 
-  it("never goes below the historical default and never past the cap", () => {
-    expect(engineMaxTokens(32768)).toBe(16384); // the floor of the "big window" class
-    expect(engineMaxTokens(4096)).toBe(4096); // tiny context keeps the historical floor
-    expect(engineMaxTokens(1_000_000)).toBe(16384); // capped
+  it("keeps the historical floor for small contexts", () => {
+    expect(engineMaxTokens(4096)).toBe(4096); // tiny context keeps the floor
+    expect(engineMaxTokens(2048)).toBe(4096);
+    expect(engineMaxTokens(1_000_000)).toBe(1_000_000); // no cap
   });
 
   it("survives an unknown context window", () => {

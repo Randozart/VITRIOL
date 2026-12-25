@@ -1229,7 +1229,7 @@ export default function (pi: ExtensionAPI) {
     id: "lapis",
     name: "Lapis Occultus",
     contextWindow: 262_144,
-    maxTokens: 4_096,
+    maxTokens: 262_144,
     thinkingLevels: ["off", "low", "medium", "high"],
     route,
   });

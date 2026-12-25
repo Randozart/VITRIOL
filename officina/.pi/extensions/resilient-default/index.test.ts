@@ -264,6 +264,9 @@ describe("resilient-default", () => {
       id: "lapis",
       name: "Lapis Occultus",
     });
+    // 2026-12-25 (plan 1410 W3): no artificial 4,096 output cap on the lane;
+    // pi clamps the request to the room left in the model's window.
+    expect(h.virtuals["lapis"].maxTokens).toBe(262_144);
   });
 
   it("routes to local when the engine is up and idle", async () => {

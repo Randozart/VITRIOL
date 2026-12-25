@@ -39,16 +39,27 @@ const sampleProvider = (baseUrl: string, modelId: string): ProviderEntry => ({
 
 describe("resolveOverridePath", () => {
   it("prefers LITTLE_CODER_MODELS_FILE", () => {
-    expect(resolveOverridePath({ LITTLE_CODER_MODELS_FILE: "/explicit.json", HOME: "/h" })).toBe("/explicit.json");
+    expect(
+      resolveOverridePath({
+        LITTLE_CODER_MODELS_FILE: "/explicit.json",
+        HOME: "/h",
+      }),
+    ).toBe("/explicit.json");
   });
   it("falls back to XDG_CONFIG_HOME", () => {
-    expect(resolveOverridePath({ XDG_CONFIG_HOME: "/xdg", HOME: "/h" })).toBe(join("/xdg", "little-coder", "models.json"),);
+    expect(resolveOverridePath({ XDG_CONFIG_HOME: "/xdg", HOME: "/h" })).toBe(
+      join("/xdg", "little-coder", "models.json"),
+    );
   });
   it("falls back to HOME/.config", () => {
-    expect(resolveOverridePath({ HOME: "/h" })).toBe(join("/h", ".config", "little-coder", "models.json"),);
+    expect(resolveOverridePath({ HOME: "/h" })).toBe(
+      join("/h", ".config", "little-coder", "models.json"),
+    );
   });
   it("falls back to USERPROFILE/.config when HOME is absent", () => {
-    expect(resolveOverridePath({ USERPROFILE: "/profile" })).toBe(join("/profile", ".config", "little-coder", "models.json"),);
+    expect(resolveOverridePath({ USERPROFILE: "/profile" })).toBe(
+      join("/profile", ".config", "little-coder", "models.json"),
+    );
   });
   it("returns undefined when neither is set", () => {
     expect(resolveOverridePath({})).toBeUndefined();
@@ -87,22 +98,32 @@ describe("mergeProviders", () => {
 describe("applyEnvOverrides", () => {
   it("LLAMACPP_BASE_URL overrides llamacpp baseUrl", () => {
     const providers = { llamacpp: sampleProvider("http://file/v1", "m1") };
-    const out = applyEnvOverrides(providers, { LLAMACPP_BASE_URL: "http://env/v1" });
+    const out = applyEnvOverrides(providers, {
+      LLAMACPP_BASE_URL: "http://env/v1",
+    });
     expect(out.llamacpp.baseUrl).toBe("http://env/v1");
   });
   it("OLLAMA_BASE_URL overrides ollama baseUrl", () => {
     const providers = { ollama: sampleProvider("http://file/v1", "m2") };
-    const out = applyEnvOverrides(providers, { OLLAMA_BASE_URL: "http://env/v1" });
+    const out = applyEnvOverrides(providers, {
+      OLLAMA_BASE_URL: "http://env/v1",
+    });
     expect(out.ollama.baseUrl).toBe("http://env/v1");
   });
   it("LMSTUDIO_BASE_URL overrides lmstudio baseUrl", () => {
-    const providers = { lmstudio: sampleProvider("http://127.0.0.1:1234/v1", "local-model") };
-    const out = applyEnvOverrides(providers, { LMSTUDIO_BASE_URL: "http://127.0.0.1:5678/v1" });
+    const providers = {
+      lmstudio: sampleProvider("http://127.0.0.1:1234/v1", "local-model"),
+    };
+    const out = applyEnvOverrides(providers, {
+      LMSTUDIO_BASE_URL: "http://127.0.0.1:5678/v1",
+    });
     expect(out.lmstudio.baseUrl).toBe("http://127.0.0.1:5678/v1");
   });
   it("does not alter providers without a known env knob", () => {
     const providers = { custom: sampleProvider("http://file/v1", "m") };
-    const out = applyEnvOverrides(providers, { LLAMACPP_BASE_URL: "http://env/v1" });
+    const out = applyEnvOverrides(providers, {
+      LLAMACPP_BASE_URL: "http://env/v1",
+    });
     expect(out.custom.baseUrl).toBe("http://file/v1");
   });
 });
@@ -119,7 +140,9 @@ describe("loadProviders (filesystem)", () => {
   it("loads the package default when present", () => {
     writeFileSync(
       join(dir, "models.json"),
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://a/v1", "m1") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://a/v1", "m1") },
+      }),
     );
     const result = loadProviders(dir, {});
     expect(Object.keys(result.providers)).toEqual(["llamacpp"]);
@@ -129,12 +152,16 @@ describe("loadProviders (filesystem)", () => {
   it("merges a user override file when LITTLE_CODER_MODELS_FILE points at one", () => {
     writeFileSync(
       join(dir, "models.json"),
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://a/v1", "pkg") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://a/v1", "pkg") },
+      }),
     );
     const userPath = join(dir, "user-models.json");
     writeFileSync(
       userPath,
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://b/v1", "user") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://b/v1", "user") },
+      }),
     );
     const result = loadProviders(dir, { LITTLE_CODER_MODELS_FILE: userPath });
     expect(result.providers.llamacpp.baseUrl).toBe("http://b/v1");
@@ -151,18 +178,24 @@ describe("loadProviders (filesystem)", () => {
   it("reports a missing user override without failing the load", () => {
     writeFileSync(
       join(dir, "models.json"),
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://a/v1", "m1") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://a/v1", "m1") },
+      }),
     );
     const missing = join(dir, "no-such-dir", "models.json");
     const result = loadProviders(dir, { LITTLE_CODER_MODELS_FILE: missing });
     expect(result.providers.llamacpp.baseUrl).toBe("http://a/v1");
-    expect(result.sources.find((s) => s.path === missing)?.status).toBe("missing");
+    expect(result.sources.find((s) => s.path === missing)?.status).toBe(
+      "missing",
+    );
   });
 
   it("env var still overrides baseUrl after merge", () => {
     writeFileSync(
       join(dir, "models.json"),
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://file/v1", "m") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://file/v1", "m") },
+      }),
     );
     const result = loadProviders(dir, { LLAMACPP_BASE_URL: "http://env/v1" });
     expect(result.providers.llamacpp.baseUrl).toBe("http://env/v1");
@@ -171,13 +204,17 @@ describe("loadProviders (filesystem)", () => {
   it("XDG_CONFIG_HOME overrides applied when no LITTLE_CODER_MODELS_FILE set", () => {
     writeFileSync(
       join(dir, "models.json"),
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://a/v1", "pkg") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://a/v1", "pkg") },
+      }),
     );
     const xdg = join(dir, "xdg");
     mkdirSync(join(xdg, "little-coder"), { recursive: true });
     writeFileSync(
       join(xdg, "little-coder", "models.json"),
-      JSON.stringify({ providers: { llamacpp: sampleProvider("http://x/v1", "via-xdg") } }),
+      JSON.stringify({
+        providers: { llamacpp: sampleProvider("http://x/v1", "via-xdg") },
+      }),
     );
     const result = loadProviders(dir, { XDG_CONFIG_HOME: xdg });
     expect(result.providers.llamacpp.models[0].id).toBe("via-xdg");
@@ -191,7 +228,10 @@ describe("shipped models.json", () => {
   it("registers lmstudio/local-model on http://127.0.0.1:1234/v1", () => {
     const result = loadProviders(pkgRoot, {});
     const lmstudio = result.providers.lmstudio;
-    expect(lmstudio, "lmstudio provider should be present in shipped models.json").toBeDefined();
+    expect(
+      lmstudio,
+      "lmstudio provider should be present in shipped models.json",
+    ).toBeDefined();
     expect(lmstudio.baseUrl).toBe("http://127.0.0.1:1234/v1");
     expect(lmstudio.api).toBe("openai-completions");
     expect(lmstudio.apiKey).toBe("LMSTUDIO_API_KEY");
@@ -204,17 +244,26 @@ describe("shipped models.json", () => {
     // legacy `llamacpp` so a stored legacy selection keeps resolving. The legacy
     // entry is deleted only at the end of the alias period — this test pins both
     // halves of that contract while it lasts.
-    expect(Object.keys(result.providers).sort()).toEqual(
-      ["llamacpp", "lmstudio", "ollama", "vitriol", "zen"],
+    expect(Object.keys(result.providers).sort()).toEqual([
+      "llamacpp",
+      "lmstudio",
+      "ollama",
+      "vitriol",
+      "zen",
+    ]);
+    expect(result.providers.vitriol.baseUrl).toBe(
+      result.providers.llamacpp.baseUrl,
     );
-    expect(result.providers.vitriol.baseUrl).toBe(result.providers.llamacpp.baseUrl);
     expect(result.providers.vitriol.api).toBe(result.providers.llamacpp.api);
   });
 
   it("zen free tier ships the free catalog without training-trade models (2026-09-27)", () => {
     const result = loadProviders(pkgRoot, {});
     const zen = result.providers.zen;
-    expect(zen, "zen provider should be present in shipped models.json").toBeDefined();
+    expect(
+      zen,
+      "zen provider should be present in shipped models.json",
+    ).toBeDefined();
     expect(zen.baseUrl).toBe("https://opencode.ai/zen/v1");
     expect(zen.apiKey).toBe("OPENCODE_API_KEY");
     const ids = zen.models.map((m) => m.id);
@@ -226,7 +275,9 @@ describe("shipped models.json", () => {
     // jev uses the non-OpenAI systemone endpoint — not registrable here
     expect(ids.some((id) => id.startsWith("jev-"))).toBe(false);
     // paid tier deliberately absent from the shipped default
-    expect(ids.some((id) => !id.endsWith("-free") && id !== "big-pickle")).toBe(false);
+    expect(ids.some((id) => !id.endsWith("-free") && id !== "big-pickle")).toBe(
+      false,
+    );
   });
 });
 
@@ -273,18 +324,32 @@ describe("fillModelDefaults (issue #36)", () => {
     expect(out.contextWindow).toBe(262144);
     // Still defaulted — now derived from the window (2026-11-17): a 262k model
     // must not advertise a 4096 output cap, or its compaction summary truncates.
-    expect(out.maxTokens).toBe(16384);
-    expect(out.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    // 2026-12-25: no 16,384 cap either; pi clamps to the room left.
+    expect(out.maxTokens).toBe(262144);
+    expect(out.cost).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
   });
 
   it("preserves unknown extra fields (e.g. _launch)", () => {
-    const out: any = fillModelDefaults({ id: "x", _launch: true }, "llamacpp", 0);
+    const out: any = fillModelDefaults(
+      { id: "x", _launch: true },
+      "llamacpp",
+      0,
+    );
     expect(out._launch).toBe(true);
   });
 
   it("throws with a precise pointer when id is missing", () => {
-    expect(() => fillModelDefaults({}, "llamacpp", 2)).toThrow(/provider 'llamacpp' model at index 2/);
-    expect(() => fillModelDefaults({ id: "" }, "llamacpp", 0)).toThrow(/missing or invalid "id"/);
+    expect(() => fillModelDefaults({}, "llamacpp", 2)).toThrow(
+      /provider 'llamacpp' model at index 2/,
+    );
+    expect(() => fillModelDefaults({ id: "" }, "llamacpp", 0)).toThrow(
+      /missing or invalid "id"/,
+    );
   });
 });
 
@@ -323,8 +388,13 @@ describe("loadProviders with an under-specified user override (issue #36)", () =
     );
     const result = loadProviders(dir, { LITTLE_CODER_MODELS_FILE: userPath });
     const m = result.providers.llamacpp.models[0];
-    expect(m.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-    expect(m.maxTokens).toBe(16384); // derived from the 262144 window
+    expect(m.cost).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+    expect(m.maxTokens).toBe(262144); // derived from the 262144 window
     expect(m.name).toBe("Qwen3.6-27B-Q4_K_M.gguf");
     // User-supplied values must win:
     expect(m.contextWindow).toBe(262144);
@@ -356,7 +426,9 @@ describe("loadProviders with an under-specified user override (issue #36)", () =
 
 describe("propsUrlFor", () => {
   it("strips a trailing /v1 and points at the server root /props", () => {
-    expect(propsUrlFor("http://127.0.0.1:8888/v1")).toBe("http://127.0.0.1:8888/props");
+    expect(propsUrlFor("http://127.0.0.1:8888/v1")).toBe(
+      "http://127.0.0.1:8888/props",
+    );
     expect(propsUrlFor("http://host:8888/v1/")).toBe("http://host:8888/props");
     expect(propsUrlFor("http://host:8888")).toBe("http://host:8888/props");
     expect(propsUrlFor("http://host:8888/")).toBe("http://host:8888/props");
@@ -365,52 +437,81 @@ describe("propsUrlFor", () => {
 
 describe("modelsUrlFor", () => {
   it("does not double the /v1 segment", () => {
-    expect(modelsUrlFor("http://127.0.0.1:8279/v1")).toBe("http://127.0.0.1:8279/v1/models");
-    expect(modelsUrlFor("http://127.0.0.1:8279/v1/")).toBe("http://127.0.0.1:8279/v1/models");
+    expect(modelsUrlFor("http://127.0.0.1:8279/v1")).toBe(
+      "http://127.0.0.1:8279/v1/models",
+    );
+    expect(modelsUrlFor("http://127.0.0.1:8279/v1/")).toBe(
+      "http://127.0.0.1:8279/v1/models",
+    );
     expect(modelsUrlFor("http://host:8888")).toBe("http://host:8888/v1/models");
-    expect(modelsUrlFor("http://host:8888/v1/models")).toBe("http://host:8888/v1/models");
+    expect(modelsUrlFor("http://host:8888/v1/models")).toBe(
+      "http://host:8888/v1/models",
+    );
   });
 });
 
 describe("contextWindowFromProps", () => {
   it("reads default_generation_settings.n_ctx (real llama.cpp shape)", () => {
-    expect(contextWindowFromProps({ default_generation_settings: { n_ctx: 131072 } })).toBe(131072);
+    expect(
+      contextWindowFromProps({
+        default_generation_settings: { n_ctx: 131072 },
+      }),
+    ).toBe(131072);
   });
   it("falls back to a top-level n_ctx", () => {
     expect(contextWindowFromProps({ n_ctx: 65536 })).toBe(65536);
   });
   it("returns undefined when absent or non-positive", () => {
     expect(contextWindowFromProps({})).toBeUndefined();
-    expect(contextWindowFromProps({ default_generation_settings: { n_ctx: 0 } })).toBeUndefined();
-    expect(contextWindowFromProps({ default_generation_settings: { n_ctx: "lots" } })).toBeUndefined();
+    expect(
+      contextWindowFromProps({ default_generation_settings: { n_ctx: 0 } }),
+    ).toBeUndefined();
+    expect(
+      contextWindowFromProps({
+        default_generation_settings: { n_ctx: "lots" },
+      }),
+    ).toBeUndefined();
     expect(contextWindowFromProps(null)).toBeUndefined();
   });
 });
 
 describe("probeContextWindow", () => {
-  const okRes = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+  const okRes = (body: unknown) =>
+    ({ ok: true, json: async () => body }) as Response;
 
   it("returns the server's n_ctx on success", async () => {
     const fetchImpl = (async () =>
-      okRes({ default_generation_settings: { n_ctx: 131072 } })) as unknown as typeof fetch;
-    expect(await probeContextWindow("http://x:8888/v1", { fetchImpl })).toBe(131072);
+      okRes({
+        default_generation_settings: { n_ctx: 131072 },
+      })) as unknown as typeof fetch;
+    expect(await probeContextWindow("http://x:8888/v1", { fetchImpl })).toBe(
+      131072,
+    );
   });
 
   it("returns undefined on a non-OK response", async () => {
-    const fetchImpl = (async () => ({ ok: false }) as Response) as unknown as typeof fetch;
-    expect(await probeContextWindow("http://x:8888/v1", { fetchImpl })).toBeUndefined();
+    const fetchImpl = (async () =>
+      ({ ok: false }) as Response) as unknown as typeof fetch;
+    expect(
+      await probeContextWindow("http://x:8888/v1", { fetchImpl }),
+    ).toBeUndefined();
   });
 
   it("returns undefined when fetch throws (server down / unreachable)", async () => {
     const fetchImpl = (async () => {
       throw new Error("ECONNREFUSED");
     }) as unknown as typeof fetch;
-    expect(await probeContextWindow("http://x:8888/v1", { fetchImpl })).toBeUndefined();
+    expect(
+      await probeContextWindow("http://x:8888/v1", { fetchImpl }),
+    ).toBeUndefined();
   });
 
   it("returns undefined when the response lacks n_ctx", async () => {
-    const fetchImpl = (async () => okRes({ total_slots: 1 })) as unknown as typeof fetch;
-    expect(await probeContextWindow("http://x:8888/v1", { fetchImpl })).toBeUndefined();
+    const fetchImpl = (async () =>
+      okRes({ total_slots: 1 })) as unknown as typeof fetch;
+    expect(
+      await probeContextWindow("http://x:8888/v1", { fetchImpl }),
+    ).toBeUndefined();
   });
 
   it("honors an explicit props url override", async () => {
@@ -419,7 +520,10 @@ describe("probeContextWindow", () => {
       seen = u;
       return okRes({ default_generation_settings: { n_ctx: 40960 } });
     }) as unknown as typeof fetch;
-    const got = await probeContextWindow("http://x:8888/v1", { fetchImpl, url: "http://other/props" });
+    const got = await probeContextWindow("http://x:8888/v1", {
+      fetchImpl,
+      url: "http://other/props",
+    });
     expect(seen).toBe("http://other/props");
     expect(got).toBe(40960);
   });
@@ -469,7 +573,10 @@ describe("windowChange", () => {
     expect(windowChange(131072, undefined)).toBeNull();
   });
   it("surfaces a first-known window even when nothing was registered yet", () => {
-    expect(windowChange(undefined, 32768)).toEqual({ from: undefined, to: 32768 });
+    expect(windowChange(undefined, 32768)).toEqual({
+      from: undefined,
+      to: 32768,
+    });
   });
 });
 

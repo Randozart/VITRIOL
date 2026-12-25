@@ -136,12 +136,7 @@ fn panel(title: &str) -> Block<'_> {
 
 fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let header = header_lines(app, area.width, area.height);
-    let graph_rows = if area.height >= 27 && area.width >= 100 {
-        2
-    } else {
-        1
-    };
-    let table = engine_table_lines(app, area.width, graph_rows);
+    let table = engine_table_lines(app, area.width);
     let status = if app.action_running {
         Some((true, "Working…"))
     } else {
@@ -152,9 +147,9 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let max_focus = if area.width < 90 { 3 } else { 4 };
     let fixed = header.len() + 1 + table.len() + 2 + usize::from(status.is_some());
     let gpu_reserve = if area.height >= 18 { 5 } else { 3 };
-    let available = (area.height as usize).saturating_sub(fixed + 1 + graph_rows);
+    let available = (area.height as usize).saturating_sub(fixed + 1);
     let focus_limit = available.saturating_sub(gpu_reserve).clamp(1, max_focus);
-    let focus = focus_block_lines(app, area.width, focus_limit, graph_rows);
+    let focus = focus_block_lines(app, area.width, focus_limit);
     let rows = Layout::vertical([
         Constraint::Length(header.len() as u16),
         Constraint::Length(1),
@@ -368,17 +363,18 @@ fn history_or(values: Option<Vec<f64>>, fallback: f64) -> Vec<f64> {
         .unwrap_or_else(|| vec![fallback])
 }
 
+/// Render one braille row with active ramp colour or a dimmed inactive ramp.
 fn raster_row_spans(
     row: &[RasterCell],
     ramp: theme::BrailleRamp,
-    muted: bool,
+    inactive: bool,
 ) -> Vec<Span<'static>> {
     row.iter()
         .map(|cell| {
             let style = if !cell.filled {
                 Style::new().fg(theme::current().faint)
-            } else if muted {
-                theme::muted()
+            } else if inactive {
+                Style::new().fg(theme::dim_color(ramp.color(cell.level)))
             } else {
                 Style::new().fg(ramp.color(cell.level))
             };
@@ -394,19 +390,16 @@ struct GaugeSpec {
     cells: usize,
     scale: RasterScale,
     ramp: theme::BrailleRamp,
-    muted: bool,
+    inactive: bool,
     label_style: Style,
     value_style: Style,
 }
 
-fn gauge_block_lines(specs: &[GaugeSpec], rows: usize) -> Vec<Line<'static>> {
-    if specs.is_empty() || rows == 0 {
-        return Vec::new();
+/// Render labelled one-row braille gauges side by side onto a single line.
+fn gauge_line(specs: &[GaugeSpec]) -> Line<'static> {
+    if specs.is_empty() {
+        return Line::default();
     }
-    let grids = specs
-        .iter()
-        .map(|spec| raster(&spec.values, spec.cells, rows, spec.scale))
-        .collect::<Vec<_>>();
     let label_w = specs
         .iter()
         .map(|spec| spec.label.chars().count())
@@ -419,31 +412,20 @@ fn gauge_block_lines(specs: &[GaugeSpec], rows: usize) -> Vec<Line<'static>> {
         .max()
         .unwrap_or(0)
         + 1;
-    (0..rows)
-        .map(|row| {
-            let mut spans = Vec::new();
-            for (index, spec) in specs.iter().enumerate() {
-                if row == 0 {
-                    spans.push(Span::styled(
-                        format!("{:<label_w$}", spec.label),
-                        spec.label_style,
-                    ));
-                } else {
-                    spans.push(Span::styled(" ".repeat(label_w), Style::default()));
-                }
-                spans.extend(raster_row_spans(&grids[index][row], spec.ramp, spec.muted));
-                if row == 0 {
-                    spans.push(Span::styled(
-                        format!(" {:<value_w$}", spec.value),
-                        spec.value_style,
-                    ));
-                } else {
-                    spans.push(Span::styled(" ".repeat(value_w + 1), Style::default()));
-                }
-            }
-            Line::from(spans)
-        })
-        .collect()
+    let mut spans = Vec::new();
+    for spec in specs {
+        let grid = raster(&spec.values, spec.cells, 1, spec.scale);
+        spans.push(Span::styled(
+            format!("{:<label_w$}", spec.label),
+            spec.label_style,
+        ));
+        spans.extend(raster_row_spans(&grid[0], spec.ramp, spec.inactive));
+        spans.push(Span::styled(
+            format!(" {:<value_w$}", spec.value),
+            spec.value_style,
+        ));
+    }
+    Line::from(spans)
 }
 
 fn graph_cells(width: u16, wide: usize, mid: usize, narrow: usize) -> usize {
@@ -456,12 +438,8 @@ fn graph_cells(width: u16, wide: usize, mid: usize, narrow: usize) -> usize {
     }
 }
 
-fn engine_graph_lines(
-    app: &App,
-    engine: &EngineSnapshot,
-    width: u16,
-    rows: usize,
-) -> Vec<Line<'static>> {
+/// One-row persistent prefill/decode braille graph line for an engine.
+fn engine_graph_line(app: &App, engine: &EngineSnapshot, width: u16) -> Line<'static> {
     let now = situation::EngineNow::from_engine(engine);
     let history = app.history.engine(&engine.upstream);
     let prefill_values = history_or(history.map(|h| h.prefill_tps.snapshot()), now.prefill_tps);
@@ -477,7 +455,7 @@ fn engine_graph_lines(
             cells,
             scale: RasterScale::Auto { floor: 1.0 },
             ramp: theme::BrailleRamp::Activity,
-            muted: !prefill_active,
+            inactive: !prefill_active,
             label_style: if prefill_active {
                 theme::info()
             } else {
@@ -496,7 +474,7 @@ fn engine_graph_lines(
             cells,
             scale: RasterScale::Auto { floor: 1.0 },
             ramp: theme::BrailleRamp::Activity,
-            muted: !decode_active,
+            inactive: !decode_active,
             label_style: if decode_active {
                 theme::live()
             } else {
@@ -509,10 +487,10 @@ fn engine_graph_lines(
             },
         },
     ];
-    gauge_block_lines(&specs, rows)
+    gauge_line(&specs)
 }
 
-fn engine_table_lines(app: &App, width: u16, graph_rows: usize) -> Vec<Line<'static>> {
+fn engine_table_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let snapshot = &app.snapshot;
     if snapshot.engines.is_empty() {
         return vec![Line::from(Span::styled(
@@ -522,13 +500,24 @@ fn engine_table_lines(app: &App, width: u16, graph_rows: usize) -> Vec<Line<'sta
     }
     let mut lines = Vec::new();
     for engine in &snapshot.engines {
-        lines.push(engine_header_line(engine, snapshot, width));
-        lines.extend(engine_graph_lines(app, engine, width, graph_rows));
-        for slot in &engine.gen.slots {
-            lines.push(slot_row_line(app, engine, slot, width));
-        }
+        append_engine_lines(&mut lines, app, engine, snapshot, width);
     }
     lines
+}
+
+/// Append one engine header, its persistent graph line and all slot rows.
+fn append_engine_lines(
+    lines: &mut Vec<Line<'static>>,
+    app: &App,
+    engine: &EngineSnapshot,
+    snapshot: &crate::model::Snapshot,
+    width: u16,
+) {
+    lines.push(engine_header_line(engine, snapshot, width));
+    lines.push(engine_graph_line(app, engine, width));
+    for slot in &engine.gen.slots {
+        lines.push(slot_row_line(app, engine, slot, width));
+    }
 }
 
 fn engine_header_line(
@@ -678,13 +667,13 @@ fn slot_row_line(
     Line::from(spans)
 }
 
-fn slot_graph_lines(
+/// One-row persistent prefill/decode/context braille graph line for a slot.
+fn slot_graph_line(
     app: &App,
     engine: &EngineSnapshot,
     slot: &crate::model::SlotSnapshot,
     width: u16,
-    rows: usize,
-) -> Vec<Line<'static>> {
+) -> Line<'static> {
     let key = (engine.upstream.clone(), slot.id);
     let history = app.history.slot(&key);
     let phase = situation::slot_phase(slot);
@@ -703,7 +692,7 @@ fn slot_graph_lines(
             cells,
             scale: RasterScale::Auto { floor: 1.0 },
             ramp: theme::BrailleRamp::Activity,
-            muted: !pre_active,
+            inactive: !pre_active,
             label_style: if pre_active {
                 theme::info()
             } else {
@@ -722,7 +711,7 @@ fn slot_graph_lines(
             cells,
             scale: RasterScale::Auto { floor: 1.0 },
             ramp: theme::BrailleRamp::Activity,
-            muted: !dec_active,
+            inactive: !dec_active,
             label_style: if dec_active {
                 theme::live()
             } else {
@@ -741,7 +730,7 @@ fn slot_graph_lines(
             cells,
             scale: RasterScale::Fixed { min: 0.0, max: 1.0 },
             ramp: theme::BrailleRamp::Capacity,
-            muted: !ctx_active,
+            inactive: !ctx_active,
             label_style: if ctx_active {
                 theme::info()
             } else {
@@ -754,10 +743,10 @@ fn slot_graph_lines(
             },
         },
     ];
-    gauge_block_lines(&specs, rows)
+    gauge_line(&specs)
 }
 
-fn focus_block_lines(app: &App, width: u16, limit: usize, graph_rows: usize) -> Vec<Line<'static>> {
+fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> {
     let Some((engine, slot)) = app.focused() else {
         return vec![
             section_rule("FOCUS", width),
@@ -769,7 +758,7 @@ fn focus_block_lines(app: &App, width: u16, limit: usize, graph_rows: usize) -> 
     };
     let title = format!("FOCUS {} · s{}", engine.upstream, slot.id);
     let mut lines = vec![section_rule(&title, width)];
-    lines.extend(slot_graph_lines(app, engine, slot, width, graph_rows));
+    lines.push(slot_graph_line(app, engine, slot, width));
     let details = situation::focus_lines(engine, slot, &app.snapshot);
     for (index, detail) in details.into_iter().take(limit.max(1)).enumerate() {
         let style = if index == 0 {
@@ -1623,7 +1612,7 @@ mod tests {
         DraftSnapshot, EngineSnapshot, GenSnapshot, GpuProcess, GpuSnapshot, HostSnapshot,
         MetricsTotals, SlotSnapshot, Snapshot, SplitDeviceSnapshot, SplitSnapshot,
     };
-    use ratatui::{backend::TestBackend, Terminal};
+    use ratatui::{backend::TestBackend, style::Color, Terminal};
     use serde_json::json;
 
     fn engine(
@@ -1831,16 +1820,178 @@ mod tests {
     }
 
     fn render_dashboard_text(app: &mut App, width: u16, height: u16) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
-        terminal
-            .backend()
-            .buffer()
+        render_dashboard_buffer(app, width, height)
             .content
             .chunks(width as usize)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn render_dashboard_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn is_braille(ch: char) -> bool {
+        ('\u{2800}'..='\u{28FF}').contains(&ch)
+    }
+
+    #[test]
+    fn raster_row_spans_use_ramp_intensity_and_dimmed_inactive_colours() {
+        let _theme_lock = theme::THEME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let ramp = theme::BrailleRamp::Activity;
+        let row = vec![
+            RasterCell {
+                ch: '⣀',
+                level: 0.0,
+                filled: false,
+            },
+            RasterCell {
+                ch: '⡀',
+                level: 0.2,
+                filled: true,
+            },
+            RasterCell {
+                ch: '⣿',
+                level: 0.8,
+                filled: true,
+            },
+        ];
+        let active = raster_row_spans(&row, ramp, false);
+        assert_eq!(active[0].style.fg, Some(theme::FAINT()));
+        assert_eq!(active[1].style.fg, Some(ramp.color(0.2)));
+        assert_eq!(active[2].style.fg, Some(ramp.color(0.8)));
+        assert_ne!(active[1].style.fg, active[2].style.fg);
+
+        let inactive = raster_row_spans(&row, ramp, true);
+        assert_eq!(inactive[0].style.fg, Some(theme::FAINT()));
+        assert_eq!(
+            inactive[1].style.fg,
+            Some(theme::dim_color(ramp.color(0.2)))
+        );
+        assert_eq!(
+            inactive[2].style.fg,
+            Some(theme::dim_color(ramp.color(0.8)))
+        );
+        assert_ne!(inactive[2].style.fg, Some(theme::MUTED()));
+        assert_ne!(inactive[2].style.fg, active[2].style.fg);
+    }
+
+    #[test]
+    fn dashboard_graphs_are_single_row_and_keep_colour_intensity() {
+        let _theme_lock = theme::THEME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut app = prepared_app(two_engine_snapshot());
+        // Nonzero history for an inactive phase proves dimmed ramp colouring.
+        for value in [10.0, 40.0, 120.0, 260.0, 336.0] {
+            app.history
+                .engines
+                .entry("gpu0".into())
+                .or_default()
+                .prefill_tps
+                .push(value);
+        }
+        for (width, height) in [(132u16, 42u16), (100, 30), (80, 24)] {
+            let buffer = render_dashboard_buffer(&mut app, width, height);
+            let rows = buffer.content.chunks(width as usize).collect::<Vec<_>>();
+            let lines: Vec<String> = rows
+                .iter()
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect();
+            for line in &lines {
+                let trimmed = line.trim();
+                let orphan_braille =
+                    !trimmed.is_empty() && trimmed.chars().all(|ch| ch == ' ' || is_braille(ch));
+                assert!(
+                    !orphan_braille,
+                    "{width}x{height}: orphan braille-only line: {line:?}"
+                );
+            }
+            assert_eq!(
+                lines.iter().filter(|line| line.contains("▲ pre")).count(),
+                4,
+                "{width}x{height}: prefill labels"
+            );
+            assert_eq!(
+                lines.iter().filter(|line| line.contains("▼ dec")).count(),
+                4,
+                "{width}x{height}: decode labels"
+            );
+            let paired = lines
+                .iter()
+                .filter(|line| line.contains("▲ pre") && line.contains("▼ dec"))
+                .count();
+            assert_eq!(
+                paired, 3,
+                "{width}x{height}: engine+focus graph lines must each be one row"
+            );
+
+            let braille_fgs: std::collections::HashSet<Color> = rows
+                .iter()
+                .flat_map(|row| row.iter())
+                .filter(|cell| cell.symbol().chars().next().is_some_and(is_braille))
+                .map(|cell| cell.fg)
+                .collect();
+            assert!(
+                braille_fgs.contains(&theme::FAINT()),
+                "{width}x{height}: missing faint baseline cells"
+            );
+            assert!(
+                !braille_fgs.contains(&theme::MUTED()),
+                "{width}x{height}: flat muted braille colour is back"
+            );
+            assert!(
+                braille_fgs.len() >= 3,
+                "{width}x{height}: expected multiple ramp intensities, got {braille_fgs:?}"
+            );
+
+            let cells = graph_cells(width, 16, 11, 7);
+            let active_values = app
+                .history
+                .engine("gpu1")
+                .expect("gpu1 history")
+                .prefill_tps
+                .snapshot();
+            let active_grid = raster(&active_values, cells, 1, RasterScale::Auto { floor: 1.0 });
+            let active_colors: Vec<Color> = active_grid[0]
+                .iter()
+                .filter(|cell| cell.filled)
+                .map(|cell| theme::BrailleRamp::Activity.color(cell.level))
+                .collect();
+            assert!(!active_colors.is_empty());
+            for color in active_colors {
+                assert!(
+                    braille_fgs.contains(&color),
+                    "{width}x{height}: missing active ramp colour {color:?}"
+                );
+            }
+
+            let inactive_values = app
+                .history
+                .engine("gpu0")
+                .expect("gpu0 history")
+                .prefill_tps
+                .snapshot();
+            let inactive_grid =
+                raster(&inactive_values, cells, 1, RasterScale::Auto { floor: 1.0 });
+            let inactive_colors: Vec<Color> = inactive_grid[0]
+                .iter()
+                .filter(|cell| cell.filled)
+                .map(|cell| theme::dim_color(theme::BrailleRamp::Activity.color(cell.level)))
+                .collect();
+            assert!(!inactive_colors.is_empty());
+            for color in inactive_colors {
+                assert!(
+                    braille_fgs.contains(&color),
+                    "{width}x{height}: missing dimmed inactive colour {color:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2019,6 +2170,9 @@ mod tests {
 
     #[test]
     fn aether_paints_panel_and_keeps_identity_text() {
+        let _theme_lock = theme::THEME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let previous = theme::current().name;
         theme::set("aether").unwrap();
         let mut snapshot = two_engine_snapshot();

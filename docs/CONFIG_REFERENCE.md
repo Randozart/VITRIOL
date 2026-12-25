@@ -473,11 +473,16 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
   single-engine mode) and polls each upstream directly in parallel. The shared
   status header and router line show engine/slot counts, pooled prefill/decode
   t/s, router pips/reserved sessions and warnings; one header per engine shows
-  cap/placement and compact `Done` totals; each slot row shows phase glyph,
-  a sparkline of recent per-slot rate history (~60 polls), one prefill/context
-  braille bar, current count and task; the focus pane (selected with
-  `↑`/`↓` or `k`/`j`) shows exact raw prompt/done/restore/KV/TTFT facts.
-  GPU hardware uses existing braille ramps and collapses on short terminals.
+  cap/placement and compact `Done` totals; all gauges are vertical 8-dot
+  braille time-series rasters (no block sparklines or horizontal gauge fills):
+  engine header keeps persistent `▲ pre`/`▼ dec` graphs (separate histories,
+  muted baseline when idle), slot rows show phase glyph, rate and a
+  prefill/context history raster, and the focus pane (selected with `↑`/`↓` or
+  `k`/`j`) shows per-slot prefill/decode/context rasters plus exact raw
+  prompt/done/restore/KV/TTFT facts. Histories are in-memory, cap 120 samples
+  (~4 min at 2 s polls), never phase-mixed, reset on engine/GPU identity change
+  and visible muted when inactive. GPU hardware gauges (VRAM/util/temp/power/
+  clocks) and host memory use braille rasters and compact on short terminals.
   `Now` is live `/slots`+gauges; `Done` is per-engine `/metrics` completed
   counters; pool values sum per-engine values (never router flattened
   `/metrics`). `vitriol-tui --dump` remains the exhaustive plain-text one-poll

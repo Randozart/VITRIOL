@@ -1178,8 +1178,8 @@ struct server_context_impl {
         in.checkpoint_min_step  = params_base.checkpoint_min_step;
         in.cache_ram_mib        = params_base.cache_ram_mib;
         in.split                = get_split_info_json();
-        in.pipeline_enabled     = false;
-        in.pipeline_reason      = "not_evaluated";
+        in.pipeline_enabled     = ctx_tgt != nullptr && llama_pipeline_parallel(ctx_tgt);
+        in.pipeline_reason      = ctx_tgt != nullptr ? llama_pipeline_parallel_reason(ctx_tgt) : "no_context";
         return vitriol_runtime::runtime_manifest(in, vitriol_runtime::process_knobs());
     }
 
@@ -3030,6 +3030,7 @@ struct server_context_impl {
                     }
 
                     if (slot->is_processing()) {
+                        metrics.n_pinned_busy_defer++;
                         // if requested slot is unavailable, we defer this task for processing later
                         SRV_DBG("requested slot is unavailable, defer task, id_task = %d\n", id_task);
                         queue_tasks.defer(std::move(task));
@@ -3279,6 +3280,7 @@ struct server_context_impl {
                                     filepath.c_str());
                         }
                     } catch (const std::exception & err) {
+                        metrics.n_restore_reject++;
                         slot->prompt_clear();
                         send_error(task, std::string("Unable to restore slot: ") + err.what(),
                                    ERROR_TYPE_INVALID_REQUEST);
@@ -4238,6 +4240,7 @@ struct server_context_impl {
                                             break;
                                     }
                                     if (restored_covered) {
+                                        metrics.n_cache_restored++;
                                         SLT_TRC(slot,
                                                 "restored state accepted as cache coverage (n_past = %d, overshoot = "
                                                 "%lld, growth = %lld)\n",
@@ -4262,6 +4265,7 @@ struct server_context_impl {
                                                              pos_max == (llama_pos) n_past - 1;
                                     if (pure_append) {
                                         restored_covered = true;
+                                        metrics.n_cache_pure_append++;
                                         SLT_INF(slot,
                                                 "prompt cache: pure append accepted (n_past = %d, pos_max = %d, "
                                                 "prompt = %d)\n",
@@ -4302,6 +4306,7 @@ struct server_context_impl {
                                         pos_next = std::min(pos_next, std::max(it->pos_min + 1, it->pos_max));
                                         n_past   = std::min(slot.prompt.tokens.size_up_to_pos(pos_next),
                                                             (size_t) it->n_tokens);
+                                        metrics.n_cache_checkpoint_restore++;
                                         SLT_TRC(slot,
                                                 "restored context checkpoint (pos_min = %d, pos_max = %d, n_tokens = "
                                                 "%" PRId64 ", n_past = %d, size = %.3f MiB)\n",
@@ -4310,6 +4315,7 @@ struct server_context_impl {
                                     }
 
                                     if (do_reset) {
+                                        metrics.n_cache_full_reset++;
                                         SLT_WRN(
                                             slot,
                                             "forcing full prompt re-processing due to lack of cache data (likely due "

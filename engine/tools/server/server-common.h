@@ -480,6 +480,14 @@ struct server_metrics {
     // eviction + eager floor sweep) - surfaced as llamacpp:kv_ejected_total.
     uint64_t n_kv_ejected = 0;
 
+    // Hardening decision counters (bounded, no session labels).
+    uint64_t n_cache_pure_append        = 0;
+    uint64_t n_cache_restored           = 0;
+    uint64_t n_cache_checkpoint_restore = 0;
+    uint64_t n_cache_full_reset         = 0;
+    uint64_t n_pinned_busy_defer        = 0;
+    uint64_t n_restore_reject           = 0;
+
     // VITRIOL reasoning hygiene (2026-11-19): thinking without a token budget is
     // the recurring "reasoning works poorly" bug - the thinker consumes n_predict
     // and the answer comes back empty (finish_reason=length). n_reasoning_unbounded

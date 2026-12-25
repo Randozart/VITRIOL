@@ -89,12 +89,16 @@ def ask(slot, prompt, npred):
         "stream": False, "id_slot": slot, "cache_prompt": True,
     })
 
-def cached_total():
+def metric_value(name):
     with urllib.request.urlopen(BASE + "/metrics", timeout=10) as r:
         for line in r.read().decode().splitlines():
-            if line.startswith("llamacpp:prompt_tokens_cached_total "):
+            if line.startswith("llamacpp:" + name + " "):
                 return float(line.split()[1])
     return 0.0
+
+
+def cached_total():
+    return metric_value("prompt_tokens_cached_total")
 
 P0 = ("The quick brown fox jumps over the lazy dog, while the river runs quietly through the valley. " * 380)
 P1 = ("Pack my box with five dozen liquor jugs and then sail across the calm blue ocean. " * 380)
@@ -116,6 +120,8 @@ if mode == "cached":
         "t2_prompt_n": [r2a["timings"]["prompt_n"], r2b["timings"]["prompt_n"]],
         "content": [r2a["content"], r2b["content"]],
         "cached_delta": cached_total() - cached_before,
+        "pure_append_total": metric_value("prompt_cache_pure_append_total"),
+        "full_reset_total": metric_value("prompt_cache_full_reset_total"),
     }
 else:
     r2a = ask(0, P0 + S0, 8)
@@ -158,6 +164,13 @@ need = 0.7 * sum(cached["t1_prompt_n"])
 assert cached["cached_delta"] >= need, (
     f"cached_delta {cached['cached_delta']} < {need:.0f} (turn1={cached['t1_prompt_n']})"
 )
+assert cached["pure_append_total"] >= 2, (
+    f"expected pure-appended counter >=2, got {cached['pure_append_total']}"
+)
+assert cached["full_reset_total"] == 0, (
+    f"full-reset counter should be 0 on pure-append gate, got {cached['full_reset_total']}"
+)
 print("PASS: pure append cache reuse verified:", cached["t1_prompt_n"], "->",
-      cached["t2_prompt_n"], "cached_delta", cached["cached_delta"])
+      cached["t2_prompt_n"], "cached_delta", cached["cached_delta"],
+      "pure_append_total", cached["pure_append_total"])
 PY

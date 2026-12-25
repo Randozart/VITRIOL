@@ -1540,6 +1540,18 @@ std::string server_task_result_metrics::to_metrics() {
          (double) metrics.n_draft_accepted                                                                                                        },
         { "spec_decode_num_drafts_total",          "Speculative: Total speculative decoding verification steps",
          (double) metrics.n_draft_verif_steps                                                                                                     },
+        { "prompt_cache_pure_append_total", "Prompt-cache branch: pure append accepted",
+         (double) metrics.n_cache_pure_append },
+        { "prompt_cache_restored_total", "Prompt-cache branch: restored state accepted as cache coverage",
+         (double) metrics.n_cache_restored },
+        { "prompt_cache_checkpoint_restore_total", "Prompt-cache branch: restored a checkpoint from the ring",
+         (double) metrics.n_cache_checkpoint_restore },
+        { "prompt_cache_full_reset_total", "Prompt-cache branch: forced full prompt re-processing",
+         (double) metrics.n_cache_full_reset },
+        { "pinned_busy_defer_total", "Scheduling: request deferred because its pinned slot is busy",
+         (double) metrics.n_pinned_busy_defer },
+        { "restore_reject_total", "Slot restore requests rejected (invalid/stale state)",
+         (double) metrics.n_restore_reject },
     };
 
     const std::vector<metric_item> gauges = {

@@ -1,6 +1,7 @@
 #include "llama-context.h"
 
 #include "vitriol-runtime.h"
+#include "vitriol-pipeline.h"
 #include "ggml.h"
 #include "llama-arch.h"
 #include "llama-batch.h"
@@ -450,36 +451,34 @@ llama_context::llama_context(const llama_model & model, llama_context_params par
         // pipeline parallelism fits (585 MiB CUDA0 + 1471 MiB CUDA1 compute, 30 MiB
         // host at ubatch 256) and improved decode ~9% / concurrent prefill ~9% in
         // scratch gates; enable by default, opt out with VITRIOL_PIPELINE_PARALLEL=0.
-        const bool pipeline_allowed = vitriol_runtime::process_knobs().pipeline_parallel;
-        bool       pipeline_parallel =
-            pipeline_allowed && model.n_devices() > 1 && model.n_gpu_layers() > model.hparams.n_layer_all &&
-            model.split_mode() == LLAMA_SPLIT_MODE_LAYER && cparams.offload_kqv && !model.has_tensor_overrides();
-
-        // pipeline parallelism requires support for async compute and events in all devices
-        if (pipeline_parallel) {
-            for (auto & backend : backends) {
-                auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backend.get()));
-                if (dev_type == GGML_BACKEND_DEVICE_TYPE_CPU) {
-                    // ignore CPU backend
-                    // TODO: should we ignore ACCEL types too?
-                    continue;
-                }
-                auto *                 dev = ggml_backend_get_device(backend.get());
-                ggml_backend_dev_props props;
-                ggml_backend_dev_get_props(dev, &props);
-                if (!props.caps.async || !props.caps.events) {
-                    // device does not support async compute or events
-                    pipeline_parallel = false;
-                    break;
-                }
+        bool backend_async_events = true;
+        for (auto & backend : backends) {
+            auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backend.get()));
+            if (dev_type == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                continue;
+            }
+            auto *                 dev = ggml_backend_get_device(backend.get());
+            ggml_backend_dev_props props;
+            ggml_backend_dev_get_props(dev, &props);
+            if (!props.caps.async || !props.caps.events) {
+                backend_async_events = false;
+                break;
             }
         }
-
-        cparams.pipeline_parallel = pipeline_parallel;
-
-        if (cparams.pipeline_parallel) {
-            LLAMA_LOG_INFO("%s: pipeline parallelism enabled\n", __func__);
-        }
+        const auto decision = vitriol_runtime::decide_pipeline(vitriol_runtime::PipelineInputs{
+            /* env_enabled          */ vitriol_runtime::process_knobs().pipeline_parallel,
+            /* n_devices            */ (int) model.n_devices(),
+            /* n_gpu_layers         */ (int) model.n_gpu_layers(),
+            /* n_layer_all          */ (int) model.hparams.n_layer_all,
+            /* layer_split          */ model.split_mode() == LLAMA_SPLIT_MODE_LAYER,
+            /* offload_kqv          */ cparams.offload_kqv,
+            /* tensor_overrides     */ model.has_tensor_overrides(),
+            /* backend_async_events */ backend_async_events,
+        });
+        cparams.pipeline_parallel        = decision.enabled;
+        cparams.pipeline_parallel_reason = vitriol_runtime::pipeline_reason_name(decision.reason);
+        LLAMA_LOG_INFO("%s: pipeline parallelism %s (%s)\n", __func__,
+                       decision.enabled ? "enabled" : "disabled", cparams.pipeline_parallel_reason);
 
         sched_reserve();
 
@@ -664,6 +663,7 @@ void llama_context::sched_reserve() {
                 LLAMA_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n",
                                __func__);
                 cparams.pipeline_parallel = false;
+                cparams.pipeline_parallel_reason = "reserve_fallback";
                 sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(),
                                                    max_nodes, false, cparams.op_offload));
                 gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get());
@@ -3923,6 +3923,18 @@ uint32_t llama_n_ctx(const llama_context * ctx) {
 
 uint32_t llama_n_ctx_seq(const llama_context * ctx) {
     return ctx->n_ctx_seq();
+}
+
+bool llama_pipeline_parallel(const llama_context * ctx) {
+    return ctx != nullptr && ctx->get_cparams().pipeline_parallel;
+}
+
+const char * llama_pipeline_parallel_reason(const llama_context * ctx) {
+    if (ctx == nullptr) {
+        return "no_context";
+    }
+    const char * reason = ctx->get_cparams().pipeline_parallel_reason;
+    return reason != nullptr ? reason : "unknown";
 }
 
 uint32_t llama_n_batch(const llama_context * ctx) {

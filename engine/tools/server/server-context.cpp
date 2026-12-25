@@ -1,6 +1,7 @@
 #include "server-context.h"
 
 #include "build-info.h"
+#include "checkpoint-ring.h"
 #include "common.h"
 #include "fit.h"
 #include "llama.h"
@@ -47,6 +48,158 @@ static const vitriol_slot_log_knobs & slot_log_knobs() {
         vitriol_slot_log_knobs_from_env(getenv("VITRIOL_LOG_PP_INTERVAL_MS"), getenv("VITRIOL_LOG_PP_STEP"),
                                         getenv("VITRIOL_LOG_TG_INTERVAL_MS"), getenv("VITRIOL_LOG_TIMING_MODE"));
     return k;
+}
+
+// Checkpoint-ring sidecar budget in bytes (0 disables persistence).
+static uint64_t checkpoint_ring_max_bytes() {
+    const char * persist = getenv("VITRIOL_CKPT_RING_PERSIST");
+    if (persist != nullptr && atoi(persist) == 0) {
+        return 0;
+    }
+    const char * env = getenv("VITRIOL_CKPT_RING_MAX_MIB");
+    const long   mib = env != nullptr && env[0] != '\0' ? atol(env) : 512;
+    if (mib <= 0) {
+        return 0;
+    }
+    return (uint64_t) mib * 1024ull * 1024ull;
+}
+
+// Sidecar path next to a slot save file (does not touch the .bin format).
+static std::string checkpoint_ring_sidecar_path(const std::string & filepath) {
+    return filepath + ".ckptring";
+}
+
+// Remove the checkpoint-ring sidecar for a slot save file (best effort).
+static void remove_checkpoint_ring(const std::string & filepath) {
+    std::error_code ec;
+    std::filesystem::remove(checkpoint_ring_sidecar_path(filepath), ec);
+}
+
+// Write one little-endian u64 to a binary stream.
+static void checkpoint_ring_write_u64(std::ostream & out, uint64_t value) {
+    uint8_t bytes[8];
+    for (int i = 0; i < 8; ++i) {
+        bytes[i] = (uint8_t) ((value >> (8 * i)) & 0xffu);
+    }
+    out.write((const char *) bytes, 8);
+}
+
+// Encoded size of one checkpoint entry (header 56 bytes + blobs).
+static size_t checkpoint_ring_entry_bytes(const common_prompt_checkpoint & ckpt) {
+    return 7 * sizeof(uint64_t) + ckpt.data_tgt.size() + ckpt.data_dft.size() + ckpt.data_spec.size();
+}
+
+// Stream the per-slot checkpoint ring to <slot>.ckptring (atomic, bounded).
+static void save_checkpoint_ring(const std::string & filepath, const std::list<common_prompt_checkpoint> & ring) {
+    const uint64_t max_bytes = checkpoint_ring_max_bytes();
+    if (max_bytes == 0 || ring.empty()) {
+        remove_checkpoint_ring(filepath);
+        return;
+    }
+    const std::string path = checkpoint_ring_sidecar_path(filepath);
+
+    size_t total = VITRIOL_CKPT_RING_HEADER_SIZE;
+    for (const auto & ckpt : ring) {
+        total += checkpoint_ring_entry_bytes(ckpt);
+    }
+    auto   it    = ring.begin();
+    size_t count = ring.size();
+    while (it != ring.end() && total > max_bytes) {
+        total -= checkpoint_ring_entry_bytes(*it);
+        ++it;
+        --count;
+    }
+    if (count == 0) {
+        remove_checkpoint_ring(filepath);
+        return;
+    }
+
+    const std::string tmp = path + ".tmp";
+    std::ofstream     out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        SRV_WRN("checkpoint ring: cannot open %s for writing\n", tmp.c_str());
+        return;
+    }
+    out.write(VITRIOL_CKPT_RING_MAGIC, VITRIOL_CKPT_RING_MAGIC_LEN);
+    checkpoint_ring_write_u64(out, VITRIOL_CKPT_RING_VERSION);
+    checkpoint_ring_write_u64(out, (uint64_t) count);
+    for (auto jt = it; jt != ring.end(); ++jt) {
+        checkpoint_ring_write_u64(out, (uint64_t) jt->n_tokens);
+        checkpoint_ring_write_u64(out, (uint64_t) (int64_t) jt->id_task);
+        checkpoint_ring_write_u64(out, (uint64_t) (int64_t) jt->pos_min);
+        checkpoint_ring_write_u64(out, (uint64_t) (int64_t) jt->pos_max);
+        checkpoint_ring_write_u64(out, (uint64_t) jt->data_tgt.size());
+        checkpoint_ring_write_u64(out, (uint64_t) jt->data_dft.size());
+        checkpoint_ring_write_u64(out, (uint64_t) jt->data_spec.size());
+        out.write((const char *) jt->data_tgt.data(), (std::streamsize) jt->data_tgt.size());
+        out.write((const char *) jt->data_dft.data(), (std::streamsize) jt->data_dft.size());
+        out.write((const char *) jt->data_spec.data(), (std::streamsize) jt->data_spec.size());
+    }
+    out.close();
+    if (!out) {
+        SRV_WRN("checkpoint ring: write failed for %s\n", path.c_str());
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        SRV_WRN("checkpoint ring: rename %s -> %s failed: %s\n", tmp.c_str(), path.c_str(), ec.message().c_str());
+        std::filesystem::remove(tmp, ec);
+    }
+}
+
+// Parse and validate a sidecar into the slot ring (returns entry count).
+static size_t load_checkpoint_ring(const std::string &                   filepath,
+                                   int64_t                               restored_tokens,
+                                   std::list<common_prompt_checkpoint> & out) {
+    const uint64_t max_bytes = checkpoint_ring_max_bytes();
+    if (max_bytes == 0 || restored_tokens <= 0) {
+        return 0;
+    }
+    const std::string path = checkpoint_ring_sidecar_path(filepath);
+    std::ifstream     in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        return 0;
+    }
+    const std::streamoff fsize = in.tellg();
+    if (fsize <= 0 || (uint64_t) fsize > max_bytes + 1024ull * 1024ull) {
+        SRV_WRN("checkpoint ring: ignoring %s (size %lld)\n", path.c_str(), (long long) fsize);
+        return 0;
+    }
+    std::vector<uint8_t> bytes((size_t) fsize);
+    in.seekg(0);
+    if (!in.read((char *) bytes.data(), (std::streamsize) bytes.size())) {
+        return 0;
+    }
+    std::vector<vitriol_ckpt_entry> parsed;
+    if (!vitriol_ckpt_ring_parse(bytes.data(), bytes.size(), parsed)) {
+        SRV_WRN("checkpoint ring: invalid sidecar %s ignored\n", path.c_str());
+        return 0;
+    }
+    std::vector<vitriol_ckpt_entry> valid;
+    valid.reserve(parsed.size());
+    for (auto & entry : parsed) {
+        const bool ok = entry.n_tokens >= 0 && entry.n_tokens <= restored_tokens && entry.pos_min >= 0 &&
+                        entry.pos_max >= entry.pos_min && entry.pos_max < restored_tokens && !entry.data_tgt.empty();
+        if (ok) {
+            valid.push_back(std::move(entry));
+        }
+    }
+    vitriol_ckpt_ring_trim(valid, (size_t) max_bytes);
+    for (auto & entry : valid) {
+        common_prompt_checkpoint ckpt;
+        ckpt.n_tokens  = entry.n_tokens;
+        ckpt.id_task   = (int) entry.id_task;
+        ckpt.pos_min   = (llama_pos) entry.pos_min;
+        ckpt.pos_max   = (llama_pos) entry.pos_max;
+        ckpt.data_tgt  = std::move(entry.data_tgt);
+        ckpt.data_dft  = std::move(entry.data_dft);
+        ckpt.data_spec = std::move(entry.data_spec);
+        out.push_back(std::move(ckpt));
+    }
+    return out.size();
 }
 
 // VITRIOL stack-pull S1: CUDA-graph capture accounting. Weak symbol: null
@@ -2935,6 +3088,7 @@ struct server_context_impl {
                         send_error(task, "Unable to save slot", ERROR_TYPE_SERVER);
                         break;
                     }
+                    save_checkpoint_ring(filepath, slot->prompt.checkpoints);
 
                     const int64_t t_end     = ggml_time_us();
                     const double  t_save_ms = (t_end - t_start) / 1000.0;
@@ -2998,6 +3152,12 @@ struct server_context_impl {
                         slot->prompt.clear();
                         slot->prompt.tokens   = std::move(restored);
                         slot->prompt_restored = true;  // whole-state restore = cache coverage (hybrid/recurrent)
+                        const size_t n_ring   = load_checkpoint_ring(filepath, (int64_t) slot->prompt.tokens.size(),
+                                                                     slot->prompt.checkpoints);
+                        if (n_ring > 0) {
+                            SRV_INF("slot %d: restored %zu checkpoint ring entries from %s\n", id_slot, n_ring,
+                                    filepath.c_str());
+                        }
                     } catch (const std::exception & err) {
                         slot->prompt_clear();
                         send_error(task, std::string("Unable to restore slot: ") + err.what(),
@@ -3038,6 +3198,7 @@ struct server_context_impl {
                     const size_t n_erased = slot->prompt.tokens.size();
 
                     slot->prompt_clear();
+                    remove_checkpoint_ring(task.slot_action.filepath);
 
                     auto res      = std::make_unique<server_task_result_slot_erase>();
                     res->id       = task.id;

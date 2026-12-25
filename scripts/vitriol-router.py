@@ -364,6 +364,21 @@ def _reserved_counts(
     return counts
 
 
+def _upstream_full(view: UpstreamView) -> bool:
+    """True when an upstream reported slots and all of them are processing."""
+    return bool(view.slots) and all(s.get("is_processing") for s in view.slots)
+
+
+def _has_other_free_upstream(views: list[UpstreamView], pinned: str) -> bool:
+    """True when another healthy upstream has at least one idle slot."""
+    return any(
+        view.up
+        and view.name != pinned
+        and any(not slot.get("is_processing") for slot in view.slots)
+        for view in views
+    )
+
+
 def choose_route(
     session: Optional[str],
     views: list[UpstreamView],
@@ -393,7 +408,15 @@ def choose_route(
                 and (now - last_used) <= ttl_s
                 and (ids is None or slot in ids)
             ):
-                return Decision(name, slot, "affinity", True)
+                # Keep sticky affinity unless the pinned card is completely
+                # busy while another card has an idle slot; then fall through
+                # to spread/spill so a session cannot pin all traffic to one
+                # card after an engine-restart failover.
+                if not (
+                    _upstream_full(view)
+                    and _has_other_free_upstream(views, name)
+                ):
+                    return Decision(name, slot, "affinity", True)
 
     ordered = sorted(views, key=lambda v: (v.priority, v.name))
     any_higher_up = [v for v in ordered if v.up]

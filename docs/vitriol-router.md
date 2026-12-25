@@ -109,6 +109,14 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
 - Affinity state file (`affinity_state_file`) is written atomically as
   `{"__schema__":1, "<session>":["upstream",slot,last_used], ...}`; the loader
   also accepts legacy bare mappings and ignores unknown schema versions.
+- Affinity spill policy (2026-12-25): sticky affinity normally wins while the
+  pinned upstream is healthy and its slot exists. If **all slots on the pinned
+  upstream are processing** and another healthy upstream has an idle slot, the
+  affinity entry yields and the request is routed/spilled to the idle card
+  (reason `spill` or `free-fast`) and the affinity mapping is updated to the
+  new slot. If every upstream is busy, the pinned upstream/slot is kept so the
+  queue stays on the session's cached card. This prevents an engine-reload
+  failover from pinning all sessions to one card while the other sits idle.
 
 ## Configuration (`~/.vitriol/router.toml`)
 
@@ -171,7 +179,7 @@ systemctl restart vitriol-server.service
 
 ## Tests
 
-- `python3 -m unittest scripts/test_vitriol_router.py -v` — 39 tests: pure
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 41 tests: pure
   policy (priority, spill, affinity, merge_slots/metrics, prefix hash, body
   session key) and HTTP integration with fake engines (id_slot injection per
   endpoint, SSE streaming, throttling/stickiness, failover, all-down 502, slot

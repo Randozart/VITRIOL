@@ -590,6 +590,52 @@ class PurePolicyTests(unittest.TestCase):
             unknown = vr.RouterState(cfg)
             self.assertNotIn("future", unknown.affinity)
 
+    def test_affinity_spills_when_pinned_upstream_full_and_other_free(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 400},
+            ]
+        )
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 50000, 60, 10000)
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity),
+            ("gpu0", 0, "spill", False),
+        )
+
+    def test_affinity_keeps_pinned_queue_when_all_upstreams_busy(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 400},
+            ],
+            slow_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 100},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 200},
+            ],
+        )
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 50000, 60, 10000)
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity),
+            ("gpu1", 1, "affinity", True),
+        )
+
+    def test_affinity_moves_from_full_slow_card_to_free_fast_card(self):
+        views = self._views(
+            slow_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 400},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 400},
+            ]
+        )
+        aff = {"s1": ("gpu0", 0, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 1000, 60, 10000)
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity),
+            ("gpu1", 0, "free-fast", False),
+        )
+
     def test_busy_slot_keeps_affinity(self):
         views = self._views(
             fast_slots=[

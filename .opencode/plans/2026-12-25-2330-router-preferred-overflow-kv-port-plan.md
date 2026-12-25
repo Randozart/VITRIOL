@@ -1,7 +1,9 @@
 # PLAN — Router preferred/overflow placement + opportunistic KV-cache porting
 
 Date: 2026-12-25 23:30 CET. Mode: PLAN (Markdown only; no code changed).
-Status: **ready for confirmation / PIPELINE execution**.
+Status: **DONE (2026-12-25 23:45 CET)** — report:
+`.opencode/plans/2026-12-25-2345-router-preferred-overflow-kv-port-report.md`.
+Commit: `3294de2` + final docs/report commit.
 Follow-up to:
 `.opencode/plans/2026-12-25-2315-router-affinity-spill-report.md` (busy-card
 affinity spill; +41 router tests),

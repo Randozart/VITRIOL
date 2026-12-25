@@ -239,6 +239,14 @@ Placement sweeps remain available through [the sweep CLI](../libvitriol/sweep_co
   (`scripts/check-tui-warnings.py` vs `scripts/tui-warning-baseline.json`), and
   the CPU-only engine build + selected ctest subset
   (`scripts/verify-engine-cpu.sh`). Safe while production is serving.
+- **Router preferred/overflow + KV port:** router keeps each session's
+  preferred `(upstream, slot)` across busy-card/down overflow via additive
+  `__placements__` state, leases in-flight slots, and (with `kv_port = true`
+  plus per-upstream `slot_save_dir`) opportunistically saves/copies/restores
+  slot KV + `.ckptring` across matching `/runtime` schema-1 cards before
+  proxying; failures fall back to normal fresh routing. Decisions expose
+  `overflow`, `preferred`, `kv_port`; status/metrics include placements, leases
+  and `vitriol_router_kv_ports_total`.
 - **Preservation runbook:** `.opencode/plans/2026-12-25-2240-preservation-archive-runbook.md`
   documents read-only inventory, timestamped pre-restart backups with SHA256
   manifests, and date-gated (R5 after 2026-12-27 15:12 CET) copy-only archival;

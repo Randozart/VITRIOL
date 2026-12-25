@@ -24,8 +24,8 @@ use crate::config::Config;
 use crate::control::{AUTOSAVE_UNIT, ENGINE_UNIT};
 use crate::intel;
 use crate::model::{
-    DraftSnapshot, GenSnapshot, LogsSnapshot, MetricsTotals, PerfSnapshot, SlotSnapshot, Snapshot,
-    SplitDeviceSnapshot, SplitSnapshot,
+    DraftSnapshot, EngineSnapshot, GenSnapshot, HostSnapshot, LogsSnapshot, MetricsTotals,
+    PerfSnapshot, SlotSnapshot, Snapshot, SplitDeviceSnapshot, SplitSnapshot,
 };
 use crate::{caduceus, nvidia, profile};
 
@@ -76,50 +76,24 @@ impl Poller {
     fn poll_once(&mut self, agent: &Agent, router: &Agent, tx: &Sender<Snapshot>) -> bool {
         self.caduceus_tail
             .poll(&caduceus::log_path(&self.cfg.home_dir));
-        let mut gpus = nvidia::query_gpus();
-        if gpus.is_empty() {
-            gpus = intel::query_gpus();
-        }
-        let gpu_processes = if gpus.first().is_some_and(|gpu| gpu.uuid.is_empty()) {
-            intel::query_processes(&gpus)
-        } else {
-            nvidia::query_processes(&gpus)
-        };
+        let (gpus, gpu_processes) = poll_gpu_hardware();
         let config = fs::read_to_string(self.cfg.active_config()).unwrap_or_default();
         let settings = profile::parse_ini(&config);
-        let configured_port = self
-            .cfg
-            .gen_port
-            .or_else(|| settings.get("server.port")?.parse().ok())
-            .unwrap_or(8279);
         let (service_state, service_pid) = poll_service();
-        let mut gen = self.poll_gen(agent, configured_port, service_pid);
-        let logs = self.log_snapshot();
-        gen.restores = crate::request_metrics::restores_for_pid(&logs.autosave, gen.model_pid);
-        gen.checkpoint_io = crate::request_metrics::checkpoint_io_for_engine(
-            &logs.autosave,
-            gen.model_pid,
-            gen.effective_port,
-        );
-        let selected_model = if settings
-            .get("server.launcher")
-            .is_some_and(|v| v == "kintsugi")
-        {
-            Some("Kintsugi-27B-12G.gguf")
-        } else {
-            settings
-                .get("model.path")
-                .and_then(|path| std::path::Path::new(path).file_name()?.to_str())
-        };
-        let mismatch = gen.up
-            && selected_model
-                .zip(gen.model_path.as_deref())
-                .is_some_and(|(selected, live)| selected != live);
+        let (router_snapshot, engines, logs) = self.collect_engines(agent, &settings, service_pid);
+        let gen = engines
+            .first()
+            .map(|engine| engine.gen.clone())
+            .unwrap_or_default();
+        let mismatch = model_mismatch(&settings, &gen);
         let configured_profile =
             profile::active_name_with_marker(&self.cfg, &config, &profile::discover(&self.cfg))
                 .or_else(|| (!config.is_empty()).then(|| "Custom config".into()));
         tx.send(Snapshot {
             gen,
+            engines,
+            router: router_snapshot,
+            host: read_host_memory(),
             service_state,
             configured_profile,
             mismatch,
@@ -129,6 +103,146 @@ impl Poller {
             caduceus: self.poll_caduceus(router),
         })
         .is_ok()
+    }
+
+    /// Fetch router status + every engine, attach sidecar stats, return logs.
+    fn collect_engines(
+        &mut self,
+        agent: &Agent,
+        settings: &std::collections::HashMap<String, String>,
+        service_pid: Option<u32>,
+    ) -> (
+        Option<crate::router::RouterSnapshot>,
+        Vec<EngineSnapshot>,
+        LogsSnapshot,
+    ) {
+        let router_snapshot = if self.cfg.gen_port.is_none() {
+            poll_router(agent, &self.cfg.router_url)
+        } else {
+            None
+        };
+        let mut engines = match &router_snapshot {
+            Some(router) => self.poll_router_engines(agent, router, service_pid),
+            None => self.poll_direct_engines(agent, settings, service_pid),
+        };
+        let logs = self.log_snapshot();
+        attach_sidecar_stats(&mut engines, &logs);
+        (router_snapshot, engines, logs)
+    }
+
+    fn poll_direct_engines(
+        &mut self,
+        agent: &Agent,
+        settings: &std::collections::HashMap<String, String>,
+        service_pid: Option<u32>,
+    ) -> Vec<EngineSnapshot> {
+        let configured_port = self
+            .cfg
+            .gen_port
+            .or_else(|| settings.get("server.port")?.parse().ok())
+            .unwrap_or(8279);
+        let gen = self.poll_gen(agent, configured_port, service_pid);
+        let port = gen.effective_port.unwrap_or(configured_port);
+        vec![EngineSnapshot {
+            upstream: "direct".into(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            priority: 0,
+            gen,
+        }]
+    }
+
+    fn poll_router_engines(
+        &mut self,
+        agent: &Agent,
+        router: &crate::router::RouterSnapshot,
+        service_pid: Option<u32>,
+    ) -> Vec<EngineSnapshot> {
+        let discovered = discover_engines();
+        let primary_port = discovered
+            .iter()
+            .find(|(pid, _)| Some(*pid) == service_pid)
+            .map(|(_, port)| *port)
+            .or_else(|| router.upstreams.first().and_then(|u| url_port(&u.url)));
+        let primary_name = router
+            .upstreams
+            .iter()
+            .find(|u| url_port(&u.url) == primary_port)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| router.upstreams[0].name.clone());
+        let mut engines = Vec::new();
+        for up in &router.upstreams {
+            let port = url_port(&up.url);
+            let pid = port.and_then(|port| engine_pid_for_port(&discovered, port));
+            let mut gen = if up.up {
+                poll_engine_api(agent, &up.url, pid)
+            } else {
+                GenSnapshot {
+                    effective_port: port,
+                    model_pid: pid,
+                    ..Default::default()
+                }
+            };
+            if up.name == primary_name {
+                self.observe_primary_log(&mut gen);
+            }
+            engines.push(EngineSnapshot {
+                upstream: up.name.clone(),
+                base_url: up.url.clone(),
+                priority: up.priority,
+                gen,
+            });
+        }
+        engines
+    }
+
+    /// Attach log-derived telemetry to the primary (main-unit) engine.
+    fn observe_primary_log(&mut self, gen: &mut GenSnapshot) {
+        self.gen_tail.poll(&self.cfg.gen_log());
+        let identity = Some((gen.effective_port.unwrap_or(0), gen.model_pid));
+        if self.engine_identity != identity {
+            self.gen_tail.requests = Default::default();
+            self.decode_beat_offset = None;
+            self.last_live_t_s = 0.0;
+            self.engine_identity = identity;
+        }
+        if !gen.up {
+            self.last_live_t_s = 0.0;
+            return;
+        }
+        self.gen_tail.requests.observe_slots(&gen.slots);
+        let owns_log = gen.model_pid.is_some_and(|pid| {
+            fs::read_link(format!("/proc/{pid}/fd/1"))
+                .ok()
+                .zip(fs::canonicalize(self.cfg.gen_log()).ok())
+                .is_some_and(|(output, log)| output == log)
+        });
+        let busy = gen.slots.iter().any(|slot| slot.is_processing);
+        let log_speed = if owns_log {
+            self.live_decode(&self.cfg.gen_log(), busy)
+        } else {
+            self.last_live_t_s = 0.0;
+            0.0
+        };
+        gen.completed_requests = if owns_log {
+            self.gen_tail.requests.completed()
+        } else {
+            Vec::new()
+        };
+        gen.decode_t_s = if !owns_log || gen.completed_requests.is_empty() {
+            0.0
+        } else {
+            parse_decode_t_s(&self.cfg.gen_log())
+        };
+        gen.decode_speed = if gen.totals.decode_live_tps > 0.0 {
+            gen.totals.decode_live_tps
+        } else {
+            log_speed
+        };
+        gen.perf = if owns_log {
+            parse_perf(&self.cfg.gen_log())
+        } else {
+            None
+        };
     }
 
     fn poll_caduceus(&mut self, agent: &Agent) -> caduceus::Status {
@@ -246,6 +360,142 @@ impl Poller {
     }
 }
 
+fn poll_router(agent: &Agent, base_url: &str) -> Option<crate::router::RouterSnapshot> {
+    let base = base_url.trim_end_matches('/');
+    let body = get_json(agent, &format!("{base}/router/status"))?;
+    crate::router::parse_status(base, &body)
+}
+
+/// Poll one engine's read-only HTTP endpoints by explicit base URL.
+fn poll_engine_api(agent: &Agent, base_url: &str, pid: Option<u32>) -> GenSnapshot {
+    let base = base_url.trim_end_matches('/');
+    let port = url_port(base);
+    if !health_up_url(agent, base) {
+        return GenSnapshot {
+            effective_port: port,
+            model_pid: pid,
+            ..Default::default()
+        };
+    }
+    let models = get_json(agent, &format!("{base}/v1/models"));
+    let model_entry = models
+        .as_ref()
+        .and_then(|body| body["data"].as_array()?.first());
+    let props = get_json(agent, &format!("{base}/props"));
+    let model_path = props.as_ref().and_then(model_filename);
+    let split = props.as_ref().and_then(parse_split);
+    let slots = poll_slots(agent, base);
+    let totals = poll_metrics_totals(agent, base);
+    let draft = props.and_then(parse_draft).or_else(|| {
+        (totals.spec_draft_total > 0).then_some(DraftSnapshot {
+            n_total: totals.spec_draft_total,
+            n_accepted: totals.spec_accepted_total,
+        })
+    });
+    GenSnapshot {
+        up: true,
+        model: model_entry
+            .and_then(|entry| entry["id"].as_str())
+            .map(str::to_owned),
+        model_path,
+        model_pid: pid,
+        n_ctx: model_entry.and_then(first_model_size),
+        n_parallel: (!slots.is_empty()).then_some(slots.len() as u64),
+        decode_speed: totals.decode_live_tps,
+        slots,
+        draft,
+        split,
+        totals,
+        effective_port: port,
+        ..Default::default()
+    }
+}
+
+fn url_port(url: &str) -> Option<u16> {
+    let authority = url.split("://").nth(1).unwrap_or(url);
+    let authority = authority.split('/').next()?;
+    let (_, port) = authority.rsplit_once(':')?;
+    port.parse().ok()
+}
+
+fn engine_pid_for_port(discovered: &[(u32, u16)], port: u16) -> Option<u32> {
+    discovered
+        .iter()
+        .find(|(_, candidate)| *candidate == port)
+        .map(|(pid, _)| *pid)
+}
+
+fn read_host_memory() -> HostSnapshot {
+    parse_meminfo(&fs::read_to_string("/proc/meminfo").unwrap_or_default())
+}
+
+fn poll_gpu_hardware() -> (
+    Vec<crate::model::GpuSnapshot>,
+    Vec<crate::model::GpuProcess>,
+) {
+    let mut gpus = nvidia::query_gpus();
+    if gpus.is_empty() {
+        gpus = intel::query_gpus();
+    }
+    let processes = if gpus.first().is_some_and(|gpu| gpu.uuid.is_empty()) {
+        intel::query_processes(&gpus)
+    } else {
+        nvidia::query_processes(&gpus)
+    };
+    (gpus, processes)
+}
+
+fn model_mismatch(settings: &std::collections::HashMap<String, String>, gen: &GenSnapshot) -> bool {
+    let selected = if settings
+        .get("server.launcher")
+        .is_some_and(|v| v == "kintsugi")
+    {
+        Some("Kintsugi-27B-12G.gguf")
+    } else {
+        settings
+            .get("model.path")
+            .and_then(|path| std::path::Path::new(path).file_name()?.to_str())
+    };
+    gen.up
+        && selected
+            .zip(gen.model_path.as_deref())
+            .is_some_and(|(expected, live)| expected != live)
+}
+
+fn attach_sidecar_stats(engines: &mut [EngineSnapshot], logs: &LogsSnapshot) {
+    for engine in engines {
+        engine.gen.restores =
+            crate::request_metrics::restores_for_pid(&logs.autosave, engine.gen.model_pid);
+        engine.gen.checkpoint_io = crate::request_metrics::checkpoint_io_for_engine(
+            &logs.autosave,
+            engine.gen.model_pid,
+            engine.gen.effective_port,
+        );
+    }
+}
+
+fn parse_meminfo(text: &str) -> HostSnapshot {
+    let mut host = HostSnapshot::default();
+    for line in text.lines() {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(kib) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        match key {
+            "MemTotal" => host.mem_total_mib = kib / 1024,
+            "MemAvailable" => host.mem_available_mib = kib / 1024,
+            _ => {}
+        }
+    }
+    host
+}
+
 fn endpoint(
     agent: &Agent,
     port: u16,
@@ -360,7 +610,11 @@ pub fn read_response_text(
 
 /// Plain GET returning the body as String (for /metrics text endpoints).
 fn health_up(agent: &Agent, port: u16) -> bool {
-    let url = format!("http://127.0.0.1:{port}/health");
+    health_up_url(agent, &format!("http://127.0.0.1:{port}"))
+}
+
+fn health_up_url(agent: &Agent, base: &str) -> bool {
+    let url = format!("{}/health", base.trim_end_matches('/'));
     get_json(agent, &url)
         .map(|v| v.get("status").and_then(Value::as_str) == Some("ok"))
         .unwrap_or(false)
@@ -1473,6 +1727,23 @@ mod tests {
             assert!(tail.requests.completed().is_empty());
             fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn host_meminfo_parses_mib() {
+        let host = parse_meminfo(
+            "MemTotal:       32768000 kB\nMemFree: 100 kB\nMemAvailable:   24576000 kB\n",
+        );
+        assert_eq!(host.mem_total_mib, 32000);
+        assert_eq!(host.mem_available_mib, 24000);
+        assert_eq!(parse_meminfo("junk").mem_available_mib, 0);
+    }
+
+    #[test]
+    fn url_port_extracts_local_router_urls() {
+        assert_eq!(url_port("http://127.0.0.1:8281"), Some(8281));
+        assert_eq!(url_port("http://127.0.0.1:8280/"), Some(8280));
+        assert_eq!(url_port("http://127.0.0.1"), None);
     }
 
     #[test]

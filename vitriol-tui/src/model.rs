@@ -358,9 +358,33 @@ pub struct LogsSnapshot {
     pub caduceus: Vec<String>,
 }
 
+/// One engine process behind the front door (or the direct fallback).
+#[derive(Debug, Clone, Default)]
+pub struct EngineSnapshot {
+    /// Router upstream name (`gpu1`, `gpu0`, `split`), or `direct` in fallback.
+    pub upstream: String,
+    /// Base URL polled for this engine.
+    pub base_url: String,
+    /// Router priority (0 = preferred).
+    pub priority: u8,
+    pub gen: GenSnapshot,
+}
+
+/// Host memory facts shown by the situation strip.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostSnapshot {
+    pub mem_available_mib: u64,
+    pub mem_total_mib: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    // Compatibility primary-engine view for the transitional single-engine
+    // renderer (removed in the multi-engine dashboard stage).
     pub gen: GenSnapshot,
+    pub engines: Vec<EngineSnapshot>,
+    pub router: Option<crate::router::RouterSnapshot>,
+    pub host: HostSnapshot,
     pub service_state: String,
     pub configured_profile: Option<String>,
     pub mismatch: bool,

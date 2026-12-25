@@ -177,6 +177,7 @@ mod tests {
         fs::write(home.join(".vitriol/active-profile"), "split-profile\n").unwrap();
         let cfg = Config {
             gen_port: None,
+            router_url: "http://127.0.0.1:8279".into(),
             log_dir: home.clone(),
             repo_root: home.clone(),
             home_dir: home.clone(),

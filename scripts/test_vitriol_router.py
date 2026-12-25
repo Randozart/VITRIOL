@@ -769,6 +769,9 @@ class HttpIntegrationTests(unittest.TestCase):
         status = json.loads(raw)
         self.assertEqual(len(status["upstreams"]), 2)
         self.assertTrue(status["upstreams"][0]["up"])
+        self.assertEqual(
+            [u["reserved"] for u in status["upstreams"]], [0, 0]
+        )
 
     def test_sticky_and_priority_through_http(self):
         server, base = self._router([self.fast, self.slow])
@@ -790,6 +793,14 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(self.fast.requests[-1][1]["id_slot"], 0)
         self.assertEqual(len(self.slow.requests), 0)
 
+        # /router/status exposes unexpired session reservations per upstream.
+        st, raw = http_get(base + "/router/status")
+        status = json.loads(raw)
+        self.assertEqual(
+            {u["name"]: u["reserved"] for u in status["upstreams"]},
+            {"gpu1": 1, "gpu0": 0},
+        )
+
         # session B (new) -> spread to the card with fewer sessions: gpu0 slot 0
         st, raw = http_post(
             base + "/v1/chat/completions", chat_req("B"), headers={"x-session-id": "B"}
@@ -804,6 +815,12 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(len(self.slow.requests), 2)
         self.assertEqual(self.slow.requests[1][1]["id_slot"], 0)
+        st, raw = http_get(base + "/router/status")
+        status = json.loads(raw)
+        self.assertEqual(
+            {u["name"]: u["reserved"] for u in status["upstreams"]},
+            {"gpu1": 1, "gpu0": 1},
+        )
 
         # both fast slots and slow slot 0 busy: new session C spills to slow slot 1
         self.fast.slots[1]["is_processing"] = True

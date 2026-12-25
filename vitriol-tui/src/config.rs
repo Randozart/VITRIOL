@@ -6,6 +6,8 @@ use std::path::PathBuf;
 #[derive(Clone)]
 pub struct Config {
     pub gen_port: Option<u16>,
+    /// Front-door router base URL (`VITRIOL_ROUTER_URL`; default :8279).
+    pub router_url: String,
     pub log_dir: PathBuf,
     pub repo_root: PathBuf,
     pub home_dir: PathBuf,
@@ -26,6 +28,12 @@ impl Config {
             gen_port: env::var("VITRIOL_GEN_PORT")
                 .ok()
                 .and_then(|value| value.parse().ok()),
+            router_url: env::var("VITRIOL_ROUTER_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "http://127.0.0.1:8279".into())
+                .trim_end_matches('/')
+                .to_string(),
             log_dir: env::var_os("COPULA_LOG_DIR")
                 .map_or_else(|| "/tmp/opencode".into(), PathBuf::from),
             home_dir: env::var_os("HOME").map_or(cwd, PathBuf::from),

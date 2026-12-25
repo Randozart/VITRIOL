@@ -835,6 +835,9 @@ class RouterState:
     def status(self) -> dict:
         now = time.time()
         with self.lock:
+            reserved = _reserved_counts(
+                self.affinity, now, float(self.cfg.session_ttl_s)
+            )
             return {
                 "upstreams": [
                     {
@@ -845,6 +848,7 @@ class RouterState:
                         "last_ok_age_s": (now - self.last_ok[u.name])
                         if self.last_ok[u.name]
                         else None,
+                        "reserved": reserved.get(u.name, 0),
                         "slots": self.slots[u.name],
                     }
                     for u in self.cfg.sorted_upstreams()

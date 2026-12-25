@@ -22,7 +22,7 @@ use serde_json::Value;
 use ureq::Agent;
 
 use crate::config::Config;
-use crate::control::{AUTOSAVE_UNIT, ENGINE_UNIT};
+use crate::control::{autosave_unit_for_service, AUTOSAVE_UNIT, ENGINE_UNIT};
 use crate::intel;
 use crate::model::{
     DraftSnapshot, EngineSnapshot, GenSnapshot, HostSnapshot, LogsSnapshot, MetricsTotals,
@@ -150,7 +150,7 @@ impl Poller {
             Some(router) => self.poll_router_engines(agent, router),
             None => self.poll_direct_engines(agent, settings, service_pid),
         };
-        let logs = self.log_snapshot();
+        let logs = self.log_snapshot(&engines);
         attach_sidecar_stats(&mut engines, &logs);
         (router_snapshot, engines, logs)
     }
@@ -188,10 +188,12 @@ impl Poller {
             .or_insert_with(EngineRuntime::new);
         let log_path = pid.and_then(log_path_for_pid);
         observe_engine_log(runtime, log_path.as_deref(), &mut gen);
+        let autosave_unit = pid.and_then(autosave_unit_for_pid);
         vec![EngineSnapshot {
             upstream: "direct".into(),
             base_url: base,
             priority: 0,
+            autosave_unit,
             gen,
         }]
     }
@@ -241,16 +243,18 @@ impl Poller {
                 .collect::<Vec<_>>()
         });
         let mut engines = Vec::new();
-        for ((up, _), (mut gen, log_path)) in jobs.into_iter().zip(polled) {
+        for ((up, pid), (mut gen, log_path)) in jobs.into_iter().zip(polled) {
             let runtime = self
                 .runtimes
                 .entry(up.name.clone())
                 .or_insert_with(EngineRuntime::new);
             observe_engine_log(runtime, log_path.as_deref(), &mut gen);
+            let autosave_unit = pid.and_then(autosave_unit_for_pid);
             engines.push(EngineSnapshot {
                 upstream: up.name.clone(),
                 base_url: up.url.clone(),
                 priority: up.priority,
+                autosave_unit,
                 gen,
             });
         }
@@ -262,7 +266,7 @@ impl Poller {
             .merge(&self.cfg.home_dir, caduceus::poll(agent))
     }
 
-    fn log_snapshot(&self) -> LogsSnapshot {
+    fn log_snapshot(&self, snapshot_engines: &[EngineSnapshot]) -> LogsSnapshot {
         let mut engines = BTreeMap::new();
         let mut slot_entries = Vec::new();
         let mut slot_tails = BTreeMap::new();
@@ -283,12 +287,30 @@ impl Poller {
                 );
             }
         }
+        let mut unit_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut autosave_by_engine = BTreeMap::new();
+        for engine in snapshot_engines {
+            let unit = engine
+                .autosave_unit
+                .clone()
+                .unwrap_or_else(|| AUTOSAVE_UNIT.to_string());
+            let lines = unit_cache
+                .entry(unit.clone())
+                .or_insert_with(|| journal(&unit))
+                .clone();
+            autosave_by_engine.insert(engine.upstream.clone(), lines);
+        }
+        let autosave = unit_cache
+            .entry(AUTOSAVE_UNIT.to_string())
+            .or_insert_with(|| journal(AUTOSAVE_UNIT))
+            .clone();
         LogsSnapshot {
             engines,
             slot_entries,
             slot_tails,
             journal: journal(ENGINE_UNIT),
-            autosave: journal(AUTOSAVE_UNIT),
+            autosave,
+            autosave_by_engine,
             caduceus: self.caduceus_tail.snapshot(),
         }
     }
@@ -298,6 +320,22 @@ impl Poller {
 fn log_path_for_pid(pid: u32) -> Option<PathBuf> {
     let target = fs::read_link(format!("/proc/{pid}/fd/1")).ok()?;
     fs::metadata(&target).ok()?.is_file().then_some(target)
+}
+
+/// Extract the systemd service unit from `/proc/<pid>/cgroup` text.
+fn service_unit_from_cgroup(text: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|line| line.rsplit('/').next())
+        .map(str::trim)
+        .find(|segment| segment.ends_with(".service"))
+        .map(str::to_owned)
+}
+
+/// Discover the engine's autosave sidecar unit from its PID cgroup.
+fn autosave_unit_for_pid(pid: u32) -> Option<String> {
+    let text = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let unit = service_unit_from_cgroup(&text)?;
+    Some(autosave_unit_for_service(&unit))
 }
 
 /// Apply log-derived telemetry for one engine; unavailable stays empty.
@@ -452,10 +490,15 @@ fn model_mismatch(settings: &std::collections::HashMap<String, String>, gen: &Ge
 
 fn attach_sidecar_stats(engines: &mut [EngineSnapshot], logs: &LogsSnapshot) {
     for engine in engines {
+        let sidecar_lines = logs
+            .autosave_by_engine
+            .get(&engine.upstream)
+            .map(Vec::as_slice)
+            .unwrap_or(logs.autosave.as_slice());
         engine.gen.restores =
-            crate::request_metrics::restores_for_pid(&logs.autosave, engine.gen.model_pid);
+            crate::request_metrics::restores_for_pid(sidecar_lines, engine.gen.model_pid);
         engine.gen.checkpoint_io = crate::request_metrics::checkpoint_io_for_engine(
-            &logs.autosave,
+            sidecar_lines,
             engine.gen.model_pid,
             engine.gen.effective_port,
         );
@@ -1786,7 +1829,7 @@ mod tests {
         poller.runtimes.insert("gpu0".into(), EngineRuntime::new());
         poller.runtimes.get_mut("gpu1").unwrap().tail.poll(&log1);
         poller.runtimes.get_mut("gpu0").unwrap().tail.poll(&log2);
-        let logs = poller.log_snapshot();
+        let logs = poller.log_snapshot(&[]);
         assert!(logs.engines.contains_key("gpu1"));
         assert!(logs.engines.contains_key("gpu0"));
         assert_eq!(
@@ -1799,6 +1842,70 @@ mod tests {
         );
         let _ = fs::remove_file(log1);
         let _ = fs::remove_file(log2);
+    }
+
+    #[test]
+    fn cgroup_text_extracts_service_unit() {
+        assert_eq!(
+            service_unit_from_cgroup("0::/system.slice/vitriol-server-gpu0.service\n"),
+            Some("vitriol-server-gpu0.service".into())
+        );
+        assert_eq!(
+            service_unit_from_cgroup("12:devices:/system.slice/vitriol-server.service\n"),
+            Some("vitriol-server.service".into())
+        );
+        assert_eq!(
+            service_unit_from_cgroup("0::/user.slice/session-1.scope\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn attach_sidecar_stats_uses_per_engine_autosave_lines() {
+        let gpu1_event = serde_json::json!({
+            "schema": 1, "pid": 81, "port": 8281, "operation": "save",
+            "slot": 0, "bytes": 1024, "duration_ms": 12.0,
+        });
+        let gpu0_event = serde_json::json!({
+            "schema": 1, "pid": 82, "port": 8280, "operation": "restore",
+            "slot": 1, "bytes": 4096, "duration_ms": 34.0,
+        });
+        let mut logs = LogsSnapshot::default();
+        logs.autosave = vec![format!("[main] VITRIOL-CHECKPOINT: {gpu1_event}")];
+        logs.autosave_by_engine.insert(
+            "gpu0".into(),
+            vec![format!("[gpu0] VITRIOL-CHECKPOINT: {gpu0_event}")],
+        );
+        let mut engines = vec![
+            EngineSnapshot {
+                upstream: "gpu1".into(),
+                gen: GenSnapshot {
+                    model_pid: Some(81),
+                    effective_port: Some(8281),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            EngineSnapshot {
+                upstream: "gpu0".into(),
+                gen: GenSnapshot {
+                    model_pid: Some(82),
+                    effective_port: Some(8280),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ];
+        attach_sidecar_stats(&mut engines, &logs);
+        assert_eq!(
+            engines[0].gen.checkpoint_io.as_ref().unwrap().operation,
+            "save"
+        );
+        assert_eq!(
+            engines[1].gen.checkpoint_io.as_ref().unwrap().operation,
+            "restore"
+        );
+        assert_eq!(engines[1].gen.checkpoint_io.as_ref().unwrap().slot, 1);
     }
 
     #[test]

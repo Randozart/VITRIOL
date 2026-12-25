@@ -582,6 +582,17 @@ fn engine_header_line(
     if width >= 80 {
         spans.push(Span::styled(done, theme::text()));
     }
+    if width >= 110 {
+        if let Some(io) = &engine.gen.checkpoint_io {
+            spans.push(Span::styled(
+                format!(
+                    "  · KV {} s{} {:.0}ms",
+                    io.operation, io.slot, io.milliseconds
+                ),
+                theme::muted(),
+            ));
+        }
+    }
     Line::from(spans)
 }
 
@@ -1654,6 +1665,7 @@ mod tests {
             upstream: name.into(),
             base_url: url.into(),
             priority: if name == "gpu1" { 0 } else { 1 },
+            autosave_unit: None,
             gen: GenSnapshot {
                 up: true,
                 model: Some("Lapis Occultus".into()),
@@ -2176,6 +2188,22 @@ mod tests {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
         assert!(!text.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)));
+    }
+
+    #[test]
+    fn engine_header_shows_checkpoint_io_on_wide_layouts() {
+        let mut snapshot = two_engine_snapshot();
+        snapshot.engines[1].gen.checkpoint_io = Some(crate::request_metrics::CheckpointIo {
+            operation: "save".into(),
+            slot: 0,
+            bytes: 4 * 1024 * 1024,
+            milliseconds: 250.0,
+        });
+        let mut app = prepared_app(snapshot);
+        let wide = render_dashboard_text(&mut app, 132, 42);
+        assert!(wide.contains("KV save s0 250ms"), "{wide}");
+        let narrow = render_dashboard_text(&mut app, 100, 30);
+        assert!(!narrow.contains("KV save s0"), "{narrow}");
     }
 
     #[test]

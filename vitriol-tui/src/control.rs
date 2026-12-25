@@ -9,6 +9,24 @@ use crate::config::Config;
 pub const ENGINE_UNIT: &str = "vitriol-server.service";
 pub const AUTOSAVE_UNIT: &str = "vitriol-autosave.service";
 
+/// Map an engine service unit (e.g. `vitriol-server-gpu0.service`) to the
+/// matching autosave sidecar unit, falling back to the main autosave unit.
+pub fn autosave_unit_for_service(service_unit: &str) -> String {
+    let trimmed = service_unit.trim();
+    if trimmed == ENGINE_UNIT {
+        return AUTOSAVE_UNIT.to_string();
+    }
+    if let Some(base) = trimmed.strip_prefix("vitriol-server") {
+        if let Some(suffix) = base.strip_suffix(".service") {
+            if suffix.is_empty() {
+                return AUTOSAVE_UNIT.to_string();
+            }
+            return format!("vitriol-autosave{suffix}.service");
+        }
+    }
+    AUTOSAVE_UNIT.to_string()
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ServiceAction {
     Start,
@@ -98,6 +116,26 @@ mod tests {
         assert_eq!(
             Action::Service(ServiceAction::Stop).args(),
             ["service", "stop"]
+        );
+    }
+
+    #[test]
+    fn autosave_unit_maps_engine_suffixes_and_falls_back() {
+        assert_eq!(
+            autosave_unit_for_service("vitriol-server.service"),
+            "vitriol-autosave.service"
+        );
+        assert_eq!(
+            autosave_unit_for_service("vitriol-server-gpu0.service"),
+            "vitriol-autosave-gpu0.service"
+        );
+        assert_eq!(
+            autosave_unit_for_service("vitriol-server-split.service"),
+            "vitriol-autosave-split.service"
+        );
+        assert_eq!(
+            autosave_unit_for_service("some-other.service"),
+            AUTOSAVE_UNIT
         );
     }
 }

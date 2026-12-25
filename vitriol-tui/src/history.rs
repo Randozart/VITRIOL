@@ -332,6 +332,7 @@ mod tests {
                 upstream: "gpu1".into(),
                 base_url: "http://127.0.0.1:8281".into(),
                 priority: 0,
+                autosave_unit: None,
                 gen: GenSnapshot {
                     up,
                     model_pid: pid,

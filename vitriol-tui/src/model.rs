@@ -368,6 +368,8 @@ pub struct LogsSnapshot {
     pub slot_tails: std::collections::BTreeMap<String, Vec<String>>,
     pub journal: Vec<String>,
     pub autosave: Vec<String>,
+    /// Journal lines from each engine's discovered autosave sidecar unit.
+    pub autosave_by_engine: std::collections::BTreeMap<String, Vec<String>>,
     pub caduceus: Vec<String>,
 }
 
@@ -381,6 +383,8 @@ pub struct EngineSnapshot {
     /// Router priority (0 = preferred).
     #[allow(dead_code)] // retained router priority for future placement display
     pub priority: u8,
+    /// Autosave sidecar unit discovered from the engine process cgroup.
+    pub autosave_unit: Option<String>,
     pub gen: GenSnapshot,
 }
 

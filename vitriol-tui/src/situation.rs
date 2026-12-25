@@ -829,6 +829,7 @@ mod tests {
                 if name == "gpu1" { 8281 } else { 8280 }
             ),
             priority: u8::from(name != "gpu1"),
+            autosave_unit: None,
             gen: GenSnapshot {
                 up: true,
                 model: Some("Lapis Occultus".into()),

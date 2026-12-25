@@ -640,6 +640,7 @@ mod tests {
                 upstream: "gpu1".into(),
                 base_url: "http://127.0.0.1:8281".into(),
                 priority: 0,
+                autosave_unit: None,
                 gen: GenSnapshot {
                     up: true,
                     model_pid: pid,
@@ -682,6 +683,7 @@ mod tests {
                 if name == "gpu1" { 8281 } else { 8280 }
             ),
             priority: if name == "gpu1" { 0 } else { 1 },
+            autosave_unit: None,
             gen: GenSnapshot {
                 up: true,
                 slots: (0..2)
@@ -717,6 +719,7 @@ mod tests {
         let engine = EngineSnapshot {
             upstream: "gpu1".into(),
             base_url: "http://127.0.0.1:8281".into(),
+            autosave_unit: None,
             gen: GenSnapshot {
                 up: true,
                 slots: vec![

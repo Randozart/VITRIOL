@@ -117,29 +117,35 @@ The Dashboard uses one visual encoding per fact instead of prose cards:
   pips and reserved sessions; latest route when relevant; factual warnings
   (engine/router down, SM-cap not applied, profile mismatch, free VRAM <1 GiB)
   appear only when present.
-- **All gauges are vertical time-series braille rasters**: standard 8-dot
-  Unicode braille cells (2 samples wide × 4 vertical dot levels per terminal
-  row; 2 rows = 8 levels). Zero/idle samples leave bottom baseline dots
-  (`⣀`) visible instead of vanishing; filled cells use theme BrailleRamp
-  gradients, inactive phases are dimmed/muted. No block sparklines
+- **All gauges are single-row vertical time-series braille rasters**: standard
+  8-dot Unicode braille cells (2 time samples wide × 4 vertical dot levels per
+  terminal row; every graph is exactly one terminal row). Zero/idle samples
+  leave bottom baseline dots (`⣀`) faint instead of vanishing. Filled cells
+  use theme `BrailleRamp` gradients continuously by normalized intensity
+  (`RasterCell.level`): active graphs use the full ramp; inactive/muted phases
+  use the same ramp dimmed 35% toward the background, preserving hue/intensity
+  instead of falling back to flat gray. No block sparklines
   (`▁▂▃▄▅▆▇█`) or left-to-right gauge fills remain.
 - **Separate persistent prefill/decode histories**: phase-mixed series are
   gone; each engine keeps independent `prefill_tps` and `decode_tps`, and each
   slot keeps independent `prefill_tps`, `decode_tps`, `prefill_pct`,
   `context_pct` (120 samples / ~4 min at 2 s polls; idle pushes 0 and the
-  history scrolls to a muted baseline rather than freezing a rate).
+  history scrolls to a baseline, while inactive history stays dimmed-ramp
+  coloured rather than freezing a rate).
 - **Engine/slot table**: one header per router upstream with port, health,
   physical GPU, cap, compact `Done` totals (`new/cache/gen`, cache hit, TTFT),
-  followed by a persistent engine graph row (`▲ pre` and `▼ dec` braille
-  rasters, 2 rows tall on tall/wide terminals, 1 row compact). Slot rows show
-  phase glyph (`▲ pre` / `▼ dec`), current rate, one braille raster for the
-  phase fill history (prefill % or context %), current token count, task id;
-  idle rows keep a muted context raster + `○ idle · filled/window`.
-- **Focus pane**: persistent per-slot `▲ pre`, `▼ dec` and `ctx` braille
-  rasters (inactive phases muted) plus exact raw facts — phase/rate/task, full
-  prompt count (processed new + cached), completed prompt/generated totals,
-  cache hit, TTFT, draft acceptance when reported, PID/physical GPU/VRAM
-  placement, cap, restore and KV I/O, last completed request.
+  followed by one persistent single-row engine graph line (`▲ pre` and `▼ dec`
+  braille rasters side by side). Slot rows show phase glyph (`▲ pre` /
+  `▼ dec`), current rate, one braille raster for the phase fill history
+  (prefill % or context %), current token count, task id; idle rows keep a
+  dimmed context raster + `○ idle · filled/window`. Freed graph height goes to
+  focus detail lines and the GPU section; there is no blank continuation row.
+- **Focus pane**: single-row persistent per-slot `▲ pre`, `▼ dec` and `ctx`
+  braille rasters (inactive phases dimmed ramp) plus exact raw facts —
+  phase/rate/task, full prompt count (processed new + cached), completed
+  prompt/generated totals, cache hit, TTFT, draft acceptance when reported,
+  PID/physical GPU/VRAM placement, cap, restore and KV I/O, last completed
+  request.
 - **GPU/host strip**: every GPU metric (VRAM/Util/Temp/Power/Clocks) is a
   1-row vertical braille time-series raster with exact value, plus host
   MemAvailable raster, PCIe/split/process lines. On short terminals the GPU

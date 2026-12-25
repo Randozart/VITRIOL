@@ -350,9 +350,12 @@ impl SplitSnapshot {
 /// Bounded log views. Journal access errors are displayed in the corresponding source.
 #[derive(Debug, Clone, Default)]
 pub struct LogsSnapshot {
-    pub gen: Vec<String>,
+    /// Per-engine log tails keyed by upstream name.
+    pub engines: std::collections::BTreeMap<String, Vec<String>>,
+    /// All slot-tagged lines (prefixed with `[upstream]`).
     pub slot_entries: Vec<String>,
-    pub slot_tails: std::collections::BTreeMap<u64, Vec<String>>,
+    /// Per-slot tails keyed by `"upstream:local_slot"`.
+    pub slot_tails: std::collections::BTreeMap<String, Vec<String>>,
     pub journal: Vec<String>,
     pub autosave: Vec<String>,
     pub caduceus: Vec<String>,

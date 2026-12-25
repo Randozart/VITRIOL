@@ -7,10 +7,11 @@
 //! throughput is parsed from the gen server log because the server's `/health`
 //! endpoint only returns `{"status":"ok"}`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -31,14 +32,30 @@ use crate::{caduceus, nvidia, profile};
 
 const LOG_TAIL_CAP: usize = 200;
 
-struct Poller {
-    cfg: Config,
-    gen_tail: LogTail,
-    caduceus_tail: LogTail,
-    catalog: caduceus::CatalogCache,
+/// Per-engine log tail, decode-heartbeat and identity state.
+struct EngineRuntime {
+    tail: LogTail,
     decode_beat_offset: Option<u64>,
     last_live_t_s: f64,
-    engine_identity: Option<(u16, Option<u32>)>,
+    identity: Option<(Option<PathBuf>, Option<u32>, Option<u16>)>,
+}
+
+impl EngineRuntime {
+    fn new() -> Self {
+        Self {
+            tail: LogTail::new(LOG_TAIL_CAP),
+            decode_beat_offset: None,
+            last_live_t_s: 0.0,
+            identity: None,
+        }
+    }
+}
+
+struct Poller {
+    cfg: Config,
+    runtimes: HashMap<String, EngineRuntime>,
+    caduceus_tail: LogTail,
+    catalog: caduceus::CatalogCache,
 }
 
 /// Run one poll cycle without the UI and return the snapshot (`--dump`).
@@ -77,12 +94,9 @@ impl Poller {
     fn new(cfg: Config) -> Self {
         Self {
             cfg,
-            gen_tail: LogTail::new(LOG_TAIL_CAP),
+            runtimes: HashMap::new(),
             caduceus_tail: LogTail::new(LOG_TAIL_CAP),
             catalog: caduceus::CatalogCache::default(),
-            decode_beat_offset: None,
-            last_live_t_s: 0.0,
-            engine_identity: None,
         }
     }
 
@@ -133,7 +147,7 @@ impl Poller {
             None
         };
         let mut engines = match &router_snapshot {
-            Some(router) => self.poll_router_engines(agent, router, service_pid),
+            Some(router) => self.poll_router_engines(agent, router),
             None => self.poll_direct_engines(agent, settings, service_pid),
         };
         let logs = self.log_snapshot();
@@ -152,11 +166,31 @@ impl Poller {
             .gen_port
             .or_else(|| settings.get("server.port")?.parse().ok())
             .unwrap_or(8279);
-        let gen = self.poll_gen(agent, configured_port, service_pid);
-        let port = gen.effective_port.unwrap_or(configured_port);
+        let (port, pid, up) = endpoint(
+            agent,
+            configured_port,
+            service_pid,
+            self.cfg.gen_port.is_some(),
+        );
+        let base = format!("http://127.0.0.1:{port}");
+        let mut gen = if up {
+            poll_engine_api(agent, &base, pid)
+        } else {
+            GenSnapshot {
+                effective_port: Some(port),
+                model_pid: pid,
+                ..Default::default()
+            }
+        };
+        let runtime = self
+            .runtimes
+            .entry("direct".into())
+            .or_insert_with(EngineRuntime::new);
+        let log_path = pid.and_then(log_path_for_pid);
+        observe_engine_log(runtime, log_path.as_deref(), &mut gen);
         vec![EngineSnapshot {
             upstream: "direct".into(),
-            base_url: format!("http://127.0.0.1:{port}"),
+            base_url: base,
             priority: 0,
             gen,
         }]
@@ -166,20 +200,8 @@ impl Poller {
         &mut self,
         agent: &Agent,
         router: &crate::router::RouterSnapshot,
-        service_pid: Option<u32>,
     ) -> Vec<EngineSnapshot> {
         let discovered = discover_engines();
-        let primary_port = discovered
-            .iter()
-            .find(|(pid, _)| Some(*pid) == service_pid)
-            .map(|(_, port)| *port)
-            .or_else(|| router.upstreams.first().and_then(|u| url_port(&u.url)));
-        let primary_name = router
-            .upstreams
-            .iter()
-            .find(|u| url_port(&u.url) == primary_port)
-            .map(|u| u.name.clone())
-            .unwrap_or_else(|| router.upstreams[0].name.clone());
         let mut engines = Vec::new();
         for up in &router.upstreams {
             let port = url_port(&up.url);
@@ -193,9 +215,12 @@ impl Poller {
                     ..Default::default()
                 }
             };
-            if up.name == primary_name {
-                self.observe_primary_log(&mut gen);
-            }
+            let runtime = self
+                .runtimes
+                .entry(up.name.clone())
+                .or_insert_with(EngineRuntime::new);
+            let log_path = pid.and_then(log_path_for_pid);
+            observe_engine_log(runtime, log_path.as_deref(), &mut gen);
             engines.push(EngineSnapshot {
                 upstream: up.name.clone(),
                 base_url: up.url.clone(),
@@ -206,169 +231,95 @@ impl Poller {
         engines
     }
 
-    /// Attach log-derived telemetry to the primary (main-unit) engine.
-    fn observe_primary_log(&mut self, gen: &mut GenSnapshot) {
-        self.gen_tail.poll(&self.cfg.gen_log());
-        let identity = Some((gen.effective_port.unwrap_or(0), gen.model_pid));
-        if self.engine_identity != identity {
-            self.gen_tail.requests = Default::default();
-            self.decode_beat_offset = None;
-            self.last_live_t_s = 0.0;
-            self.engine_identity = identity;
-        }
-        if !gen.up {
-            self.last_live_t_s = 0.0;
-            return;
-        }
-        self.gen_tail.requests.observe_slots(&gen.slots);
-        let owns_log = gen.model_pid.is_some_and(|pid| {
-            fs::read_link(format!("/proc/{pid}/fd/1"))
-                .ok()
-                .zip(fs::canonicalize(self.cfg.gen_log()).ok())
-                .is_some_and(|(output, log)| output == log)
-        });
-        let busy = gen.slots.iter().any(|slot| slot.is_processing);
-        let log_speed = if owns_log {
-            self.live_decode(&self.cfg.gen_log(), busy)
-        } else {
-            self.last_live_t_s = 0.0;
-            0.0
-        };
-        gen.completed_requests = if owns_log {
-            self.gen_tail.requests.completed()
-        } else {
-            Vec::new()
-        };
-        gen.decode_t_s = if !owns_log || gen.completed_requests.is_empty() {
-            0.0
-        } else {
-            parse_decode_t_s(&self.cfg.gen_log())
-        };
-        gen.decode_speed = if gen.totals.decode_live_tps > 0.0 {
-            gen.totals.decode_live_tps
-        } else {
-            log_speed
-        };
-        gen.perf = if owns_log {
-            parse_perf(&self.cfg.gen_log())
-        } else {
-            None
-        };
-    }
-
     fn poll_caduceus(&mut self, agent: &Agent) -> caduceus::Status {
         self.catalog
             .merge(&self.cfg.home_dir, caduceus::poll(agent))
     }
 
     fn log_snapshot(&self) -> LogsSnapshot {
+        let mut engines = BTreeMap::new();
+        let mut slot_entries = Vec::new();
+        let mut slot_tails = BTreeMap::new();
+        for (upstream, runtime) in &self.runtimes {
+            let lines = runtime.tail.snapshot();
+            if !lines.is_empty() {
+                engines.insert(upstream.clone(), lines);
+            }
+            for line in &runtime.tail.slot_entries {
+                slot_entries.push(format!("[{upstream}] {line}"));
+            }
+            for (slot, tail) in &runtime.tail.slots {
+                slot_tails.insert(
+                    format!("{upstream}:{slot}"),
+                    tail.iter()
+                        .map(|line| format!("[{upstream}] {line}"))
+                        .collect(),
+                );
+            }
+        }
         LogsSnapshot {
-            gen: self.gen_tail.snapshot(),
-            slot_entries: self.gen_tail.slot_entries.iter().cloned().collect(),
-            slot_tails: self
-                .gen_tail
-                .slots
-                .iter()
-                .map(|(id, tail)| (*id, tail.iter().cloned().collect()))
-                .collect(),
+            engines,
+            slot_entries,
+            slot_tails,
             journal: journal(ENGINE_UNIT),
             autosave: journal(AUTOSAVE_UNIT),
             caduceus: self.caduceus_tail.snapshot(),
         }
     }
+}
 
-    fn poll_gen(&mut self, agent: &Agent, port: u16, service_pid: Option<u32>) -> GenSnapshot {
-        let (port, pid, up) = endpoint(agent, port, service_pid, self.cfg.gen_port.is_some());
-        let identity = Some((port, pid));
-        self.gen_tail.poll(&self.cfg.gen_log());
-        if self.engine_identity != identity {
-            // Historical log entries cannot establish which PID produced them.
-            // Retain the log viewer's history while discarding measurements.
-            self.gen_tail.requests = Default::default();
-            self.decode_beat_offset = None;
-            self.last_live_t_s = 0.0;
-            self.engine_identity = identity;
-        }
-        if !up {
-            self.last_live_t_s = 0.0;
-            return GenSnapshot {
-                effective_port: Some(port),
-                ..GenSnapshot::default()
-            };
-        }
-        let base = format!("http://127.0.0.1:{port}");
-        let models = get_json(agent, &format!("{base}/v1/models"));
-        let model_entry = models
-            .as_ref()
-            .and_then(|body| body["data"].as_array()?.first());
-        let props = get_json(agent, &format!("{base}/props"));
-        let model_path = props.as_ref().and_then(model_filename);
-        let split = props.as_ref().and_then(parse_split);
-        let slots = poll_slots(agent, &base);
-        self.gen_tail.requests.observe_slots(&slots);
-        let totals = poll_metrics_totals(agent, &base);
-        let draft = props.and_then(parse_draft).or_else(|| {
-            (totals.spec_draft_total > 0).then_some(DraftSnapshot {
-                n_total: totals.spec_draft_total,
-                n_accepted: totals.spec_accepted_total,
-            })
-        });
-        let log_path = self.cfg.gen_log();
-        // A configured port can refer to a different process from the default
-        // log. Publish request records only when that process owns this file.
-        let owns_log = pid.is_some_and(|pid| {
-            fs::read_link(format!("/proc/{pid}/fd/1"))
-                .ok()
-                .zip(fs::canonicalize(&log_path).ok())
-                .is_some_and(|(output, log)| output == log)
-        });
-        let busy = slots.iter().any(|slot| slot.is_processing);
-        let log_speed = self.live_decode(&log_path, busy);
-        let decode_speed = if totals.decode_live_tps > 0.0 {
-            totals.decode_live_tps
-        } else {
-            log_speed
-        };
-        GenSnapshot {
-            completed_requests: if owns_log {
-                self.gen_tail.requests.completed()
-            } else {
-                Vec::new()
-            },
-            restores: Vec::new(),
-            checkpoint_io: None,
-            up,
-            model: model_entry
-                .and_then(|entry| entry["id"].as_str())
-                .map(str::to_owned),
-            model_path,
-            model_pid: pid,
-            n_ctx: model_entry.and_then(first_model_size),
-            n_parallel: (!slots.is_empty()).then_some(slots.len() as u64),
-            decode_t_s: if !owns_log || self.gen_tail.requests.completed().is_empty() {
-                0.0
-            } else {
-                parse_decode_t_s(&log_path)
-            },
-            decode_speed,
-            perf: parse_perf(&log_path),
-            slots,
-            draft,
-            split,
-            totals,
-            effective_port: Some(port),
-        }
-    }
+/// Resolve one engine's log path from its stdout fd (no hardcoded GPU0 path).
+fn log_path_for_pid(pid: u32) -> Option<PathBuf> {
+    let target = fs::read_link(format!("/proc/{pid}/fd/1")).ok()?;
+    fs::metadata(&target).ok()?.is_file().then_some(target)
+}
 
-    fn live_decode(&mut self, log: &std::path::Path, busy: bool) -> f64 {
-        let next = parse_decode_speed(log, &mut self.decode_beat_offset);
-        if !busy {
-            self.last_live_t_s = 0.0;
-        } else if next > 0.0 {
-            self.last_live_t_s = next;
-        }
-        self.last_live_t_s
+/// Apply log-derived telemetry for one engine; unavailable stays empty.
+fn observe_engine_log(runtime: &mut EngineRuntime, log_path: Option<&Path>, gen: &mut GenSnapshot) {
+    let identity = (
+        log_path.map(Path::to_path_buf),
+        gen.model_pid,
+        gen.effective_port,
+    );
+    if runtime.identity.as_ref() != Some(&identity) {
+        runtime.tail.requests = Default::default();
+        runtime.decode_beat_offset = None;
+        runtime.last_live_t_s = 0.0;
+        runtime.identity = Some(identity);
     }
+    if let Some(path) = log_path {
+        runtime.tail.poll(path);
+    }
+    if !gen.up {
+        runtime.last_live_t_s = 0.0;
+        return;
+    }
+    let Some(path) = log_path else {
+        gen.completed_requests.clear();
+        gen.decode_t_s = 0.0;
+        gen.perf = None;
+        return;
+    };
+    runtime.tail.requests.observe_slots(&gen.slots);
+    let busy = gen.slots.iter().any(|slot| slot.is_processing);
+    let next = parse_decode_speed(path, &mut runtime.decode_beat_offset);
+    if !busy {
+        runtime.last_live_t_s = 0.0;
+    } else if next > 0.0 {
+        runtime.last_live_t_s = next;
+    }
+    gen.completed_requests = runtime.tail.requests.completed();
+    gen.decode_t_s = if gen.completed_requests.is_empty() {
+        0.0
+    } else {
+        parse_decode_t_s(path)
+    };
+    gen.decode_speed = if gen.totals.decode_live_tps > 0.0 {
+        gen.totals.decode_live_tps
+    } else {
+        runtime.last_live_t_s
+    };
+    gen.perf = parse_perf(path);
 }
 
 fn poll_router(agent: &Agent, base_url: &str) -> Option<crate::router::RouterSnapshot> {
@@ -1738,6 +1689,75 @@ mod tests {
             assert!(tail.requests.completed().is_empty());
             fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn per_engine_logs_are_attributed_independently() {
+        let log1 = temp_log(
+            "engine-gpu1",
+            concat!(
+                "0.1 I slot print_timing: id 0 | task 1 | processing task, is_child = 0\n",
+                "0.2 I slot print_timing: id 0 | task 1 | prompt eval time = 100.00 ms / 32 tokens\n",
+                "0.3 I slot print_timing: id 0 | task 1 | eval time = 250.00 ms / 8 tokens (32.00 tokens per second)\n",
+                "0.4 I slot print_timing: id 0 | task 1 | stop processing: n_tokens = 40\n",
+            ),
+        );
+        let log2 = temp_log(
+            "engine-gpu0",
+            concat!(
+                "0.1 I slot print_timing: id 0 | task 2 | processing task, is_child = 0\n",
+                "0.2 I slot print_timing: id 0 | task 2 | prompt eval time = 300.00 ms / 64 tokens\n",
+                "0.3 I slot print_timing: id 0 | task 2 | eval time = 500.00 ms / 16 tokens (32.00 tokens per second)\n",
+                "0.4 I slot print_timing: id 0 | task 2 | stop processing: n_tokens = 80\n",
+            ),
+        );
+        let mut rt1 = EngineRuntime::new();
+        let mut rt2 = EngineRuntime::new();
+        let mut gen1 = GenSnapshot {
+            up: true,
+            effective_port: Some(8281),
+            model_pid: Some(11),
+            ..Default::default()
+        };
+        let mut gen2 = GenSnapshot {
+            up: true,
+            effective_port: Some(8280),
+            model_pid: Some(12),
+            ..Default::default()
+        };
+        observe_engine_log(&mut rt1, Some(&log1), &mut gen1);
+        observe_engine_log(&mut rt2, Some(&log2), &mut gen2);
+        assert_eq!(gen1.completed_requests.len(), 1);
+        assert_eq!(gen1.completed_requests[0].prompt_tokens, Some(32));
+        assert_eq!(gen1.completed_requests[0].slot, 0);
+        assert_eq!(gen2.completed_requests.len(), 1);
+        assert_eq!(gen2.completed_requests[0].prompt_tokens, Some(64));
+        let _ = fs::remove_file(log1);
+        let _ = fs::remove_file(log2);
+    }
+
+    #[test]
+    fn log_snapshot_keeps_composite_slot_keys_and_engine_labels() {
+        let log1 = temp_log("snap-gpu1", "I slot release: id 0 | task 1 | A\n");
+        let log2 = temp_log("snap-gpu0", "I slot release: id 0 | task 2 | B\n");
+        let mut poller = Poller::new(Config::from_env());
+        poller.runtimes.insert("gpu1".into(), EngineRuntime::new());
+        poller.runtimes.insert("gpu0".into(), EngineRuntime::new());
+        poller.runtimes.get_mut("gpu1").unwrap().tail.poll(&log1);
+        poller.runtimes.get_mut("gpu0").unwrap().tail.poll(&log2);
+        let logs = poller.log_snapshot();
+        assert!(logs.engines.contains_key("gpu1"));
+        assert!(logs.engines.contains_key("gpu0"));
+        assert_eq!(
+            logs.slot_tails["gpu1:0"],
+            vec!["[gpu1] I slot release: id 0 | task 1 | A"]
+        );
+        assert_eq!(
+            logs.slot_tails["gpu0:0"],
+            vec!["[gpu0] I slot release: id 0 | task 2 | B"]
+        );
+        let _ = fs::remove_file(log1);
+        let _ = fs::remove_file(log2);
     }
 
     #[test]

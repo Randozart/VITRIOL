@@ -752,10 +752,19 @@ fn render_menu(frame: &mut Frame, area: Rect, menu: &Menu) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn log_slot_label(key: &str) -> String {
+    key.split_once(':').map_or_else(
+        || format!("slot {key}"),
+        |(upstream, slot)| format!("{upstream} slot {slot}"),
+    )
+}
+
 fn render_logs(frame: &mut Frame, area: Rect, app: &mut App, compact: bool) {
     let scope = if app.log_source.is_slot_scoped() {
-        app.log_slot
-            .map_or_else(|| " · All slots".into(), |id| format!(" · Slot {id}"))
+        app.log_slot.as_deref().map_or_else(
+            || " · All slots".into(),
+            |key| format!(" · {}", log_slot_label(key)),
+        )
     } else if app.log_source == LogSource::Caduceus {
         app.log_route
             .as_ref()

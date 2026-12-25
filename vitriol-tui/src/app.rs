@@ -99,7 +99,7 @@ pub struct App {
     pub decode_history: BTreeMap<String, VecDeque<f64>>,
     pub log_source: LogSource,
     pub log_sidebar: bool,
-    pub log_slot: Option<u64>,
+    pub log_slot: Option<String>,
     pub log_route: Option<String>,
     pub logs_verbose: bool,
     pub log_query: String,
@@ -110,7 +110,7 @@ pub struct App {
     pub action_running: bool,
     pub action_status: Option<(bool, String)>,
     pub action_log: VecDeque<String>,
-    slot_history: Vec<(u64, String)>,
+    slot_history: Vec<(String, String)>,
     prev_slots: HashMap<(String, u64), (bool, Option<u64>)>,
 }
 
@@ -282,27 +282,35 @@ impl App {
         if !self.log_source.is_slot_scoped() {
             self.set_log_source(LogSource::Slots);
         }
-        let mut ids: BTreeSet<u64> = self
+        let mut ids: BTreeSet<String> = self
             .snapshot
             .engines
             .iter()
-            .flat_map(|engine| engine.gen.slots.iter().map(|slot| slot.id))
+            .flat_map(|engine| {
+                engine
+                    .gen
+                    .slots
+                    .iter()
+                    .map(move |slot| format!("{}:{}", engine.upstream, slot.id))
+            })
             .collect();
         if self.log_source == LogSource::Slots {
-            ids.extend(self.snapshot.logs.slot_tails.keys().copied());
+            ids.extend(self.snapshot.logs.slot_tails.keys().cloned());
         } else {
-            ids.extend(self.slot_history.iter().map(|(slot, _)| *slot));
+            ids.extend(self.slot_history.iter().map(|(slot, _)| slot.clone()));
         }
-        ids.extend(self.log_slot);
-        let options: Vec<Option<u64>> = std::iter::once(None)
+        if let Some(active) = &self.log_slot {
+            ids.insert(active.clone());
+        }
+        let options: Vec<Option<String>> = std::iter::once(None)
             .chain(ids.into_iter().map(Some))
             .collect();
         let current = options
             .iter()
-            .position(|slot| *slot == self.log_slot)
+            .position(|slot| slot.as_deref() == self.log_slot.as_deref())
             .unwrap_or(0);
         self.log_slot =
-            options[(current as isize + step).rem_euclid(options.len() as isize) as usize];
+            options[(current as isize + step).rem_euclid(options.len() as isize) as usize].clone();
         self.paused_log = None;
         self.log_offset = 0;
     }
@@ -331,7 +339,16 @@ impl App {
             return Cow::Borrowed(lines);
         }
         match self.log_source {
-            LogSource::Engine => Cow::Borrowed(&self.snapshot.logs.gen),
+            LogSource::Engine => Cow::Owned(
+                self.snapshot
+                    .logs
+                    .engines
+                    .iter()
+                    .flat_map(|(upstream, lines)| {
+                        lines.iter().map(move |line| format!("[{upstream}] {line}"))
+                    })
+                    .collect(),
+            ),
             LogSource::Service if !self.action_log.is_empty() => Cow::Owned(
                 self.snapshot
                     .logs
@@ -357,20 +374,24 @@ impl App {
                     )
                 },
             ),
-            LogSource::Slots => Cow::Borrowed(self.log_slot.map_or_else(
-                || self.snapshot.logs.slot_entries.as_slice(),
-                |id| {
+            LogSource::Slots => match &self.log_slot {
+                None => Cow::Borrowed(self.snapshot.logs.slot_entries.as_slice()),
+                Some(key) => Cow::Borrowed(
                     self.snapshot
                         .logs
                         .slot_tails
-                        .get(&id)
-                        .map_or(&[], Vec::as_slice)
-                },
-            )),
+                        .get(key)
+                        .map_or(&[], Vec::as_slice),
+                ),
+            },
             LogSource::Events => Cow::Owned(
                 self.slot_history
                     .iter()
-                    .filter(|(id, _)| self.log_slot.is_none_or(|scope| scope == *id))
+                    .filter(|(id, _)| {
+                        self.log_slot
+                            .as_deref()
+                            .is_none_or(|scope| scope == id.as_str())
+                    })
                     .map(|(_, line)| line.clone())
                     .collect(),
             ),
@@ -425,8 +446,8 @@ impl App {
     fn observe_slots(&mut self, upstream: &str, slots: &[SlotSnapshot]) {
         for slot in slots {
             let current = (slot.is_processing, slot.id_task);
-            let key = (upstream.to_string(), slot.id);
-            let transition = match self.prev_slots.insert(key, current) {
+            let slot_key = (upstream.to_string(), slot.id);
+            let transition = match self.prev_slots.insert(slot_key, current) {
                 Some((true, _)) if !current.0 => "released",
                 Some((true, task)) if task != current.1 => "new task",
                 Some((false, _)) | None if current.0 => "acquired",
@@ -436,7 +457,7 @@ impl App {
                 .filled
                 .map_or_else(String::new, |value| format!(" · {value} filled"));
             self.slot_history.push((
-                slot.id,
+                format!("{upstream}:{}", slot.id),
                 format!(
                     "{} · {upstream} slot {} {transition}{filled}",
                     time_hm(),
@@ -489,33 +510,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slot_filter_is_shared_by_both_views_and_keeps_slot_logs_separate() {
+    fn slot_filter_uses_composite_engine_keys_and_keeps_logs_separate() {
         let mut app = App::new(Config::from_env());
-        app.snapshot.logs.slot_entries = vec!["zero".into(), "one".into()];
-        app.snapshot.logs.slot_tails.insert(0, vec!["zero".into()]);
-        app.snapshot.logs.slot_tails.insert(1, vec!["one".into()]);
+        app.snapshot.logs.slot_entries = vec!["all".into()];
+        app.snapshot
+            .logs
+            .slot_tails
+            .insert("gpu1:0".into(), vec!["gpu1 zero".into()]);
+        app.snapshot
+            .logs
+            .slot_tails
+            .insert("gpu0:0".into(), vec!["gpu0 zero".into()]);
         app.toggle_log_sidebar();
         app.cycle_log_slot(1);
-        assert_eq!(app.log_lines().as_ref(), ["zero"]);
+        assert_eq!(app.log_slot.as_deref(), Some("gpu0:0"));
+        assert_eq!(app.log_lines().as_ref(), ["gpu0 zero"]);
         app.cycle_log_slot(1);
-        assert_eq!(app.log_lines().as_ref(), ["one"]);
+        assert_eq!(app.log_slot.as_deref(), Some("gpu1:0"));
+        assert_eq!(app.log_lines().as_ref(), ["gpu1 zero"]);
         app.toggle_pause();
         app.next_tab();
-        assert_eq!(app.log_slot, Some(1));
-        assert_eq!(app.log_lines().as_ref(), ["one"]);
+        assert_eq!(app.log_slot.as_deref(), Some("gpu1:0"));
+        assert_eq!(app.log_lines().as_ref(), ["gpu1 zero"]);
         app.set_log_source(LogSource::Events);
         assert!(app.log_lines().is_empty());
     }
 
     #[test]
-    fn pause_freezes_one_source_while_latest_data_keeps_arriving() {
+    fn engine_logs_are_labeled_by_upstream_and_pause_freezes_them() {
         let mut app = App::new(Config::from_env());
-        app.snapshot.logs.gen.push("first".into());
+        app.snapshot
+            .logs
+            .engines
+            .insert("gpu1".into(), vec!["first".into()]);
         app.toggle_pause();
-        app.snapshot.logs.gen.push("second".into());
-        assert_eq!(app.log_lines().as_ref(), ["first"]);
+        app.snapshot
+            .logs
+            .engines
+            .insert("gpu0".into(), vec!["other".into()]);
+        assert_eq!(app.log_lines().as_ref(), ["[gpu1] first"]);
         app.set_log_source(LogSource::Service);
         app.set_log_source(LogSource::Engine);
-        assert_eq!(app.log_lines().as_ref(), ["first", "second"]);
+        assert_eq!(app.log_lines().as_ref(), ["[gpu0] other", "[gpu1] first"]);
     }
 }

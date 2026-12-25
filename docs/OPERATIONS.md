@@ -122,26 +122,38 @@ The Dashboard uses one visual encoding per fact instead of prose cards:
   terminal row; every graph is exactly one terminal row). Zero/idle samples
   leave bottom baseline dots (`⣀`) faint instead of vanishing. Filled cells
   use theme `BrailleRamp` gradients continuously by normalized intensity
-  (`RasterCell.level`): active graphs use the full ramp; inactive/muted phases
-  use the same ramp dimmed 35% toward the background, preserving hue/intensity
-  instead of falling back to flat gray. No block sparklines
-  (`▁▂▃▄▅▆▇█`) or left-to-right gauge fills remain.
+  (`RasterCell.level`): active graphs use the full ramp, with the Activity
+  ramp running vivid green `→` cyan (no near-background dark-teal low stop);
+  inactive/muted phases use the same ramp dimmed 20% toward the background,
+  preserving hue/intensity instead of falling back to flat gray. No block
+  sparklines (`▁▂▃▄▅▆▇█`) or left-to-right gauge fills remain.
 - **Separate persistent prefill/decode histories**: phase-mixed series are
   gone; each engine keeps independent `prefill_tps` and `decode_tps`, and each
   slot keeps independent `prefill_tps`, `decode_tps`, `prefill_pct`,
-  `context_pct` (120 samples / ~4 min at 2 s polls; idle pushes 0 and the
-  history scrolls to a baseline, while inactive history stays dimmed-ramp
-  coloured rather than freezing a rate).
+  `context_pct` (120 samples / ~4 min at 2 s polls; idle pushes 0 for rates
+  and keeps context while the inactive trace stays dimmed-ramp coloured).
+  Slot histories reset when a new task acquires that physical slot
+  (`id_task` change while processing), so old task traces never bleed into
+  the new signal; engine histories continue across slot tasks. Engine/focus
+  prefill/decode graphs use shared per-engine sticky rounded fixed ceilings
+  derived from tracked peaks (`nice_ceiling`, e.g. 336→400, 545→600, 40→50,
+  15→20) so they do not rescale when window peaks change; peaks reset only on
+  engine PID/identity change.
 - **Engine/slot table**: one header per router upstream with port, health,
   physical GPU, cap, compact `Done` totals (`new/cache/gen`, cache hit, TTFT),
   followed by one persistent single-row engine graph line (`▲ pre` and `▼ dec`
-  braille rasters side by side). Slot rows show phase glyph (`▲ pre` /
-  `▼ dec`), current rate, one braille raster for the phase fill history
-  (prefill % or context %), current token count, task id; idle rows keep a
-  dimmed context raster + `○ idle · filled/window`. Freed graph height goes to
-  focus detail lines and the GPU section; there is no blank continuation row.
+  braille rasters side by side). Slot rows are sorted ascending by `slot.id`
+  and use a fixed column layout across idle/prefill/decode, so the braille
+  raster never shifts sideways: slot marker/id, fixed phase+rate block
+  (`○ idle —` when idle), a **single context-fill history raster** at fixed
+  0..1 using the `Capacity` ramp, fixed `ctx NN%` label, count column
+  (idle `filled/window`, prefill `processed/total`, decode `n gen`), and task
+  column. Prefill progress stays visible in the count and focus pane. Freed
+  graph height goes to focus detail lines and the GPU section; there is no
+  blank continuation row.
 - **Focus pane**: single-row persistent per-slot `▲ pre`, `▼ dec` and `ctx`
-  braille rasters (inactive phases dimmed ramp) plus exact raw facts —
+  braille rasters (inactive phases dimmed ramp; rate graphs share the
+  engine's sticky ceilings, `ctx` fixed 0..1) plus exact raw facts —
   phase/rate/task, full prompt count (processed new + cached), completed
   prompt/generated totals, cache hit, TTFT, draft acceptance when reported,
   PID/physical GPU/VRAM placement, cap, restore and KV I/O, last completed

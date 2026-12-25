@@ -476,14 +476,19 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
   cap/placement and compact `Done` totals; all gauges are single-row vertical
   8-dot braille time-series rasters (no block sparklines, no horizontal gauge
   fills, no second graph row): filled cells use continuous theme `BrailleRamp`
-  colour by intensity, active graphs full ramp, inactive phases dimmed 35%
-  toward the background (never flat gray), baseline zero cells faint `⣀`.
-  Engine header keeps one persistent single-row `▲ pre`/`▼ dec` graph line
-  (separate histories), slot rows show phase glyph, rate and a prefill/context
-  history raster, and the focus pane (selected with `↑`/`↓` or `k`/`j`) shows
-  one row of per-slot prefill/decode/context rasters plus exact raw
-  prompt/done/restore/KV/TTFT facts. Histories are in-memory, cap 120 samples
-  (~4 min at 2 s polls), never phase-mixed, reset on engine/GPU identity change
+  colour by intensity, Activity running vivid green→cyan, active graphs full
+  ramp, inactive phases dimmed 20% toward the background (never flat gray),
+  baseline zero cells faint `⣀`. Engine header keeps one persistent single-row
+  `▲ pre`/`▼ dec` graph line (separate histories, shared per-engine sticky
+  rounded fixed rate ceilings from tracked peaks; no window-peak rescaling),
+  slot rows are sorted by `slot.id` with fixed columns across idle/prefill/
+  decode and always show the context-fill history raster at fixed 0..1 plus
+  `ctx NN%`, phase/rate, count and task; slot histories reset on new task
+  acquisition so old traces do not bleed across tasks. The focus pane
+  (selected with `↑`/`↓` or `k`/`j`) shows one row of per-slot
+  prefill/decode/context rasters plus exact raw prompt/done/restore/KV/TTFT
+  facts. Histories are in-memory, cap 120 samples (~4 min at 2 s polls), never
+  phase-mixed, reset on engine/GPU identity change or slot task acquisition,
   and remain visibly dimmed-ramp coloured when inactive. GPU hardware gauges
   (VRAM/util/temp/power/clocks) and host memory use braille rasters and compact
   on short terminals.

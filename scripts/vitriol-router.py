@@ -579,6 +579,58 @@ def merge_metrics(texts: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _inject_upstream_label(labels: str, upstream: str) -> str:
+    """Return a Prometheus label set with `upstream="<name>"` added."""
+    escaped = upstream.replace("\\", "\\\\").replace('"', '\\"')
+    pair = f'upstream="{escaped}"'
+    inner = labels[1:-1] if labels.startswith("{") and labels.endswith("}") else ""
+    if not inner:
+        return "{" + pair + "}"
+    if "upstream=" in inner:
+        return "{" + inner + "}"
+    return "{" + pair + "," + inner + "}"
+
+
+def merge_metrics_per_upstream(scrapes: list[tuple[str, str]]) -> str:
+    """Emit each upstream's metrics separately with an `upstream` label.
+
+    Unlike merge_metrics(), values are not summed or maxed across engines;
+    every upstream keeps its own samples. Existing metric names and label
+    sets are preserved, and one HELP/TYPE line per metric family is emitted.
+    """
+    helps: dict[str, str] = {}
+    types: dict[str, str] = {}
+    rows: list[tuple[str, str, float, str]] = []
+    for upstream, text in scrapes:
+        local: dict[tuple[str, str], _Metric] = {}
+        local_helps: dict[str, str] = {}
+        local_types: dict[str, str] = {}
+        _parse_metrics(text, local, local_helps, local_types)
+        for name, value in local_helps.items():
+            helps.setdefault(name, value)
+        for name, value in local_types.items():
+            types.setdefault(name, value)
+        for (name, labels), metric in local.items():
+            injected = _inject_upstream_label(labels, upstream)
+            rows.append((name, injected, metric.value, metric.kind))
+    lines: list[str] = []
+    emitted_types: set[str] = set()
+    emitted_help: set[str] = set()
+    for name, labels, val, kind in sorted(rows, key=lambda row: (row[0], row[1])):
+        if name not in emitted_types:
+            emitted_types.add(name)
+            lines.append(f"# TYPE {name} {types.get(name, kind)}")
+        if name in helps and name not in emitted_help:
+            emitted_help.add(name)
+            lines.append(f"# HELP {name} {helps[name]}")
+        lines.append(
+            f"{name}{labels} {val:.6g}"
+            if val != int(val)
+            else f"{name}{labels} {int(val)}"
+        )
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 # ---------------------------------------------------------------------------
 # runtime state
 # ---------------------------------------------------------------------------
@@ -1038,6 +1090,9 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
             if method == "GET" and path == "/metrics":
                 self._metrics()
                 return
+            if method == "GET" and path == "/metrics/per-upstream":
+                self._per_upstream_metrics()
+                return
             if method == "GET" and path == "/router/status":
                 self._send_json(200, self.state.status())
                 return
@@ -1112,8 +1167,9 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
         target = f"/slots/{item['upstream_slot']}" + (f"?{query}" if query else "")
         self._proxy(up, self.command, target, body)
 
-    def _metrics(self) -> None:
-        texts: list[str] = []
+    def _scrape_upstream_metrics(self) -> list[tuple[str, str]]:
+        """Fetch raw /metrics text from each healthy upstream."""
+        scrapes: list[tuple[str, str]] = []
         for up in self.state.cfg.sorted_upstreams():
             if not self.state.up.get(up.name):
                 continue
@@ -1124,10 +1180,20 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
                 data = resp.read()
                 conn.close()
                 if resp.status == 200:
-                    texts.append(data.decode("utf-8", "replace"))
+                    scrapes.append((up.name, data.decode("utf-8", "replace")))
             except Exception:
                 continue
-        merged = merge_metrics(texts)
+        return scrapes
+
+    def _metrics(self) -> None:
+        scrapes = self._scrape_upstream_metrics()
+        merged = merge_metrics([text for _, text in scrapes])
+        merged += self.state.router_metrics_text()
+        self._send_bytes(200, "text/plain; version=0.0.4", merged.encode("utf-8"))
+
+    def _per_upstream_metrics(self) -> None:
+        scrapes = self._scrape_upstream_metrics()
+        merged = merge_metrics_per_upstream(scrapes)
         merged += self.state.router_metrics_text()
         self._send_bytes(200, "text/plain; version=0.0.4", merged.encode("utf-8"))
 

@@ -685,6 +685,37 @@ class PurePolicyTests(unittest.TestCase):
             self.assertIn(required, lines, required)
 
 
+    def test_merge_metrics_per_upstream_labels(self):
+        m1 = FAKE_METRICS_TEMPLATE.format(pp=100, ps=2, tp=200, ts=4, rp=1, busy=1)
+        m2 = FAKE_METRICS_TEMPLATE.format(pp=300, ps=4, tp=300, ts=6, rp=2, busy=2)
+        merged = vr.merge_metrics_per_upstream([("gpu1", m1), ("gpu0", m2)])
+        values = {
+            ln.split()[0]: float(ln.split()[1])
+            for ln in merged.splitlines()
+            if ln and not ln.startswith("#")
+        }
+        self.assertEqual(
+            values['llamacpp:prompt_tokens_total{upstream="gpu1"}'], 100.0
+        )
+        self.assertEqual(
+            values['llamacpp:prompt_tokens_total{upstream="gpu0"}'], 300.0
+        )
+        self.assertEqual(
+            values['llamacpp:requests_processing{upstream="gpu0"}'], 2.0
+        )
+        self.assertNotIn("llamacpp:prompt_tokens_total", values)
+        self.assertEqual(
+            merged.count("# TYPE llamacpp:prompt_tokens_total"), 1
+        )
+        self.assertEqual(
+            merged.count("# HELP llamacpp:prompt_tokens_total"), 1
+        )
+        labelled = vr.merge_metrics_per_upstream(
+            [("gpu1", '# TYPE foo gauge\nfoo{slot="0"} 2\n')]
+        )
+        self.assertIn('foo{upstream="gpu1",slot="0"} 2', labelled)
+
+
 class HttpIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.fast = FakeEngine("gpu1").start()
@@ -769,12 +800,19 @@ class HttpIntegrationTests(unittest.TestCase):
             [s["upstream"] for s in slots], ["gpu1", "gpu1", "gpu0", "gpu0"]
         )
         self.assertEqual(slots[0]["n_ctx"], 184320)
+        self.fast.pp = 100.0
+        self.slow.pp = 300.0
         st, raw = http_get(base + "/metrics")
         text = raw.decode()
         self.assertIn("llamacpp:prompt_tokens_total", text)
         self.assertIn('vitriol_router_upstream_up{name="gpu1"} 1', text)
         self.assertIn("vitriol_router_requests_routed_total", text)
         self.assertIn("vitriol_router_affinity_hits_total", text)
+        st, raw = http_get(base + "/metrics/per-upstream")
+        per = raw.decode()
+        self.assertIn('llamacpp:prompt_tokens_total{upstream="gpu1"} 100', per)
+        self.assertIn('llamacpp:prompt_tokens_total{upstream="gpu0"} 300', per)
+        self.assertIn('vitriol_router_upstream_up{name="gpu1"} 1', per)
         # /router/status
         st, raw = http_get(base + "/router/status")
         status = json.loads(raw)

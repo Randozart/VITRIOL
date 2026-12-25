@@ -448,6 +448,7 @@ CFG_KV_QUANT="$DEFAULT_KV_QUANT"
 # mapped into the same CUDA address range. 0 = all in VRAM (the ordinary buffer).
 CFG_KV_VRAM_CELLS=0
 # SM cap fraction, 0 < f <= 1.0 (1.0 = uncapped). Drives VITRIOL_GPU_SM_CAP.
+# Comma list = per physical device, e.g. "0.65,1.0" caps GPU0 and leaves GPU1 full.
 CFG_SM_CAP="1.0"
 CFG_KV_QUANT_V="$DEFAULT_KV_QUANT_V"
 CFG_LOOKUP="$DEFAULT_LOOKUP"
@@ -2474,7 +2475,7 @@ case "$CMD" in
             unset VITRIOL_KV_VRAM_CELLS
         fi
         SM_CAP="${CFG_SM_CAP:-1.0}"
-        if [[ "${SM_CAP}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "${SM_CAP}" != "1.0" ]]; then
+        if [[ "${SM_CAP}" =~ ^[0-9]+(\.[0-9]+)?(,[0-9]+(\.[0-9]+)?)*$ ]] && [[ "${SM_CAP}" != "1.0" ]]; then
             export VITRIOL_GPU_SM_CAP="${SM_CAP}"
         else
             unset VITRIOL_GPU_SM_CAP
@@ -2828,7 +2829,7 @@ ${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
             unset VITRIOL_KV_VRAM_CELLS
         fi
         SM_CAP="${CFG_SM_CAP:-1.0}"
-        if [[ "${SM_CAP}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "${SM_CAP}" != "1.0" ]]; then
+        if [[ "${SM_CAP}" =~ ^[0-9]+(\.[0-9]+)?(,[0-9]+(\.[0-9]+)?)*$ ]] && [[ "${SM_CAP}" != "1.0" ]]; then
             export VITRIOL_GPU_SM_CAP="${SM_CAP}"
         else
             unset VITRIOL_GPU_SM_CAP

@@ -212,7 +212,10 @@ unset (= 1.0) on the GPU1 daily lane.
 
 - Launcher: `[server] sm_cap = 0.65` → exports `VITRIOL_GPU_SM_CAP=0.65` on serve
   (only when ≠ `1.0`); fingerprint token `smcap=0.65` (emitted only when ≠ 1.0,
-  so blessed-vs-launch diffs stay clean).
+  so blessed-vs-launch diffs stay clean). Since 2026-12-25 `sm_cap` may be a
+  comma-separated per-physical-device list (`0.65,1.0` caps GPU0 only, GPU1
+  uncapped — needed by the cross-GPU split server, plan 1450 C2). A single
+  value keeps the legacy all-devices meaning.
 - Engine: `ggml_cuda_get_green_context()` lazily creates + caches one green context
   and one green stream per physical device. Green contexts provision no default
   stream (`cuGreenCtxStreamCreate` requires `CU_STREAM_NON_BLOCKING`), so host-side

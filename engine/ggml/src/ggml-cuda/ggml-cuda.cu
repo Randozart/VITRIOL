@@ -1,4 +1,5 @@
 #include "ggml-cuda.h"
+#include "sm-cap.h"
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
 
@@ -257,19 +258,28 @@ static int ggml_cuda_get_physical_device(int device) {
 static CUcontext ggml_cuda_green_contexts[GGML_CUDA_MAX_DEVICES] = {};
 static cudaStream_t ggml_cuda_green_streams[GGML_CUDA_MAX_DEVICES] = {};
 
-static CUcontext ggml_cuda_get_green_context(int physical_device) {
-    static float cap = -1.0f;
-    static bool cap_read_once = false;
+// Per-physical-device SM cap (2026-12-25, plan 1450 C2):
+//   VITRIOL_GPU_SM_CAP=0.65      -> 0.65 on every device (legacy single value)
+//   VITRIOL_GPU_SM_CAP=0.65,1.0  -> per device index (missing entries = 1.0)
+static float ggml_cuda_sm_cap_for(const int physical_device) {
+    static float caps[GGML_CUDA_MAX_DEVICES];
+    static bool  parsed = false;
 
-    if (!cap_read_once) {
-        cap_read_once = true;
-        const char * env = getenv("VITRIOL_GPU_SM_CAP");
-        cap = (env != nullptr && env[0] != '\0') ? atof(env) : 1.0f;
-        if (cap <= 0.0f || cap > 1.0f) {
-            GGML_LOG_WARN("%s: VITRIOL_GPU_SM_CAP=\"%s\" out of range, ignoring\n", __func__, env ? env : "(empty)");
-            cap = 1.0f;
+    if (!parsed) {
+        parsed         = true;
+        const int bad  = vitriol_sm_cap_parse(getenv("VITRIOL_GPU_SM_CAP"), caps, GGML_CUDA_MAX_DEVICES);
+        if (bad > 0) {
+            GGML_LOG_WARN("%s: VITRIOL_GPU_SM_CAP has %d out-of-range/invalid entry(ies), ignored\n", __func__, bad);
         }
     }
+    if (physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
+        return 1.0f;
+    }
+    return caps[physical_device];
+}
+
+static CUcontext ggml_cuda_get_green_context(int physical_device) {
+    const float cap = ggml_cuda_sm_cap_for(physical_device);
     if (cap >= 1.0f) {
         return nullptr;
     }

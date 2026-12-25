@@ -111,6 +111,12 @@ Inkling 2 decode (`n_tokens ≤ 32`) uses the banded attention op (1–32-row ke
 
 ---
 
+## Cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: off for looped archs)
+
+Layer-split servers use `--tensor-split` / `[gpu] tensor_split`. For looped architectures (Inkling 2: `n_layer_phys() < n_layer_all`) the scheduler's pipeline-parallel mode is disabled by default because it inflated compute buffers to ~5.6 GiB CUDA0 + ~15 GiB host pinned on a split graph; set `VITRIOL_PIPELINE_PARALLEL=1` to opt back in. Non-looped architectures keep the engine default. Per-device SM caps for split servers: `sm_cap = 0.65,1.0` (see the SM cap section above). Cross-GPU `-ts 12,13` puts physical layers 0–11 (4,151.4 MB) on device 0 and 12–23 + output head (4,643.5 MB) on device 1 (24/24 layer visits, 4/4 full-attn KV slots each).
+
+---
+
 ## `vitriol config` TUI settings
 
 Accessed via `vitriol config` at the terminal. All settings are persisted to `~/.vitriol/config` in INI-style format.

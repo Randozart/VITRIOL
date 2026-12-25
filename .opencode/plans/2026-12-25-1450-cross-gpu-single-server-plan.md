@@ -1,7 +1,11 @@
 # Single VITRIOL server split across both GPUs (Inkling 2 Mini) — plan
 
-Date: 2026-12-25 14:50 CET. Mode: PLAN. Status: R1 (e7fb... `efbaf7e`) and C2
-(`9c81f50`) implemented + committed; R2–R4 in progress.
+Date: 2026-12-25 14:50 CET. Mode: PLAN. Status: **DONE (2026-12-25 15:20)** —
+R1 (`efbaf7e`), C2 (`9c81f50`), split engine fixes + gate script (`a776afe`),
+launcher/sidecar (`0df9a9b`, `cb2d18b`); R2/R3 gates PASS; R4 cutover live on
+8281, router single upstream, autosave following `/scratch/kvtier-inkling2`;
+report `.opencode/plans/2026-12-25-1520-cross-gpu-split-report.md`. R5 = old
+GPU0 units disabled, configs kept ≥48 h for rollback.
 Related:
 `.opencode/plans/2026-12-25-1350-deep-decode-regression-plan.md` (deep-decode fix),
 `.opencode/plans/2026-12-25-1410-slot-progress-logs-and-output-caps-plan.md` (logs/caps),

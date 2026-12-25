@@ -1,7 +1,11 @@
 # PLAN — Return to per-card servers (2 × 184,320 slots each, GPU0 capped)
 
 Date: 2026-12-25 18:45 CET. Mode: PLAN (Markdown only; no state changed).
-Status: **ready for execution**.
+Status: **DONE (2026-12-25 18:40 CET)** — report:
+`.opencode/plans/2026-12-25-1900-per-card-2slot-cutover-report.md`.
+Executed cutover: two per-card servers live (GPU1 uncapped :8281, GPU0 cap
+0.65 :8280, 2 × 184,320 each, vram_cells=196608), router two upstreams 2+2,
+both autosave sidecars active, gate PASS + live verification recorded.
 Related research: `.opencode/plans/2026-12-25-1830-per-card-2slot-topology-research.md`.
 This is a deliberate return to the pre-split topology (the user's correction: this
 is what ran immediately before the split, now with the engine/router fixes from

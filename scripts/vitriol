@@ -1204,6 +1204,13 @@ profiles_diff() {
         echo "Error: profile '${name}' not found"
         return 1
     fi
+    # Exact copies are common (profiles_load writes the file verbatim); the
+    # key-wise diff below collapses duplicate keys across sections, so check
+    # byte equality first to avoid false diffs such as [engine] mode/vs [kv] mode.
+    if [[ -f "$CONFIG_FILE" ]] && cmp -s "$CONFIG_FILE" "${profile_dir}/config"; then
+        echo "Current config matches profile '${name}' exactly."
+        return 0
+    fi
     if [[ ! -f "$CONFIG_FILE" ]]; then
         echo "Current config is empty. Profile contains:"
         sed -n '/^[a-zA-Z]/p' "${profile_dir}/config"

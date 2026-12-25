@@ -410,7 +410,10 @@ impl App {
         self.log_offset = 0;
     }
 
-    pub fn apply_snapshot(&mut self, snapshot: Snapshot) {
+    pub fn apply_snapshot(&mut self, mut snapshot: Snapshot) {
+        for engine in &mut snapshot.engines {
+            engine.gen.slots.sort_by_key(|slot| slot.id);
+        }
         if let Some(Menu::Caduceus(menu)) = self.menu.as_mut() {
             if menu.selected.is_none() {
                 menu.selected = menu
@@ -704,5 +707,44 @@ mod tests {
         assert_eq!(app.focus_slot, Some(("gpu1".into(), 0)));
         let (engine, slot) = app.focused().expect("focused slot");
         assert_eq!((engine.upstream.as_str(), slot.id), ("gpu1", 0));
+    }
+
+    #[test]
+    fn apply_snapshot_sorts_slots_by_id_for_display_and_focus() {
+        use crate::model::{EngineSnapshot, GenSnapshot, SlotSnapshot, Snapshot};
+        let mut app = App::new(Config::from_env());
+        let engine = EngineSnapshot {
+            upstream: "gpu1".into(),
+            base_url: "http://127.0.0.1:8281".into(),
+            gen: GenSnapshot {
+                up: true,
+                slots: vec![
+                    SlotSnapshot {
+                        id: 1,
+                        is_processing: true,
+                        ..Default::default()
+                    },
+                    SlotSnapshot {
+                        id: 0,
+                        is_processing: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        app.apply_snapshot(Snapshot {
+            engines: vec![engine],
+            ..Default::default()
+        });
+        let ids: Vec<u64> = app.snapshot.engines[0]
+            .gen
+            .slots
+            .iter()
+            .map(|slot| slot.id)
+            .collect();
+        assert_eq!(ids, vec![0, 1]);
+        assert_eq!(app.focus_slot, Some(("gpu1".into(), 0)));
     }
 }

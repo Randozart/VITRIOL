@@ -656,7 +656,7 @@ fn parse_slots(body: Value) -> Vec<SlotSnapshot> {
     else {
         return Vec::new();
     };
-    slots
+    let mut parsed = slots
         .iter()
         .map(|s| {
             // `next_token` serializes as a one-element array in this fork
@@ -707,7 +707,9 @@ fn parse_slots(body: Value) -> Vec<SlotSnapshot> {
                     .and_then(|_| s["decode_tps"].as_f64()),
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    parsed.sort_by_key(|slot| slot.id);
+    parsed
 }
 
 /// Parse the `/props` draft object.
@@ -1192,6 +1194,19 @@ mod tests {
         );
         assert_eq!(engine_port("/path/llama-server\0--port=8280\0"), Some(8280));
         assert_eq!(engine_port("other-server\0--port\08279\0"), None);
+    }
+
+    #[test]
+    fn slots_parse_sorts_by_id_regardless_of_wire_order() {
+        let slots = parse_slots(serde_json::json!([
+            {"id": 1, "is_processing": false},
+            {"id": 0, "is_processing": true, "id_task": 42},
+            {"id": 2, "is_processing": false}
+        ]));
+        assert_eq!(
+            slots.iter().map(|slot| slot.id).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
     }
 
     #[test]

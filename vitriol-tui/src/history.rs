@@ -18,6 +18,8 @@ pub type SlotKey = (String, u64);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Series {
     pub values: VecDeque<f64>,
+    /// Largest finite non-negative sample seen since creation/reset.
+    pub peak: f64,
 }
 
 impl Series {
@@ -29,6 +31,7 @@ impl Series {
             0.0
         };
         self.values.push_back(value);
+        self.peak = self.peak.max(value);
         if self.values.len() > HISTORY_CAP {
             self.values.pop_front();
         }
@@ -45,6 +48,24 @@ impl Series {
     pub fn snapshot(&self) -> Vec<f64> {
         self.values.iter().copied().collect()
     }
+}
+
+/// Round a positive rate ceiling up to a stable 1/1.5/2/2.5/3/4/5/6/8 ladder
+/// with 5% headroom so graphs do not rescale on every small peak change.
+pub fn nice_ceiling(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 1.0;
+    }
+    let target = value * 1.05;
+    let magnitude = 10f64.powf(target.log10().floor());
+    let normalized = target / magnitude;
+    const STEPS: [f64; 10] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+    let step = STEPS
+        .iter()
+        .copied()
+        .find(|step| normalized <= *step + 1e-9)
+        .unwrap_or(10.0);
+    step * magnitude
 }
 
 /// Separate phase/fill histories for one slot.
@@ -123,17 +144,20 @@ impl GaugeStore {
             if !engine.gen.up {
                 continue;
             }
-            self.record_engine(engine);
+            self.record_engine(previous, engine);
         }
     }
 
-    fn record_engine(&mut self, engine: &EngineSnapshot) {
+    fn record_engine(&mut self, previous: &Snapshot, engine: &EngineSnapshot) {
         let now = situation::EngineNow::from_engine(engine);
         let history = self.engines.entry(engine.upstream.clone()).or_default();
         history.prefill_tps.push(now.prefill_tps);
         history.decode_tps.push(now.decode_tps);
         for slot in &engine.gen.slots {
             let key = (engine.upstream.clone(), slot.id);
+            if slot_acquired_new_task(previous, engine, slot) {
+                self.slots.remove(&key);
+            }
             let slot_history = self.slots.entry(key).or_default();
             record_slot(slot_history, engine, slot);
         }
@@ -175,6 +199,24 @@ impl GaugeStore {
     pub fn gpu(&self, index: u8) -> Option<&GpuHistories> {
         self.gpus.get(&index)
     }
+}
+
+/// True when a processing slot's task id differs from the prior snapshot's.
+fn slot_acquired_new_task(
+    previous: &Snapshot,
+    engine: &EngineSnapshot,
+    slot: &SlotSnapshot,
+) -> bool {
+    if !slot.is_processing {
+        return false;
+    }
+    let previous_task = previous
+        .engines
+        .iter()
+        .find(|prior| prior.upstream == engine.upstream)
+        .and_then(|prior| prior.gen.slots.iter().find(|prior| prior.id == slot.id))
+        .and_then(|prior| prior.id_task);
+    previous_task != slot.id_task
 }
 
 fn current_slot_keys(snapshot: &Snapshot, up_names: &BTreeSet<&str>) -> BTreeSet<SlotKey> {
@@ -376,5 +418,81 @@ mod tests {
         assert!(!store.engines.contains_key("gpu1"));
         assert!(!store.slots.contains_key(&key));
         assert!(!store.gpus.contains_key(&0));
+    }
+
+    #[test]
+    fn series_peak_survives_cap_eviction_and_resets_with_history() {
+        let mut series = Series::default();
+        series.push(40.0);
+        for _ in 0..HISTORY_CAP {
+            series.push(5.0);
+        }
+        assert_eq!(series.len(), HISTORY_CAP);
+        assert_eq!(series.peak, 40.0);
+        let fresh = Series::default();
+        assert_eq!(fresh.peak, 0.0);
+    }
+
+    #[test]
+    fn nice_ceiling_rounds_rates_to_stable_steps() {
+        for (value, expected) in [
+            (0.0, 1.0),
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (1.0, 1.5),
+            (15.0, 20.0),
+            (40.0, 50.0),
+            (336.0, 400.0),
+            (350.0, 400.0),
+            (545.0, 600.0),
+            (1000.0, 1500.0),
+        ] {
+            let got = nice_ceiling(value);
+            assert!(
+                (got - expected).abs() < 1e-9,
+                "nice_ceiling({value}) = {got}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_task_acquisition_resets_only_that_slots_history() {
+        let mut store = GaugeStore::default();
+        let mut task_a = snapshot(Some(1), true, SlotPhase::Prefill, "gpu-a", 0);
+        task_a.engines[0].gen.slots[0].id_task = Some(100);
+        task_a.engines[0].gen.slots.push({
+            let mut other = slot(1, SlotPhase::Decode);
+            other.id_task = Some(7);
+            other
+        });
+        store.observe(&Snapshot::default(), &task_a);
+        for _ in 0..4 {
+            store.observe(&task_a, &task_a);
+        }
+        let key0 = ("gpu1".to_string(), 0);
+        assert_eq!(store.slot(&key0).unwrap().prefill_tps.len(), 5);
+        assert_eq!(store.slot(&key0).unwrap().prefill_tps.peak, 300.0);
+
+        // Same task goes idle: history is retained and rates push 0.
+        let mut idle = task_a.clone();
+        idle.engines[0].gen.slots[0].is_processing = false;
+        store.observe(&task_a, &idle);
+        assert_eq!(store.slot(&key0).unwrap().prefill_tps.len(), 6);
+        assert_eq!(
+            store.slot(&key0).unwrap().prefill_tps.values.back(),
+            Some(&0.0)
+        );
+
+        // New task on slot 0 resets slot 0 only; slot 1 and engine history last.
+        let mut task_b = idle.clone();
+        task_b.engines[0].gen.slots[0].is_processing = true;
+        task_b.engines[0].gen.slots[0].id_task = Some(101);
+        store.observe(&idle, &task_b);
+        let slot0 = store.slot(&key0).unwrap();
+        assert_eq!(slot0.prefill_tps.len(), 1);
+        assert_eq!(slot0.prefill_tps.peak, 300.0);
+        let key1 = ("gpu1".to_string(), 1);
+        assert_eq!(store.slot(&key1).unwrap().decode_tps.len(), 7);
+        assert_eq!(store.engines["gpu1"].prefill_tps.len(), 7);
     }
 }

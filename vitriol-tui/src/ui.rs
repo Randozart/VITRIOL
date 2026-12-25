@@ -363,6 +363,12 @@ fn history_or(values: Option<Vec<f64>>, fallback: f64) -> Vec<f64> {
         .unwrap_or_else(|| vec![fallback])
 }
 
+/// Stable fixed rate scale from a sticky peak and current fallback value.
+fn rate_scale(peak: f64, fallback: f64) -> RasterScale {
+    let max = crate::history::nice_ceiling(peak.max(fallback));
+    RasterScale::Fixed { min: 0.0, max }
+}
+
 /// Render one braille row with active ramp colour or a dimmed inactive ramp.
 fn raster_row_spans(
     row: &[RasterCell],
@@ -444,6 +450,8 @@ fn engine_graph_line(app: &App, engine: &EngineSnapshot, width: u16) -> Line<'st
     let history = app.history.engine(&engine.upstream);
     let prefill_values = history_or(history.map(|h| h.prefill_tps.snapshot()), now.prefill_tps);
     let decode_values = history_or(history.map(|h| h.decode_tps.snapshot()), now.decode_tps);
+    let prefill_peak = history.map_or(0.0, |h| h.prefill_tps.peak);
+    let decode_peak = history.map_or(0.0, |h| h.decode_tps.peak);
     let prefill_active = engine.gen.up && now.prefill_slots > 0;
     let decode_active = engine.gen.up && now.decode_slots > 0;
     let cells = graph_cells(width, 16, 11, 7);
@@ -453,7 +461,7 @@ fn engine_graph_line(app: &App, engine: &EngineSnapshot, width: u16) -> Line<'st
             value: format!("{:.1} t/s", now.prefill_tps),
             values: prefill_values,
             cells,
-            scale: RasterScale::Auto { floor: 1.0 },
+            scale: rate_scale(prefill_peak, now.prefill_tps),
             ramp: theme::BrailleRamp::Activity,
             inactive: !prefill_active,
             label_style: if prefill_active {
@@ -472,7 +480,7 @@ fn engine_graph_line(app: &App, engine: &EngineSnapshot, width: u16) -> Line<'st
             value: format!("{:.1} t/s", now.decode_tps),
             values: decode_values,
             cells,
-            scale: RasterScale::Auto { floor: 1.0 },
+            scale: rate_scale(decode_peak, now.decode_tps),
             ramp: theme::BrailleRamp::Activity,
             inactive: !decode_active,
             label_style: if decode_active {
@@ -585,84 +593,64 @@ fn slot_row_line(
         .map_or_else(|| "—".into(), |v| v.to_string());
     let filled = slot.filled.map_or_else(|| "—".into(), |v| v.to_string());
     let history = app.history.slot(&key);
-    let context_values = history_or(
-        history.map(|h| h.context_pct.snapshot()),
-        situation::slot_context_ratio(engine, slot).unwrap_or(0.0),
-    );
+    let context_ratio = situation::slot_context_ratio(engine, slot).unwrap_or(0.0);
+    let context_values = history_or(history.map(|h| h.context_pct.snapshot()), context_ratio);
     let cells = graph_cells(width, 12, 9, 6);
-    if phase == situation::SlotPhase::Idle {
-        let row = raster(
-            &context_values,
-            cells,
-            1,
-            RasterScale::Fixed { min: 0.0, max: 1.0 },
-        );
-        let mut spans = vec![
-            Span::styled(format!(" {marker} s{:<2} ", slot.id), marker_style),
-            Span::styled("○ idle ", theme::muted()),
-        ];
-        spans.extend(raster_row_spans(
-            &row[0],
-            theme::BrailleRamp::Capacity,
-            true,
-        ));
-        spans.push(Span::styled(format!(" {filled}/{window}"), theme::muted()));
-        return Line::from(spans);
-    }
-    let (glyph, word, phase_style) = match phase {
-        situation::SlotPhase::Prefill => ("▲", "pre", theme::info()),
-        situation::SlotPhase::Decode => ("▼", "dec", theme::live()),
-        situation::SlotPhase::Idle => unreachable!(),
-    };
-    let rate = situation::slot_rate(slot);
-    let (fill_values, percent, label, ramp) = match phase {
-        situation::SlotPhase::Prefill => (
-            history_or(
-                history.map(|h| h.prefill_pct.snapshot()),
-                slot.prefill_percent().unwrap_or(0.0),
-            ),
-            slot.prefill_percent().map_or(0.0, |p| 100.0 * p),
-            "pre",
-            theme::BrailleRamp::Activity,
-        ),
-        situation::SlotPhase::Decode => (
-            context_values,
-            situation::slot_context_ratio(engine, slot).map_or(0.0, |p| 100.0 * p),
-            "ctx",
-            theme::BrailleRamp::Capacity,
-        ),
-        situation::SlotPhase::Idle => unreachable!(),
-    };
     let row = raster(
-        &fill_values,
+        &context_values,
         cells,
         1,
         RasterScale::Fixed { min: 0.0, max: 1.0 },
     );
+    let inactive = phase == situation::SlotPhase::Idle;
+    let (phase_text, phase_style) = match phase {
+        situation::SlotPhase::Prefill => ("▲ pre", theme::info().add_modifier(Modifier::BOLD)),
+        situation::SlotPhase::Decode => ("▼ dec", theme::live().add_modifier(Modifier::BOLD)),
+        situation::SlotPhase::Idle => ("○ idle", theme::muted()),
+    };
+    let rate_text = match phase {
+        situation::SlotPhase::Idle => "—".to_string(),
+        _ => format!("{:>5.1} t/s", situation::slot_rate(slot)),
+    };
+    let rate_style = if inactive {
+        theme::muted()
+    } else {
+        theme::text()
+    };
     let mut spans = vec![
         Span::styled(format!(" {marker} s{:<2} ", slot.id), marker_style),
-        Span::styled(
-            format!("{glyph} {word} "),
-            phase_style.add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("{rate:>5.1} t/s "), theme::text()),
+        Span::styled(format!("{phase_text:<7}"), phase_style),
+        Span::styled(format!("{rate_text:<10}"), rate_style),
     ];
-    spans.extend(raster_row_spans(&row[0], ramp, false));
+    spans.extend(raster_row_spans(
+        &row[0],
+        theme::BrailleRamp::Capacity,
+        inactive,
+    ));
     spans.push(Span::styled(
-        format!(" {percent:>3.0}% {label:<3} "),
+        format!(" {:>3.0}% ctx ", 100.0 * context_ratio),
         theme::muted(),
     ));
     let count = match phase {
+        situation::SlotPhase::Idle => format!("{filled}/{window}"),
         situation::SlotPhase::Prefill => {
             let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
             format!("{}/{}", slot.prompt_processed.unwrap_or(0), total)
         }
         situation::SlotPhase::Decode => format!("{} gen", slot.n_decoded),
-        situation::SlotPhase::Idle => unreachable!(),
     };
-    spans.push(Span::styled(format!(" {count}"), theme::text()));
-    if let Some(task) = slot.id_task {
-        spans.push(Span::styled(format!("  task {task}"), theme::muted()));
+    spans.push(Span::styled(
+        format!(" {count:<14}"),
+        if inactive {
+            theme::muted()
+        } else {
+            theme::text()
+        },
+    ));
+    if !inactive {
+        if let Some(task) = slot.id_task {
+            spans.push(Span::styled(format!(" task {task}"), theme::muted()));
+        }
     }
     Line::from(spans)
 }
@@ -676,6 +664,9 @@ fn slot_graph_line(
 ) -> Line<'static> {
     let key = (engine.upstream.clone(), slot.id);
     let history = app.history.slot(&key);
+    let engine_history = app.history.engine(&engine.upstream);
+    let prefill_peak = engine_history.map_or(0.0, |h| h.prefill_tps.peak);
+    let decode_peak = engine_history.map_or(0.0, |h| h.decode_tps.peak);
     let phase = situation::slot_phase(slot);
     let prefill_rate = slot.prompt_tps.unwrap_or(0.0);
     let decode_rate = slot.decode_tps.unwrap_or(0.0);
@@ -690,7 +681,7 @@ fn slot_graph_line(
             value: format!("{:.1} t/s", prefill_rate),
             values: history_or(history.map(|h| h.prefill_tps.snapshot()), prefill_rate),
             cells,
-            scale: RasterScale::Auto { floor: 1.0 },
+            scale: rate_scale(prefill_peak, prefill_rate),
             ramp: theme::BrailleRamp::Activity,
             inactive: !pre_active,
             label_style: if pre_active {
@@ -709,7 +700,7 @@ fn slot_graph_line(
             value: format!("{:.1} t/s", decode_rate),
             values: history_or(history.map(|h| h.decode_tps.snapshot()), decode_rate),
             cells,
-            scale: RasterScale::Auto { floor: 1.0 },
+            scale: rate_scale(decode_peak, decode_rate),
             ramp: theme::BrailleRamp::Activity,
             inactive: !dec_active,
             label_style: if dec_active {
@@ -1951,13 +1942,14 @@ mod tests {
             );
 
             let cells = graph_cells(width, 16, 11, 7);
-            let active_values = app
-                .history
-                .engine("gpu1")
-                .expect("gpu1 history")
-                .prefill_tps
-                .snapshot();
-            let active_grid = raster(&active_values, cells, 1, RasterScale::Auto { floor: 1.0 });
+            let active_history = app.history.engine("gpu1").expect("gpu1 history");
+            let active_values = active_history.prefill_tps.snapshot();
+            let active_grid = raster(
+                &active_values,
+                cells,
+                1,
+                rate_scale(active_history.prefill_tps.peak, 336.0),
+            );
             let active_colors: Vec<Color> = active_grid[0]
                 .iter()
                 .filter(|cell| cell.filled)
@@ -1971,14 +1963,14 @@ mod tests {
                 );
             }
 
-            let inactive_values = app
-                .history
-                .engine("gpu0")
-                .expect("gpu0 history")
-                .prefill_tps
-                .snapshot();
-            let inactive_grid =
-                raster(&inactive_values, cells, 1, RasterScale::Auto { floor: 1.0 });
+            let inactive_history = app.history.engine("gpu0").expect("gpu0 history");
+            let inactive_values = inactive_history.prefill_tps.snapshot();
+            let inactive_grid = raster(
+                &inactive_values,
+                cells,
+                1,
+                rate_scale(inactive_history.prefill_tps.peak, 336.0),
+            );
             let inactive_colors: Vec<Color> = inactive_grid[0]
                 .iter()
                 .filter(|cell| cell.filled)
@@ -1991,6 +1983,55 @@ mod tests {
                     "{width}x{height}: missing dimmed inactive colour {color:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn slot_rows_have_fixed_raster_column_and_sorted_ids() {
+        let mut snapshot = two_engine_snapshot();
+        for engine in &mut snapshot.engines {
+            engine.gen.slots.reverse();
+        }
+        let mut app = prepared_app(snapshot);
+        for (width, height) in [(132u16, 42u16), (100, 30), (80, 24)] {
+            let text = render_dashboard_text(&mut app, width, height);
+            let slot_lines: Vec<&str> = text
+                .lines()
+                .filter(|line| {
+                    (line.contains(" s0") || line.contains(" s1"))
+                        && line.contains("% ctx")
+                        && (line.contains("○ idle")
+                            || line.contains("▲ pre")
+                            || line.contains("▼ dec"))
+                })
+                .collect();
+            assert_eq!(
+                slot_lines.len(),
+                4,
+                "{width}x{height}: expected 4 slot rows in:\n{text}"
+            );
+            let raster_cols: Vec<usize> = slot_lines
+                .iter()
+                .map(|line| {
+                    line.chars()
+                        .position(is_braille)
+                        .unwrap_or_else(|| panic!("no raster in slot row: {line:?}"))
+                })
+                .collect();
+            assert!(
+                raster_cols.windows(2).all(|pair| pair[0] == pair[1]),
+                "{width}x{height}: slot rasters start at columns {raster_cols:?}:\n{text}"
+            );
+            let gpu1_pos = text.find("gpu1 :8281").expect("gpu1 header");
+            let s0_pos = text[gpu1_pos..].find(" s0").expect("gpu1 s0");
+            let s1_pos = text[gpu1_pos..].find(" s1").expect("gpu1 s1");
+            assert!(
+                s0_pos < s1_pos,
+                "{width}x{height}: slots not sorted by id:\n{text}"
+            );
+            assert!(text.contains("36% ctx"));
+            assert!(text.contains("66081/121639"));
+            assert!(text.contains("○ idle —"));
         }
     }
 
@@ -2017,7 +2058,8 @@ mod tests {
             "▲ pre",
             "66081/121639",
             "336.0 t/s",
-            "54% pre",
+            "36% ctx",
+            "prefill 54%",
             "task 3783",
             "▼ dec",
             "1362 gen",

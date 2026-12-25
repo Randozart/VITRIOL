@@ -317,6 +317,7 @@ pub fn DEEP_RED() -> Color {
     current().deep_red
 }
 #[allow(non_snake_case)]
+#[allow(dead_code)] // palette role kept complete; pinned by the palette.json test
 pub fn DARK_TEAL() -> Color {
     current().dark_teal
 }
@@ -407,7 +408,7 @@ pub fn gauge_label_style(ramp: BrailleRamp, ratio: f64) -> Style {
 pub enum BrailleRamp {
     /// Memory capacity: white, light yellow, orange, red, deep red.
     Capacity,
-    /// Compute activity: dormant teal, green, cyan at peak.
+    /// Compute activity: vivid green through cyan at peak.
     Activity,
     /// Temperature, thermal scale: cold blue, cyan, gold, orange, red.
     Heat,
@@ -424,7 +425,7 @@ impl BrailleRamp {
     pub fn stops(self) -> Vec<Color> {
         match self {
             BrailleRamp::Capacity => vec![WHITE(), LIGHT_YELLOW(), ORANGE(), RED(), DEEP_RED()],
-            BrailleRamp::Activity => vec![DARK_TEAL(), GREEN(), CYAN()],
+            BrailleRamp::Activity => vec![GREEN(), CYAN()],
             // The heat gauge shares the palette's own cold-to-hot gradient.
             BrailleRamp::Heat => fire().to_vec(),
             BrailleRamp::Pulse => vec![MERCURY(), CYAN()],
@@ -469,7 +470,7 @@ pub fn ramp_color(stops: &[Color], t: f64) -> Color {
 }
 
 /// Fraction of a filled inactive-gauge colour blended toward the background.
-pub const INACTIVE_GRAPH_DIM: f64 = 0.35;
+pub const INACTIVE_GRAPH_DIM: f64 = 0.20;
 
 /// Blend a colour toward a target colour by `amount` in `[0, 1]`.
 pub fn blend_toward(color: Color, toward: Color, amount: f64) -> Color {
@@ -521,38 +522,43 @@ mod tests {
             let want = palettes
                 .get(theme.name)
                 .unwrap_or_else(|| panic!("palette.json has no '{}'", theme.name));
-            let roles: [(&str, Color); 21] = [
-                ("bg", theme.bg),
-                ("panel", theme.panel),
-                ("user_bg", theme.user_bg),
-                ("border_dim", theme.border_dim),
-                ("green", theme.green),
-                ("gold", theme.gold),
-                ("cyan", theme.cyan),
-                ("orange", theme.orange),
-                ("red", theme.red),
-                ("text", theme.text),
-                ("muted", theme.muted),
-                ("faint", theme.faint),
-                ("violet", theme.violet),
-                ("cold_blue", theme.cold_blue),
-                ("light_yellow", theme.light_yellow),
-                ("deep_red", theme.deep_red),
-                ("dark_teal", theme.dark_teal),
-                ("mercury", theme.mercury),
-                ("silver", theme.silver),
-                ("watermark", theme.watermark),
-                ("white", theme.white),
-            ];
-            for (role, value) in roles {
-                let (r, g, b) = rgb(value);
-                assert_eq!(
-                    format!("#{r:02x}{g:02x}{b:02x}"),
-                    want[role].as_str().unwrap_or_default().to_lowercase(),
-                    "{}: {role} differs from palette.json",
-                    theme.name
-                );
-            }
+            assert_theme_palette(theme, want);
+        }
+    }
+
+    /// Assert one theme's 21 colour roles match its palette.json object.
+    fn assert_theme_palette(theme: &Theme, want: &serde_json::Value) {
+        let roles: [(&str, Color); 21] = [
+            ("bg", theme.bg),
+            ("panel", theme.panel),
+            ("user_bg", theme.user_bg),
+            ("border_dim", theme.border_dim),
+            ("green", theme.green),
+            ("gold", theme.gold),
+            ("cyan", theme.cyan),
+            ("orange", theme.orange),
+            ("red", theme.red),
+            ("text", theme.text),
+            ("muted", theme.muted),
+            ("faint", theme.faint),
+            ("violet", theme.violet),
+            ("cold_blue", theme.cold_blue),
+            ("light_yellow", theme.light_yellow),
+            ("deep_red", theme.deep_red),
+            ("dark_teal", theme.dark_teal),
+            ("mercury", theme.mercury),
+            ("silver", theme.silver),
+            ("watermark", theme.watermark),
+            ("white", theme.white),
+        ];
+        for (role, value) in roles {
+            let (r, g, b) = rgb(value);
+            assert_eq!(
+                format!("#{r:02x}{g:02x}{b:02x}"),
+                want[role].as_str().unwrap_or_default().to_lowercase(),
+                "{}: {role} differs from palette.json",
+                theme.name
+            );
         }
     }
 
@@ -600,6 +606,28 @@ mod tests {
             let stops = ramp.stops();
             assert!(stops.len() >= 2, "{ramp:?}");
             assert_ne!(stops[0], *stops.last().unwrap(), "{ramp:?}");
+        }
+    }
+
+    /// Activity's low stop must stand well clear of every dark background.
+    #[test]
+    fn activity_ramp_is_vivid_on_every_theme() {
+        let _theme_lock = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(BrailleRamp::Activity.stops(), vec![GREEN(), CYAN()]);
+        let distance = |a: Color, b: Color| {
+            let (ar, ag, ab) = rgb(a);
+            let (br, bg, bb) = rgb(b);
+            (ar as i32 - br as i32).abs()
+                + (ag as i32 - bg as i32).abs()
+                + (ab as i32 - bb as i32).abs()
+        };
+        for theme in ALL {
+            let contrast = distance(theme.green, theme.bg);
+            assert!(
+                contrast > 150,
+                "{}: green low stop contrast {contrast} too close to background",
+                theme.name
+            );
         }
     }
 

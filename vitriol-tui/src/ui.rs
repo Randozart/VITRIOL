@@ -9,8 +9,9 @@ use ratatui::Frame;
 use crate::app::{App, CaduceusMenu, LogSource, Menu, Tab};
 use crate::logs::strip_ansi;
 use crate::model::EngineSnapshot;
+use crate::raster::{raster, RasterCell, RasterScale};
 use crate::situation;
-use crate::{braille, theme};
+use crate::theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -134,9 +135,13 @@ fn panel(title: &str) -> Block<'_> {
 }
 
 fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
-    let snapshot = &app.snapshot;
-    let header = header_lines(app, area.width);
-    let table = engine_table_lines(app, area.width);
+    let header = header_lines(app, area.width, area.height);
+    let graph_rows = if area.height >= 27 && area.width >= 100 {
+        2
+    } else {
+        1
+    };
+    let table = engine_table_lines(app, area.width, graph_rows);
     let status = if app.action_running {
         Some((true, "Working…"))
     } else {
@@ -146,10 +151,10 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     };
     let max_focus = if area.width < 90 { 3 } else { 4 };
     let fixed = header.len() + 1 + table.len() + 2 + usize::from(status.is_some());
-    let gpu_reserve = if area.height >= 18 { 5 } else { 2 };
-    let available = (area.height as usize).saturating_sub(fixed + 1);
+    let gpu_reserve = if area.height >= 18 { 5 } else { 3 };
+    let available = (area.height as usize).saturating_sub(fixed + 1 + graph_rows);
     let focus_limit = available.saturating_sub(gpu_reserve).clamp(1, max_focus);
-    let focus = focus_block_lines(app, area.width, focus_limit);
+    let focus = focus_block_lines(app, area.width, focus_limit, graph_rows);
     let rows = Layout::vertical([
         Constraint::Length(header.len() as u16),
         Constraint::Length(1),
@@ -207,11 +212,13 @@ fn render_lines(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
     );
 }
 
-fn header_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+fn header_lines(app: &App, width: u16, height: u16) -> Vec<Line<'static>> {
     let snapshot = &app.snapshot;
     let mut lines = vec![visual_status_line(snapshot)];
-    if let Some(line) = shared_model_line(snapshot, width) {
-        lines.push(line);
+    if !(width < 90 && height < 26) {
+        if let Some(line) = shared_model_line(snapshot, width) {
+            lines.push(line);
+        }
     }
     if let Some(line) = router_visual_line(snapshot) {
         lines.push(line);
@@ -219,7 +226,13 @@ fn header_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     if let Some(line) = last_route_visual_line(snapshot, width) {
         lines.push(line);
     }
-    let max_warn = if width >= 110 { 3 } else { 2 };
+    let max_warn = if width >= 110 {
+        3
+    } else if width < 90 && height < 24 {
+        1
+    } else {
+        2
+    };
     for warning in situation::warnings(snapshot).into_iter().take(max_warn) {
         lines.push(Line::from(Span::styled(
             format!(" ! {warning}"),
@@ -349,7 +362,157 @@ fn last_route_visual_line(snapshot: &crate::model::Snapshot, width: u16) -> Opti
     )))
 }
 
-fn engine_table_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+fn history_or(values: Option<Vec<f64>>, fallback: f64) -> Vec<f64> {
+    values
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| vec![fallback])
+}
+
+fn raster_row_spans(
+    row: &[RasterCell],
+    ramp: theme::BrailleRamp,
+    muted: bool,
+) -> Vec<Span<'static>> {
+    row.iter()
+        .map(|cell| {
+            let style = if !cell.filled {
+                Style::new().fg(theme::current().faint)
+            } else if muted {
+                theme::muted()
+            } else {
+                Style::new().fg(ramp.color(cell.level))
+            };
+            Span::styled(cell.ch.to_string(), style)
+        })
+        .collect()
+}
+
+struct GaugeSpec {
+    label: String,
+    value: String,
+    values: Vec<f64>,
+    cells: usize,
+    scale: RasterScale,
+    ramp: theme::BrailleRamp,
+    muted: bool,
+    label_style: Style,
+    value_style: Style,
+}
+
+fn gauge_block_lines(specs: &[GaugeSpec], rows: usize) -> Vec<Line<'static>> {
+    if specs.is_empty() || rows == 0 {
+        return Vec::new();
+    }
+    let grids = specs
+        .iter()
+        .map(|spec| raster(&spec.values, spec.cells, rows, spec.scale))
+        .collect::<Vec<_>>();
+    let label_w = specs
+        .iter()
+        .map(|spec| spec.label.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let value_w = specs
+        .iter()
+        .map(|spec| spec.value.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    (0..rows)
+        .map(|row| {
+            let mut spans = Vec::new();
+            for (index, spec) in specs.iter().enumerate() {
+                if row == 0 {
+                    spans.push(Span::styled(
+                        format!("{:<label_w$}", spec.label),
+                        spec.label_style,
+                    ));
+                } else {
+                    spans.push(Span::styled(" ".repeat(label_w), Style::default()));
+                }
+                spans.extend(raster_row_spans(&grids[index][row], spec.ramp, spec.muted));
+                if row == 0 {
+                    spans.push(Span::styled(
+                        format!(" {:<value_w$}", spec.value),
+                        spec.value_style,
+                    ));
+                } else {
+                    spans.push(Span::styled(" ".repeat(value_w + 1), Style::default()));
+                }
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn graph_cells(width: u16, wide: usize, mid: usize, narrow: usize) -> usize {
+    if width >= 120 {
+        wide
+    } else if width >= 90 {
+        mid
+    } else {
+        narrow
+    }
+}
+
+fn engine_graph_lines(
+    app: &App,
+    engine: &EngineSnapshot,
+    width: u16,
+    rows: usize,
+) -> Vec<Line<'static>> {
+    let now = situation::EngineNow::from_engine(engine);
+    let history = app.history.engine(&engine.upstream);
+    let prefill_values = history_or(history.map(|h| h.prefill_tps.snapshot()), now.prefill_tps);
+    let decode_values = history_or(history.map(|h| h.decode_tps.snapshot()), now.decode_tps);
+    let prefill_active = engine.gen.up && now.prefill_slots > 0;
+    let decode_active = engine.gen.up && now.decode_slots > 0;
+    let cells = graph_cells(width, 16, 11, 7);
+    let specs = vec![
+        GaugeSpec {
+            label: " ▲ pre ".into(),
+            value: format!("{:.1} t/s", now.prefill_tps),
+            values: prefill_values,
+            cells,
+            scale: RasterScale::Auto { floor: 1.0 },
+            ramp: theme::BrailleRamp::Activity,
+            muted: !prefill_active,
+            label_style: if prefill_active {
+                theme::info()
+            } else {
+                theme::muted()
+            },
+            value_style: if prefill_active {
+                theme::text()
+            } else {
+                theme::muted()
+            },
+        },
+        GaugeSpec {
+            label: "  ▼ dec ".into(),
+            value: format!("{:.1} t/s", now.decode_tps),
+            values: decode_values,
+            cells,
+            scale: RasterScale::Auto { floor: 1.0 },
+            ramp: theme::BrailleRamp::Activity,
+            muted: !decode_active,
+            label_style: if decode_active {
+                theme::live()
+            } else {
+                theme::muted()
+            },
+            value_style: if decode_active {
+                theme::text()
+            } else {
+                theme::muted()
+            },
+        },
+    ];
+    gauge_block_lines(&specs, rows)
+}
+
+fn engine_table_lines(app: &App, width: u16, graph_rows: usize) -> Vec<Line<'static>> {
     let snapshot = &app.snapshot;
     if snapshot.engines.is_empty() {
         return vec![Line::from(Span::styled(
@@ -360,6 +523,7 @@ fn engine_table_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for engine in &snapshot.engines {
         lines.push(engine_header_line(engine, snapshot, width));
+        lines.extend(engine_graph_lines(app, engine, width, graph_rows));
         for slot in &engine.gen.slots {
             lines.push(slot_row_line(app, engine, slot, width));
         }
@@ -431,11 +595,30 @@ fn slot_row_line(
         .or(engine.gen.n_ctx)
         .map_or_else(|| "—".into(), |v| v.to_string());
     let filled = slot.filled.map_or_else(|| "—".into(), |v| v.to_string());
+    let history = app.history.slot(&key);
+    let context_values = history_or(
+        history.map(|h| h.context_pct.snapshot()),
+        situation::slot_context_ratio(engine, slot).unwrap_or(0.0),
+    );
+    let cells = graph_cells(width, 12, 9, 6);
     if phase == situation::SlotPhase::Idle {
-        return Line::from(vec![
+        let row = raster(
+            &context_values,
+            cells,
+            1,
+            RasterScale::Fixed { min: 0.0, max: 1.0 },
+        );
+        let mut spans = vec![
             Span::styled(format!(" {marker} s{:<2} ", slot.id), marker_style),
-            Span::styled(format!("○ idle · {filled}/{window}"), theme::muted()),
-        ]);
+            Span::styled("○ idle ", theme::muted()),
+        ];
+        spans.extend(raster_row_spans(
+            &row[0],
+            theme::BrailleRamp::Capacity,
+            true,
+        ));
+        spans.push(Span::styled(format!(" {filled}/{window}"), theme::muted()));
+        return Line::from(spans);
     }
     let (glyph, word, phase_style) = match phase {
         situation::SlotPhase::Prefill => ("▲", "pre", theme::info()),
@@ -443,46 +626,43 @@ fn slot_row_line(
         situation::SlotPhase::Idle => unreachable!(),
     };
     let rate = situation::slot_rate(slot);
-    let history = app
-        .history
-        .slot(&key)
-        .map(|h| {
-            if phase == situation::SlotPhase::Prefill {
-                h.prefill_tps.snapshot()
-            } else {
-                h.decode_tps.snapshot()
-            }
-        })
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| vec![rate]);
-    let (spark_w, bar_w) = if width >= 110 {
-        (18, 12)
-    } else if width >= 90 {
-        (14, 10)
-    } else {
-        (10, 8)
+    let (fill_values, percent, label, ramp) = match phase {
+        situation::SlotPhase::Prefill => (
+            history_or(
+                history.map(|h| h.prefill_pct.snapshot()),
+                slot.prefill_percent().unwrap_or(0.0),
+            ),
+            slot.prefill_percent().map_or(0.0, |p| 100.0 * p),
+            "pre",
+            theme::BrailleRamp::Activity,
+        ),
+        situation::SlotPhase::Decode => (
+            context_values,
+            situation::slot_context_ratio(engine, slot).map_or(0.0, |p| 100.0 * p),
+            "ctx",
+            theme::BrailleRamp::Capacity,
+        ),
+        situation::SlotPhase::Idle => unreachable!(),
     };
+    let row = raster(
+        &fill_values,
+        cells,
+        1,
+        RasterScale::Fixed { min: 0.0, max: 1.0 },
+    );
     let mut spans = vec![
         Span::styled(format!(" {marker} s{:<2} ", slot.id), marker_style),
         Span::styled(
             format!("{glyph} {word} "),
             phase_style.add_modifier(Modifier::BOLD),
         ),
+        Span::styled(format!("{rate:>5.1} t/s "), theme::text()),
     ];
-    spans.extend(sparkline_spans(&history, spark_w));
-    spans.push(Span::styled(format!(" {:>5.1} t/s ", rate), theme::text()));
-    if let Some(bar) = situation::slot_bar(engine, slot) {
-        let ramp = if phase == situation::SlotPhase::Prefill {
-            theme::BrailleRamp::Activity
-        } else {
-            theme::BrailleRamp::Capacity
-        };
-        spans.extend(braille_inline_spans(bar.ratio, bar_w, ramp));
-        spans.push(Span::styled(
-            format!(" {:>3.0}% {:<3} ", bar.percent, bar.label),
-            theme::muted(),
-        ));
-    }
+    spans.extend(raster_row_spans(&row[0], ramp, false));
+    spans.push(Span::styled(
+        format!(" {percent:>3.0}% {label:<3} "),
+        theme::muted(),
+    ));
     let count = match phase {
         situation::SlotPhase::Prefill => {
             let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
@@ -498,36 +678,86 @@ fn slot_row_line(
     Line::from(spans)
 }
 
-fn sparkline_spans(values: &[f64], width: usize) -> Vec<Span<'static>> {
-    let ramp = theme::BrailleRamp::Activity;
-    crate::graph::sparkline(values, width)
-        .into_iter()
-        .map(|cell| {
-            let style = if cell.active {
-                Style::new().fg(ramp.color(cell.level))
+fn slot_graph_lines(
+    app: &App,
+    engine: &EngineSnapshot,
+    slot: &crate::model::SlotSnapshot,
+    width: u16,
+    rows: usize,
+) -> Vec<Line<'static>> {
+    let key = (engine.upstream.clone(), slot.id);
+    let history = app.history.slot(&key);
+    let phase = situation::slot_phase(slot);
+    let prefill_rate = slot.prompt_tps.unwrap_or(0.0);
+    let decode_rate = slot.decode_tps.unwrap_or(0.0);
+    let context = situation::slot_context_ratio(engine, slot).unwrap_or(0.0);
+    let cells = graph_cells(width, 10, 7, 4);
+    let pre_active = phase == situation::SlotPhase::Prefill;
+    let dec_active = phase == situation::SlotPhase::Decode;
+    let ctx_active = slot.is_processing;
+    let specs = vec![
+        GaugeSpec {
+            label: " ▲ pre ".into(),
+            value: format!("{:.1} t/s", prefill_rate),
+            values: history_or(history.map(|h| h.prefill_tps.snapshot()), prefill_rate),
+            cells,
+            scale: RasterScale::Auto { floor: 1.0 },
+            ramp: theme::BrailleRamp::Activity,
+            muted: !pre_active,
+            label_style: if pre_active {
+                theme::info()
             } else {
-                Style::new().fg(theme::current().faint)
-            };
-            Span::styled(cell.ch.to_string(), style)
-        })
-        .collect()
+                theme::muted()
+            },
+            value_style: if pre_active {
+                theme::text()
+            } else {
+                theme::muted()
+            },
+        },
+        GaugeSpec {
+            label: "  ▼ dec ".into(),
+            value: format!("{:.1} t/s", decode_rate),
+            values: history_or(history.map(|h| h.decode_tps.snapshot()), decode_rate),
+            cells,
+            scale: RasterScale::Auto { floor: 1.0 },
+            ramp: theme::BrailleRamp::Activity,
+            muted: !dec_active,
+            label_style: if dec_active {
+                theme::live()
+            } else {
+                theme::muted()
+            },
+            value_style: if dec_active {
+                theme::text()
+            } else {
+                theme::muted()
+            },
+        },
+        GaugeSpec {
+            label: "  ctx ".into(),
+            value: format!("{:.0}%", context * 100.0),
+            values: history_or(history.map(|h| h.context_pct.snapshot()), context),
+            cells,
+            scale: RasterScale::Fixed { min: 0.0, max: 1.0 },
+            ramp: theme::BrailleRamp::Capacity,
+            muted: !ctx_active,
+            label_style: if ctx_active {
+                theme::info()
+            } else {
+                theme::muted()
+            },
+            value_style: if ctx_active {
+                theme::text()
+            } else {
+                theme::muted()
+            },
+        },
+    ];
+    gauge_block_lines(&specs, rows)
 }
 
-fn braille_inline_spans(ratio: f64, cells: usize, ramp: theme::BrailleRamp) -> Vec<Span<'static>> {
-    braille::bar(ratio, cells)
-        .into_iter()
-        .map(|cell| {
-            let style = if cell.lit {
-                Style::new().fg(ramp.color(cell.t))
-            } else {
-                Style::new().fg(theme::current().faint)
-            };
-            Span::styled(cell.ch.to_string(), style)
-        })
-        .collect()
-}
-
-fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> {
+fn focus_block_lines(app: &App, width: u16, limit: usize, graph_rows: usize) -> Vec<Line<'static>> {
     let Some((engine, slot)) = app.focused() else {
         return vec![
             section_rule("FOCUS", width),
@@ -539,6 +769,7 @@ fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> 
     };
     let title = format!("FOCUS {} · s{}", engine.upstream, slot.id);
     let mut lines = vec![section_rule(&title, width)];
+    lines.extend(slot_graph_lines(app, engine, slot, width, graph_rows));
     let details = situation::focus_lines(engine, slot, &app.snapshot);
     for (index, detail) in details.into_iter().take(limit.max(1)).enumerate() {
         let style = if index == 0 {
@@ -554,16 +785,21 @@ fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> 
 fn render_gpu_section(frame: &mut Frame, area: Rect, app: &App) {
     if area.height >= 12 {
         let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
-        render_host_line(frame, rows[0], &app.snapshot);
+        render_host_line(frame, rows[0], app);
         render_gpu(frame, rows[1], app);
         return;
     }
-    let rows_per_gpu = if area.height >= 6 { 2 } else { 1 };
-    let lines = compact_gpu_lines(&app.snapshot, area.width, rows_per_gpu);
+    let rows_per_gpu = if area.height >= 5 { 2 } else { 1 };
+    let lines = compact_gpu_lines(app, area.width, rows_per_gpu);
     render_lines(frame, area, lines);
 }
 
-fn render_host_line(frame: &mut Frame, area: Rect, snapshot: &crate::model::Snapshot) {
+fn host_line_spans(app: &App, width: u16) -> Line<'static> {
+    let snapshot = &app.snapshot;
+    let avail = snapshot.host.mem_available_mib as f64;
+    let values = history_or(Some(app.history.host_mem_available_mib.snapshot()), avail);
+    let cells = graph_cells(width, 8, 6, 4);
+    let row = raster(&values, cells, 1, RasterScale::Auto { floor: 1.0 });
     let free = snapshot
         .gpus
         .iter()
@@ -577,52 +813,46 @@ fn render_host_line(frame: &mut Frame, area: Rect, snapshot: &crate::model::Snap
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let text = format!(
-        " HOST {:.1} GiB available{}",
-        snapshot.host.mem_available_mib as f64 / 1024.0,
-        if free.is_empty() {
-            String::new()
-        } else {
-            format!(" · {free}")
-        }
-    );
+    let mut spans = vec![Span::styled(
+        format!(" HOST {:.1} GiB available ", avail / 1024.0),
+        theme::muted(),
+    )];
+    spans.extend(raster_row_spans(
+        &row[0],
+        theme::BrailleRamp::Activity,
+        false,
+    ));
+    if !free.is_empty() {
+        spans.push(Span::styled(format!(" · {free}"), theme::muted()));
+    }
+    Line::from(spans)
+}
+
+fn render_host_line(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
-        Paragraph::new(Span::styled(text, theme::muted())).style(Style::new().bg(theme::BG())),
+        Paragraph::new(host_line_spans(app, area.width)).style(Style::new().bg(theme::BG())),
         area,
     );
 }
 
-fn compact_gpu_lines(
-    snapshot: &crate::model::Snapshot,
-    width: u16,
-    rows_per_gpu: usize,
-) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let free = snapshot
-        .gpus
-        .iter()
-        .filter(|gpu| gpu.vram_total_mib > 0)
-        .map(|gpu| {
-            format!(
-                "GPU{} {:.1}G free",
-                gpu.index,
-                gpu.vram_total_mib.saturating_sub(gpu.vram_used_mib) as f64 / 1024.0
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
-    lines.push(Line::from(Span::styled(
-        format!(
-            " HOST {:.1} GiB available{}",
-            snapshot.host.mem_available_mib as f64 / 1024.0,
-            if free.is_empty() {
-                String::new()
-            } else {
-                format!(" · {free}")
-            }
-        ),
-        theme::muted(),
-    )));
+fn inline_gauge_spans(
+    label: &str,
+    value: String,
+    values: Vec<f64>,
+    cells: usize,
+    scale: RasterScale,
+    ramp: theme::BrailleRamp,
+) -> Vec<Span<'static>> {
+    let row = raster(&values, cells, 1, scale);
+    let mut spans = vec![Span::styled(format!("{label} "), theme::muted())];
+    spans.extend(raster_row_spans(&row[0], ramp, false));
+    spans.push(Span::styled(format!(" {value} "), theme::text()));
+    spans
+}
+
+fn compact_gpu_lines(app: &App, width: u16, rows_per_gpu: usize) -> Vec<Line<'static>> {
+    let snapshot = &app.snapshot;
+    let mut lines = vec![host_line_spans(app, width)];
     if snapshot.gpus.is_empty() {
         lines.push(Line::from(Span::styled(
             " GPU telemetry unavailable",
@@ -630,44 +860,83 @@ fn compact_gpu_lines(
         )));
         return lines;
     }
-    let bar_cells = if width >= 110 { 10 } else { 6 };
+    let cells = if width >= 110 { 8 } else { 5 };
+    let small = if width >= 110 { 6 } else { 4 };
+    let tiny = if width >= 110 { 5 } else { 3 };
     for gpu in &snapshot.gpus {
-        let name = gpu
-            .name
-            .trim_start_matches("NVIDIA GeForce ")
-            .trim_start_matches("NVIDIA ");
-        let total = gpu.vram_total_mib as f64;
+        let hist = app.history.gpu(gpu.index);
         let used = gpu.vram_used_mib as f64;
-        let mut first = vec![
-            Span::styled(format!(" GPU{} {} ", gpu.index, name), theme::gold_muted()),
-            Span::styled("VRAM ", theme::muted()),
-        ];
-        first.extend(braille_inline_spans(
-            if total > 0.0 { used / total } else { 0.0 },
-            bar_cells,
-            theme::BrailleRamp::Capacity,
-        ));
-        first.push(Span::styled(
-            format!(" {:.1}/{:.1}G ", used / 1024.0, total / 1024.0),
-            theme::text(),
-        ));
-        first.push(Span::styled("Util ", theme::muted()));
-        first.extend(braille_inline_spans(
+        let total = gpu.vram_total_mib as f64;
+        let vram_ratio = if total > 0.0 { used / total } else { 0.0 };
+        let power_ratio = ratio(gpu.power_w, gpu.power_limit_w);
+        let vram_values = history_or(hist.map(|h| h.vram_ratio.snapshot()), vram_ratio);
+        let util_values = history_or(
+            hist.map(|h| h.util_ratio.snapshot()),
             gpu.util_pct as f64 / 100.0,
-            bar_cells,
-            theme::BrailleRamp::Activity,
-        ));
-        let temp = if gpu.temp_c > 0 {
-            format!(" · {}C", gpu.temp_c)
-        } else {
-            String::new()
-        };
-        first.push(Span::styled(
-            format!(" {}%{}", gpu.util_pct, temp),
-            theme::text(),
-        ));
-        lines.push(Line::from(first));
+        );
+        let temp_values = history_or(hist.map(|h| h.temp_c.snapshot()), gpu.temp_c as f64);
+        let power_values = history_or(hist.map(|h| h.power_ratio.snapshot()), power_ratio);
+        let clock_values = history_or(
+            hist.map(|h| h.sm_clock_mhz.snapshot()),
+            gpu.sm_clock_mhz as f64,
+        );
         if rows_per_gpu >= 2 {
+            let name = gpu
+                .name
+                .trim_start_matches("NVIDIA GeForce ")
+                .trim_start_matches("NVIDIA ");
+            let mut first = vec![Span::styled(
+                format!(" GPU{} {} ", gpu.index, name),
+                theme::gold_muted(),
+            )];
+            first.extend(inline_gauge_spans(
+                "VRAM",
+                format!("{:.1}/{:.1}G", used / 1024.0, total / 1024.0),
+                vram_values,
+                cells,
+                RasterScale::Fixed { min: 0.0, max: 1.0 },
+                theme::BrailleRamp::Capacity,
+            ));
+            first.extend(inline_gauge_spans(
+                "Util",
+                format!("{}%", gpu.util_pct),
+                util_values,
+                cells,
+                RasterScale::Fixed { min: 0.0, max: 1.0 },
+                theme::BrailleRamp::Activity,
+            ));
+            first.extend(inline_gauge_spans(
+                "T",
+                format!("{}C", gpu.temp_c),
+                temp_values,
+                small,
+                RasterScale::Fixed {
+                    min: 0.0,
+                    max: 100.0,
+                },
+                theme::BrailleRamp::Heat,
+            ));
+            lines.push(Line::from(first));
+            let mut second = vec![Span::styled("    ", theme::muted())];
+            second.extend(inline_gauge_spans(
+                "Power",
+                format!("{:.0}/{:.0}W", gpu.power_w, gpu.power_limit_w),
+                power_values,
+                cells,
+                RasterScale::Fixed { min: 0.0, max: 1.0 },
+                theme::BrailleRamp::Power,
+            ));
+            second.extend(inline_gauge_spans(
+                "Clk",
+                format!("{}/{} MHz", gpu.sm_clock_mhz, gpu.mem_clock_mhz),
+                clock_values,
+                cells,
+                RasterScale::Fixed {
+                    min: 0.0,
+                    max: 2000.0,
+                },
+                theme::BrailleRamp::Pulse,
+            ));
             let procs = snapshot
                 .gpu_processes
                 .iter()
@@ -675,19 +944,66 @@ fn compact_gpu_lines(
                 .count();
             let pcie = if gpu.pcie_gen_max > 0 {
                 format!(
-                    " · PCIe G{}x{}",
+                    "· PCIe G{}x{} · ",
                     gpu.pcie_gen_current, gpu.pcie_width_current
                 )
             } else {
                 String::new()
             };
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "    Power {:.0}/{:.0}W · Clk {}/{}{pcie} · {} proc",
-                    gpu.power_w, gpu.power_limit_w, gpu.sm_clock_mhz, gpu.mem_clock_mhz, procs
-                ),
-                theme::muted(),
-            )));
+            second.push(Span::styled(format!("{pcie}{procs} proc"), theme::muted()));
+            lines.push(Line::from(second));
+        } else {
+            let mut first = vec![Span::styled(
+                format!(" GPU{} ", gpu.index),
+                theme::gold_muted(),
+            )];
+            first.extend(inline_gauge_spans(
+                "VRAM",
+                format!("{:.1}G", used / 1024.0),
+                vram_values,
+                tiny + 1,
+                RasterScale::Fixed { min: 0.0, max: 1.0 },
+                theme::BrailleRamp::Capacity,
+            ));
+            first.extend(inline_gauge_spans(
+                "Util",
+                format!("{}%", gpu.util_pct),
+                util_values,
+                tiny + 1,
+                RasterScale::Fixed { min: 0.0, max: 1.0 },
+                theme::BrailleRamp::Activity,
+            ));
+            first.extend(inline_gauge_spans(
+                "T",
+                format!("{}C", gpu.temp_c),
+                temp_values,
+                tiny,
+                RasterScale::Fixed {
+                    min: 0.0,
+                    max: 100.0,
+                },
+                theme::BrailleRamp::Heat,
+            ));
+            first.extend(inline_gauge_spans(
+                "P",
+                format!("{:.0}W", gpu.power_w),
+                power_values,
+                tiny,
+                RasterScale::Fixed { min: 0.0, max: 1.0 },
+                theme::BrailleRamp::Power,
+            ));
+            first.extend(inline_gauge_spans(
+                "Clk",
+                format!("{}M", gpu.sm_clock_mhz),
+                clock_values,
+                tiny,
+                RasterScale::Fixed {
+                    min: 0.0,
+                    max: 2000.0,
+                },
+                theme::BrailleRamp::Pulse,
+            ));
+            lines.push(Line::from(first));
         }
     }
     lines
@@ -768,6 +1084,7 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
         let inner = block.inner(bounds);
         frame.render_widget(block, bounds);
         let rows = Layout::vertical([Constraint::Length(1); 8]).split(inner);
+        let hist = app.history.gpu(gpu.index);
         let used = gpu.vram_used_mib as f64;
         let total = gpu.vram_total_mib as f64;
         if total > 0.0 {
@@ -778,6 +1095,8 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
                     label: "VRAM",
                     ratio: ratio(used, total),
                     value: format!("{:.1}/{:.1} GiB", used / 1024.0, total / 1024.0),
+                    values: history_or(hist.map(|h| h.vram_ratio.snapshot()), ratio(used, total)),
+                    scale: RasterScale::Fixed { min: 0.0, max: 1.0 },
                     ramp: theme::BrailleRamp::Capacity,
                 },
             );
@@ -789,6 +1108,11 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
                 label: "Util",
                 ratio: gpu.util_pct as f64 / 100.0,
                 value: format!("{}%", gpu.util_pct),
+                values: history_or(
+                    hist.map(|h| h.util_ratio.snapshot()),
+                    gpu.util_pct as f64 / 100.0,
+                ),
+                scale: RasterScale::Fixed { min: 0.0, max: 1.0 },
                 ramp: theme::BrailleRamp::Activity,
             },
         );
@@ -800,6 +1124,11 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
                     label: "Temp",
                     ratio: gpu.temp_c as f64 / 100.0,
                     value: format!("{} °C", gpu.temp_c),
+                    values: history_or(hist.map(|h| h.temp_c.snapshot()), gpu.temp_c as f64),
+                    scale: RasterScale::Fixed {
+                        min: 0.0,
+                        max: 100.0,
+                    },
                     ramp: theme::BrailleRamp::Heat,
                 },
             );
@@ -812,6 +1141,11 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
                     label: "Power",
                     ratio: ratio(gpu.power_w, gpu.power_limit_w),
                     value: format!("{:.0} W", gpu.power_w),
+                    values: history_or(
+                        hist.map(|h| h.power_ratio.snapshot()),
+                        ratio(gpu.power_w, gpu.power_limit_w),
+                    ),
+                    scale: RasterScale::Fixed { min: 0.0, max: 1.0 },
                     ramp: theme::BrailleRamp::Power,
                 },
             );
@@ -824,6 +1158,14 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
                     label: "Clocks",
                     ratio: gpu.sm_clock_mhz as f64 / 2000.0,
                     value: format!("{}/{} MHz", gpu.sm_clock_mhz, gpu.mem_clock_mhz),
+                    values: history_or(
+                        hist.map(|h| h.sm_clock_mhz.snapshot()),
+                        gpu.sm_clock_mhz as f64,
+                    ),
+                    scale: RasterScale::Fixed {
+                        min: 0.0,
+                        max: 2000.0,
+                    },
                     ramp: theme::BrailleRamp::Pulse,
                 },
             );
@@ -877,30 +1219,16 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn render_braille_bar(frame: &mut Frame, area: Rect, ratio: f64, ramp: theme::BrailleRamp) {
-    let bar = braille::bar(ratio, area.width as usize);
-    let spans: Vec<Span> = bar
-        .iter()
-        .map(|c| {
-            let style = if c.lit {
-                Style::new().fg(ramp.color(c.t)).bg(theme::PANEL())
-            } else {
-                Style::new().fg(theme::current().faint).bg(theme::PANEL())
-            };
-            Span::styled(c.ch.to_string(), style)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
 struct MetricRow {
     label: &'static str,
     value: String,
     ratio: f64,
+    values: Vec<f64>,
+    scale: RasterScale,
     ramp: theme::BrailleRamp,
 }
 
-/// A GPU metric row: label | braille gauge | value.
+/// A GPU metric row: label | braille time-series raster | value.
 fn render_metric_row(frame: &mut Frame, area: Rect, metric: MetricRow) {
     let cols = Layout::horizontal([
         Constraint::Length(8),
@@ -915,7 +1243,15 @@ fn render_metric_row(frame: &mut Frame, area: Rect, metric: MetricRow) {
         ))),
         cols[0],
     );
-    render_braille_bar(frame, cols[1], metric.ratio, metric.ramp);
+    let cells = cols[1].width as usize;
+    if cells > 0 {
+        let grid = raster(&metric.values, cells, 1, metric.scale);
+        let spans = raster_row_spans(&grid[0], metric.ramp, false);
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::new().bg(theme::PANEL())),
+            cols[1],
+        );
+    }
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             metric.value,
@@ -1428,6 +1764,10 @@ mod tests {
                     vram_used_mib: if index == 1 { 10_600 } else { 10_700 },
                     util_pct: 50,
                     temp_c: 50,
+                    power_w: 60.0,
+                    power_limit_w: 120.0,
+                    sm_clock_mhz: 1800,
+                    mem_clock_mhz: 7000,
                     ..Default::default()
                 })
                 .collect(),
@@ -1453,13 +1793,39 @@ mod tests {
     fn prepared_app(snapshot: Snapshot) -> App {
         let mut app = App::new(Config::from_env());
         app.apply_snapshot(snapshot);
-        let prefill = app.history.slots.entry(("gpu1".into(), 1)).or_default();
         for value in [10.0, 40.0, 120.0, 260.0, 336.0] {
+            app.history
+                .engines
+                .entry("gpu1".into())
+                .or_default()
+                .prefill_tps
+                .push(value);
+            let prefill = app.history.slots.entry(("gpu1".into(), 1)).or_default();
             prefill.prefill_tps.push(value);
+            prefill.prefill_pct.push(value / 400.0);
+            prefill.context_pct.push(0.30);
         }
-        let decode = app.history.slots.entry(("gpu0".into(), 0)).or_default();
         for value in [5.0, 9.0, 12.0, 14.0, 15.0] {
+            app.history
+                .engines
+                .entry("gpu0".into())
+                .or_default()
+                .decode_tps
+                .push(value);
+            let decode = app.history.slots.entry(("gpu0".into(), 0)).or_default();
             decode.decode_tps.push(value);
+            decode.context_pct.push(value / 30.0);
+        }
+        for index in [0u8, 1] {
+            let gpu = app.history.gpus.entry(index).or_default();
+            for value in [15.0, 30.0, 45.0, 50.0, 50.0] {
+                gpu.util_ratio.push(value / 100.0);
+            }
+            gpu.vram_ratio.push(0.85);
+            gpu.temp_c.push(45.0);
+            gpu.power_ratio.push(0.5);
+            gpu.sm_clock_mhz.push(1700.0);
+            gpu.mem_clock_mhz.push(7000.0);
         }
         app
     }
@@ -1515,19 +1881,29 @@ mod tests {
             "uncapped",
             "HOST 24.0 GiB available",
             "GPU1 1.6G free",
+            "Power",
+            "Clocks",
+            "60 W",
+            "1800/7000 MHz",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
         assert_eq!(text.matches("profile kintsugi").count(), 1);
         assert_eq!(text.matches("model Kintsugi").count(), 1);
         assert!(
-            text.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
-            "expected sparkline glyphs in:\n{text}"
+            !text.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
+            "block sparkline glyphs should be gone:\n{text}"
         );
         assert!(
-            text.contains('⠿'),
-            "expected braille progress bars in:\n{text}"
+            text.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+            "expected braille raster glyphs in:\n{text}"
         );
+        assert!(
+            text.contains('⣀'),
+            "expected braille baseline dots in:\n{text}"
+        );
+        assert_eq!(text.matches("▲ pre").count(), 4); // 2 engines + focus + slot row
+        assert_eq!(text.matches("▼ dec").count(), 4);
     }
 
     #[test]
@@ -1549,6 +1925,29 @@ mod tests {
     }
 
     #[test]
+    fn idle_engines_keep_muted_braille_graphs_visible() {
+        use crate::model::SlotSnapshot;
+        let mut snapshot = two_engine_snapshot();
+        for engine in &mut snapshot.engines {
+            for slot in &mut engine.gen.slots {
+                *slot = SlotSnapshot {
+                    id: slot.id,
+                    id_task: slot.id_task,
+                    filled: slot.filled,
+                    n_ctx: slot.n_ctx,
+                    ..Default::default()
+                };
+            }
+        }
+        let mut app = prepared_app(snapshot);
+        let text = render_dashboard_text(&mut app, 132, 42);
+        for expected in ["▲ pre", "▼ dec", "⣀", "○ idle"] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        assert!(!text.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)));
+    }
+
+    #[test]
     fn narrow_80x24_keeps_both_engines_tokens_and_warnings() {
         let mut snapshot = two_engine_snapshot();
         snapshot.mismatch = true;
@@ -1563,6 +1962,9 @@ mod tests {
             "─ ENGINES",
             "FOCUS gpu1 · s1",
             "─ GPU / HOST",
+            "VRAM",
+            "Power",
+            "Clk",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }

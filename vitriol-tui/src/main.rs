@@ -1,11 +1,9 @@
 //! Terminal operations console for VITRIOL.
 
 mod app;
-mod braille;
 mod caduceus;
 mod config;
 mod control;
-mod graph;
 mod history;
 mod intel;
 mod logs;

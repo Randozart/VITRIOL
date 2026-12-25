@@ -28,6 +28,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -46,6 +47,7 @@ class UpstreamConfig:
     name: str
     url: str
     priority: int = 0
+    slot_save_dir: str = ""
 
     @property
     def host(self) -> str:
@@ -67,6 +69,9 @@ class RouterConfig:
     affinity_state_file: str = ""
     max_sessions: int = 256
     spill_max_tokens: int = 16384
+    kv_port: bool = False
+    kv_port_timeout_ms: int = 5000
+    kv_port_max_bytes: int = 4294967296
     log_file: str = ""
     upstreams: list[UpstreamConfig] = dataclasses.field(default_factory=list)
 
@@ -83,6 +88,7 @@ def load_config(path: str, port_override: Optional[int] = None) -> RouterConfig:
             name=str(u.get("name") or f"up{idx}"),
             url=str(u["url"]).rstrip("/"),
             priority=int(u.get("priority", idx)),
+            slot_save_dir=str(u.get("slot_save_dir", "") or ""),
         )
         for idx, u in enumerate(data.get("upstream", []))
     ]
@@ -98,6 +104,9 @@ def load_config(path: str, port_override: Optional[int] = None) -> RouterConfig:
         affinity_state_file=str(r.get("affinity_state_file", "")),
         max_sessions=max(1, int(r.get("max_sessions", 256))),
         spill_max_tokens=max(0, int(r.get("spill_max_tokens", 16384))),
+        kv_port=bool(r.get("kv_port", False)),
+        kv_port_timeout_ms=max(50, int(r.get("kv_port_timeout_ms", 5000))),
+        kv_port_max_bytes=max(0, int(r.get("kv_port_max_bytes", 4294967296))),
         log_file=str(log_cfg.get("file", "")),
         upstreams=ups,
     )
@@ -343,8 +352,11 @@ class UpstreamView:
 class Decision:
     upstream: str
     slot: int
-    reason: str  # affinity | free-fast | spill | queue
+    reason: str  # affinity | free-fast | spill | queue | explicit
     affinity: bool
+    overflow: bool = False
+    preferred: Optional[tuple[str, int]] = None
+    kv_port: str = ""
 
 
 def _slot_ids(view: UpstreamView) -> Optional[set[int]]:
@@ -389,51 +401,69 @@ def choose_route(
     ttl_s: float,
     spill_max_tokens: int,
     active_ttl_s: Optional[float] = None,
+    placements: Optional[Mapping[str, tuple[str, int, float]]] = None,
 ) -> Optional[Decision]:
     """Pure routing decision (plan I3-I5). None = no upstream healthy."""
     if active_ttl_s is None:
         active_ttl_s = ttl_s
     by_name = {v.name: v for v in views}
+    preferred_keep: Optional[tuple[str, int]] = None
 
-    # 1. affinity: stick to the session's (upstream, slot) while healthy
+    # 1. affinity: stick to the preferred (upstream, slot) unless the preferred
+    # card is completely busy while another card has an idle slot; then route
+    # overflow elsewhere while keeping the preferred placement intact.
     if session is not None:
         entry = affinity.get(session)
         if entry is not None:
             name, slot, last_used = entry
             view = by_name.get(name)
             ids = _slot_ids(view) if view is not None else None
-            if (
-                view is not None
-                and view.up
-                and (now - last_used) <= ttl_s
-                and (ids is None or slot in ids)
-            ):
-                # Keep sticky affinity unless the pinned card is completely
-                # busy while another card has an idle slot; then fall through
-                # to spread/spill so a session cannot pin all traffic to one
-                # card after an engine-restart failover.
-                if not (
-                    _upstream_full(view)
-                    and _has_other_free_upstream(views, name)
-                ):
-                    return Decision(name, slot, "affinity", True)
+            if view is not None and (now - last_used) <= ttl_s:
+                if not view.up:
+                    preferred_keep = (name, slot)
+                elif ids is None or slot in ids:
+                    if not (_upstream_full(view) and _has_other_free_upstream(views, name)):
+                        return Decision(name, slot, "affinity", True)
+                    preferred_keep = (name, slot)
 
     ordered = sorted(views, key=lambda v: (v.priority, v.name))
     any_higher_up = [v for v in ordered if v.up]
     reserved = _reserved_counts(affinity, now, active_ttl_s)
 
-    # 2. new session: spread across cards by fewest active sessions (ties by
-    # priority), then pick the cheapest-eviction free slot on that upstream
+    def _reason(view: UpstreamView) -> str:
+        return "free-fast" if view.priority == 0 else "spill"
+
+    # 1b. reuse active overflow placement while preferred stays unavailable
+    if session is not None and preferred_keep is not None and placements is not None:
+        placement = placements.get(session)
+        if placement is not None:
+            pname, pslot, _ = placement
+            pview = by_name.get(pname)
+            if (
+                pview is not None
+                and pview.up
+                and pview.name != preferred_keep[0]
+                and any(
+                    int(s.get("id", i)) == pslot and not s.get("is_processing")
+                    for i, s in enumerate(pview.slots)
+                )
+            ):
+                return Decision(
+                    pname,
+                    pslot,
+                    _reason(pview),
+                    False,
+                    overflow=True,
+                    preferred=preferred_keep,
+                )
+
+    # 2. new session or overflow: spread across cards by fewest active sessions
+    # (ties by priority), then pick the cheapest-eviction free slot.
     eligible: list[tuple[UpstreamView, list[dict]]] = []
     for view in ordered:
         if not view.up:
             continue
         if view.priority >= 1 and est_tokens > spill_max_tokens:
-            # block a cold spill only while a faster upstream is completely idle
-            # (no processing slots): it can take the prompt without contention.
-            # Once the fast card has an active session or no free slot, allow
-            # the capped card so the 2+2 slots actually spread instead of
-            # contending or queueing while the other card idles.
             faster_idle = any(
                 o.up
                 and o.priority < view.priority
@@ -462,10 +492,20 @@ def choose_route(
         )
         slot = int(pick.get("id", 0))
         return Decision(
-            view.name, slot, "free-fast" if view.priority == 0 else "spill", False
+            view.name,
+            slot,
+            _reason(view),
+            False,
+            overflow=preferred_keep is not None,
+            preferred=preferred_keep,
         )
 
-    # 3. everything busy: queue on the highest-priority healthy upstream (LRU slot)
+    # 3. everything busy: queue on the pinned preferred card if healthy, else
+    # on the highest-priority healthy upstream (LRU slot).
+    if preferred_keep is not None:
+        pview = by_name.get(preferred_keep[0])
+        if pview is not None and pview.up:
+            return Decision(pview.name, preferred_keep[1], "affinity", True)
     if not any_higher_up:
         return None
     view = any_higher_up[0]
@@ -480,8 +520,14 @@ def choose_route(
         slot = int(pick.get("id", 0))
     else:
         slot = 0
-    return Decision(view.name, slot, "queue", False)
-
+    return Decision(
+        view.name,
+        slot,
+        "queue",
+        False,
+        overflow=preferred_keep is not None,
+        preferred=preferred_keep,
+    )
 
 def merge_slots(views: list[UpstreamView]) -> list[dict]:
     """Merged /slots: global ids ordered by priority, upstream fields kept."""
@@ -659,6 +705,16 @@ def merge_metrics_per_upstream(scrapes: list[tuple[str, str]]) -> str:
 # ---------------------------------------------------------------------------
 
 
+@dataclasses.dataclass
+class SlotLease:
+    token: str
+    session: str
+    upstream: str
+    slot: int
+    expires_at: float
+    migration: bool = False
+
+
 class RouterState:
     def __init__(self, cfg: RouterConfig):
         self.cfg = cfg
@@ -667,9 +723,14 @@ class RouterState:
         self.slots: dict[str, list[dict]] = {u.name: [] for u in cfg.upstreams}
         self.last_ok: dict[str, float] = {u.name: 0.0 for u in cfg.upstreams}
         self.affinity: dict[str, tuple[str, int, float]] = {}
+        self.placements: dict[str, tuple[str, int, float]] = {}
         self.affinity_ttl_s = float(cfg.affinity_ttl_s or cfg.session_ttl_s)
-        self._affinity_saved_at = 0.0
         self.slot_assigned: dict[tuple[str, int], float] = {}
+        self.leases: dict[tuple[str, int], SlotLease] = {}
+        self._lease_tokens: dict[str, tuple[str, int]] = {}
+        self._lease_seq = 0
+        self.slot_owner: dict[tuple[str, int], str] = {}
+        self.kv_ports: dict[str, int] = {"ok": 0, "skip": 0, "fallback": 0}
         self.routed: dict[tuple[str, int], int] = collections.defaultdict(int)
         self.affinity_hits = 0
         self.spills = 0
@@ -705,42 +766,51 @@ class RouterState:
         names = {u.name for u in self.cfg.upstreams}
         now = time.time()
         loaded = 0
-        for key, val in raw.items():
-            if key == "__schema__":
-                continue
-            if not isinstance(key, str) or not isinstance(val, list) or len(val) != 3:
-                continue
-            name, slot, last_used = val
-            if name not in names:
-                continue
-            try:
-                slot_i = int(slot)
-                last_f = float(last_used)
-            except (TypeError, ValueError):
-                continue
-            if now - last_f > self.affinity_ttl_s:
-                continue
-            self.affinity[key] = (str(name), slot_i, last_f)
-            loaded += 1
+
+        def _load_map(entries: Any, dest: dict[str, tuple[str, int, float]]) -> int:
+            if not isinstance(entries, dict):
+                return 0
+            count = 0
+            for key, val in entries.items():
+                if not isinstance(key, str) or not isinstance(val, list) or len(val) != 3:
+                    continue
+                name, slot, last_used = val
+                if name not in names:
+                    continue
+                try:
+                    slot_i = int(slot)
+                    last_f = float(last_used)
+                except (TypeError, ValueError):
+                    continue
+                if now - last_f > self.affinity_ttl_s:
+                    continue
+                dest[key] = (str(name), slot_i, last_f)
+                count += 1
+            return count
+
+        loaded = _load_map(raw, self.affinity)
+        loaded += _load_map(raw.get("__placements__"), self.placements)
         if loaded:
-            print(f"vitriol-router: loaded {loaded} affinity session(s) from {path}", file=sys.stderr, flush=True)
+            print(f"vitriol-router: loaded {loaded} affinity/placement session(s) from {path}", file=sys.stderr, flush=True)
 
     def _save_affinity(self, force: bool = False) -> None:
+        """Persist affinity + placements atomically; never debounce/drop writes."""
+        del force
         path = self.cfg.affinity_state_file
         if not path:
             return
-        now = time.time()
-        if not force and now - self._affinity_saved_at < 1.0:
-            return
-        payload = {"__schema__": 1}
+        payload: dict[str, Any] = {"__schema__": 1}
         payload.update({k: [v[0], v[1], v[2]] for k, v in self.affinity.items()})
+        if self.placements:
+            payload["__placements__"] = {
+                k: [v[0], v[1], v[2]] for k, v in self.placements.items()
+            }
         try:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             tmp = f"{path}.tmp.{os.getpid()}"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(payload, f, separators=(",", ":"))
             os.replace(tmp, path)
-            self._affinity_saved_at = now
         except Exception as exc:
             print(f"vitriol-router: failed to save affinity state {path}: {exc}", file=sys.stderr, flush=True)
 
@@ -802,19 +872,257 @@ class RouterState:
                 for u in self.cfg.upstreams
             ]
 
+    # -- leases / placement helpers --------------------------------------
+
+    def _new_lease_locked(
+        self, session: str, upstream: str, slot: int, migration: bool = False
+    ) -> str:
+        self._lease_seq += 1
+        token = f"{os.getpid()}-{self._lease_seq}-{time.time_ns()}"
+        self.leases[(upstream, slot)] = SlotLease(
+            token, session, upstream, slot, time.time() + 3600.0, migration
+        )
+        self._lease_tokens[token] = (upstream, slot)
+        return token
+
+    def release_lease(self, token: Optional[str]) -> bool:
+        if not token:
+            return False
+        with self.lock:
+            key = self._lease_tokens.pop(token, None)
+            if key is None:
+                return False
+            lease = self.leases.get(key)
+            if lease is not None and lease.token == token:
+                self.leases.pop(key, None)
+                return True
+            return False
+
+    def _leased_views_locked(self) -> list[UpstreamView]:
+        views: list[UpstreamView] = []
+        for u in self.cfg.upstreams:
+            slots: list[dict] = []
+            for i, slot in enumerate(self.slots[u.name]):
+                item = dict(slot)
+                sid = int(item.get("id", i))
+                if (u.name, sid) in self.leases:
+                    item["is_processing"] = True
+                    item["_leased"] = True
+                slots.append(item)
+            views.append(UpstreamView(u.name, u.priority, self.up[u.name], slots))
+        return views
+
+    def _upstream(self, name: str) -> Optional[UpstreamConfig]:
+        return next((u for u in self.cfg.upstreams if u.name == name), None)
+
+    @staticmethod
+    def _kv_identity(runtime: Any) -> Optional[tuple[Any, ...]]:
+        if not isinstance(runtime, dict):
+            return None
+        if runtime.get("schema") != 1 or runtime.get("ok") is not True:
+            return None
+        model = runtime.get("model") or {}
+        rt = runtime.get("runtime") or {}
+        return (
+            model.get("file"),
+            model.get("desc"),
+            model.get("size_bytes"),
+            model.get("n_params"),
+            rt.get("cache_type_k"),
+            rt.get("cache_type_v"),
+            bool(rt.get("flash_attn")),
+            rt.get("slot_window"),
+        )
+
+    def _http_json(
+        self, up: UpstreamConfig, method: str, path: str, payload: Any, timeout: float
+    ) -> tuple[bool, Any]:
+        conn = http.client.HTTPConnection(up.host, up.port, timeout=timeout)
+        try:
+            body = json.dumps(payload).encode("utf-8") if payload is not None else None
+            headers = {"Accept-Encoding": "identity"}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                headers["Content-Length"] = str(len(body))
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            conn.close()
+            if resp.status != 200:
+                return False, f"http_{resp.status}"
+            try:
+                return True, json.loads(raw.decode("utf-8", "replace"))
+            except Exception:
+                return False, "bad_json"
+        except Exception as exc:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return False, type(exc).__name__
+
+    def _runtime_identity(self, up: UpstreamConfig) -> Optional[tuple[Any, ...]]:
+        ok, data = self._http_json(
+            up, "GET", "/runtime", None, min(2.0, self.cfg.kv_port_timeout_ms / 1000.0)
+        )
+        return self._kv_identity(data) if ok else None
+
+    def _live_slots(self, up: UpstreamConfig) -> Optional[list[dict]]:
+        return self._fetch_slots(up, timeout=min(2.0, self.cfg.kv_port_timeout_ms / 1000.0))
+
+    def _xfer_name(
+        self, src: str, src_slot: int, dst: str, dst_slot: int
+    ) -> str:
+        safe = lambda value: re.sub(r"[^A-Za-z0-9._-]", "_", value)
+        return f"router-xfer-{safe(src)}-s{src_slot}-to-{safe(dst)}-s{dst_slot}.bin"
+
+    @staticmethod
+    def _find_slot(slots: list[dict], slot_id: int) -> Optional[dict]:
+        for i, slot in enumerate(slots):
+            if int(slot.get("id", i)) == slot_id:
+                return slot
+        return None
+
+    def _kv_port_result(self, result: str) -> str:
+        bucket = result.split(":", 1)[0]
+        if bucket in self.kv_ports:
+            self.kv_ports[bucket] += 1
+        return result
+
+    def try_kv_port(
+        self,
+        session: str,
+        decision: Decision,
+        source_lease_token: Optional[str],
+        source_key: Optional[tuple[str, int]],
+    ) -> str:
+        """Best-effort slot KV transfer from previous placement to decision slot."""
+        result = "skip:none"
+        try:
+            if not self.cfg.kv_port:
+                result = "skip:disabled"
+                return result
+            if decision.reason == "explicit" or source_key is None:
+                result = "skip:none"
+                return result
+            dst_key = (decision.upstream, decision.slot)
+            if source_key == dst_key:
+                result = "skip:same"
+                return result
+            src_up = self._upstream(source_key[0])
+            dst_up = self._upstream(decision.upstream)
+            if src_up is None or dst_up is None:
+                result = "skip:upstream"
+                return result
+            src_dir, dst_dir = src_up.slot_save_dir, dst_up.slot_save_dir
+            if not src_dir or not dst_dir or not os.path.isdir(src_dir) or not os.path.isdir(dst_dir):
+                result = "skip:dirs"
+                return result
+            src_id = self._runtime_identity(src_up)
+            dst_id = self._runtime_identity(dst_up)
+            if src_id is None or dst_id is None or src_id != dst_id:
+                result = "skip:identity"
+                return result
+            src_slots = self._live_slots(src_up)
+            dst_slots = self._live_slots(dst_up)
+            if src_slots is None or dst_slots is None:
+                result = "skip:slots"
+                return result
+            src_slot = self._find_slot(src_slots, source_key[1])
+            dst_slot = self._find_slot(dst_slots, decision.slot)
+            if src_slot is None or dst_slot is None:
+                result = "skip:slot_missing"
+                return result
+            if src_slot.get("is_processing") or dst_slot.get("is_processing"):
+                result = "skip:busy"
+                return result
+            if int(src_slot.get("n_prompt_tokens") or 0) <= 0:
+                result = "skip:empty"
+                return result
+            timeout_s = self.cfg.kv_port_timeout_ms / 1000.0
+            name = self._xfer_name(
+                source_key[0], source_key[1], decision.upstream, decision.slot
+            )
+            ok, saved = self._http_json(
+                src_up,
+                "POST",
+                f"/slots/{source_key[1]}?action=save",
+                {"filename": name},
+                timeout_s,
+            )
+            if not ok or not isinstance(saved, dict):
+                result = f"fallback:save_{saved}"
+                return result
+            n_bytes = int(saved.get("n_bytes") or 0)
+            if n_bytes <= 0 or (
+                self.cfg.kv_port_max_bytes > 0 and n_bytes > self.cfg.kv_port_max_bytes
+            ):
+                result = "fallback:size"
+                return result
+            src_path = os.path.join(src_dir, name)
+            dst_path = os.path.join(dst_dir, name)
+            if not os.path.isfile(src_path):
+                result = "fallback:missing_file"
+                return result
+            try:
+                size = os.path.getsize(src_path)
+                free = shutil.disk_usage(dst_dir).free
+            except OSError:
+                result = "fallback:stat"
+                return result
+            if size <= 0 or size > self.cfg.kv_port_max_bytes or free < size + 64 * 1024 * 1024:
+                result = "fallback:budget"
+                return result
+            tmp = f"{dst_path}.tmp.{os.getpid()}"
+            shutil.copyfile(src_path, tmp)
+            os.replace(tmp, dst_path)
+            src_ring = src_path + ".ckptring"
+            dst_ring = dst_path + ".ckptring"
+            if os.path.isfile(src_ring):
+                ring_tmp = f"{dst_ring}.tmp.{os.getpid()}"
+                shutil.copyfile(src_ring, ring_tmp)
+                os.replace(ring_tmp, dst_ring)
+            else:
+                try:
+                    if os.path.isfile(dst_ring):
+                        os.remove(dst_ring)
+                except OSError:
+                    pass
+            ok, restored = self._http_json(
+                dst_up,
+                "POST",
+                f"/slots/{decision.slot}?action=restore",
+                {"filename": name},
+                timeout_s,
+            )
+            if not ok or not isinstance(restored, dict) or int(restored.get("n_tokens") or 0) <= 0:
+                result = f"fallback:restore_{restored}"
+                return result
+            result = "ok"
+            return result
+        except Exception as exc:
+            result = f"fallback:{type(exc).__name__}"
+            return result
+        finally:
+            self.release_lease(source_lease_token)
+            with self.lock:
+                self._kv_port_result(result)
+            if result == "ok" or result.startswith("fallback"):
+                print(
+                    f"vitriol-router: kv port {source_key} -> "
+                    f"{decision.upstream}:{decision.slot} {result}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
     # -- routing ---------------------------------------------------------
 
     def route_completion(
         self, key: str, est_tokens: int, explicit_global: Optional[int]
-    ) -> Optional[tuple[UpstreamConfig, int, Decision]]:
+    ) -> Optional[tuple[UpstreamConfig, int, Decision, Optional[str], Optional[str], Optional[tuple[str, int]]]]:
         now = time.time()
         with self.lock:
-            views = [
-                UpstreamView(
-                    u.name, u.priority, self.up[u.name], list(self.slots[u.name])
-                )
-                for u in self.cfg.upstreams
-            ]
+            views = self._leased_views_locked()
             # lazily probe when everything looks down (fast recovery)
             if not any(v.up for v in views):
                 pass
@@ -842,6 +1150,7 @@ class RouterState:
                     self.affinity_ttl_s,
                     self.cfg.spill_max_tokens,
                     float(self.cfg.session_ttl_s),
+                    placements=self.placements,
                 )
                 if chosen is not None and explicit_global is None:
                     # was this an affinity hit or a failover?
@@ -863,45 +1172,93 @@ class RouterState:
             elif chosen.reason == "spill":
                 self.spills += 1
 
-            self.affinity[key] = (chosen.upstream, chosen.slot, now)
+            prev_placement = self.placements.get(key)
+            kv_source: Optional[tuple[str, int]] = None
+            if chosen.reason != "explicit" and prev_placement is not None:
+                pu, ps, _ = prev_placement
+                if (pu, ps) != (chosen.upstream, chosen.slot):
+                    if self.slot_owner.get((pu, ps)) == key:
+                        kv_source = (pu, ps)
+            if prev_placement is not None:
+                pu, ps, _ = prev_placement
+                if (pu, ps) != (chosen.upstream, chosen.slot) and self.slot_owner.get((pu, ps)) == key:
+                    self.slot_owner.pop((pu, ps), None)
+
+            if chosen.reason == "explicit":
+                self.affinity[key] = (chosen.upstream, chosen.slot, now)
+            elif chosen.overflow and chosen.preferred is not None:
+                self.affinity[key] = (chosen.preferred[0], chosen.preferred[1], now)
+            else:
+                self.affinity[key] = (chosen.upstream, chosen.slot, now)
+            self.placements[key] = (chosen.upstream, chosen.slot, now)
+            self.slot_owner[(chosen.upstream, chosen.slot)] = key
             self.slot_assigned[(chosen.upstream, chosen.slot)] = now
             self.routed[(chosen.upstream, chosen.slot)] += 1
+            lease_token: Optional[str] = None
+            if explicit_global is not None:
+                if (chosen.upstream, chosen.slot) not in self.leases:
+                    lease_token = self._new_lease_locked(
+                        key, chosen.upstream, chosen.slot
+                    )
+            else:
+                lease_token = self._new_lease_locked(
+                    key, chosen.upstream, chosen.slot
+                )
+            source_lease_token: Optional[str] = None
+            if kv_source is not None:
+                if kv_source in self.leases:
+                    kv_source = None
+                else:
+                    source_lease_token = self._new_lease_locked(
+                        key, kv_source[0], kv_source[1], migration=True
+                    )
             self._evict_sessions_locked(now)
             self._save_affinity()
 
             up = next(u for u in self.cfg.upstreams if u.name == chosen.upstream)
-            self._record_decision_locked(chosen, key, est_tokens)
-            return up, chosen.slot, chosen
+            return up, chosen.slot, chosen, lease_token, source_lease_token, kv_source
 
     def _evict_sessions_locked(self, now: float) -> None:
         ttl = self.affinity_ttl_s
         expired = [k for k, (_, _, last) in self.affinity.items() if now - last > ttl]
         for k in expired:
             self.affinity.pop(k, None)
+            self.placements.pop(k, None)
         while len(self.affinity) > self.cfg.max_sessions:
             oldest = min(self.affinity.items(), key=lambda kv: kv[1][2])[0]
             self.affinity.pop(oldest, None)
-
-    def _record_decision_locked(self, d: Decision, key: str, est_tokens: int) -> None:
-        rec = {
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "session": key[:40],
-            "upstream": d.upstream,
-            "slot": d.slot,
-            "reason": d.reason,
-            "est_tokens": est_tokens,
+            self.placements.pop(oldest, None)
+        self.slot_owner = {
+            sock: owner for sock, owner in self.slot_owner.items() if owner in self.affinity
         }
-        self.decisions.append(rec)
-        if self.cfg.log_file:
-            try:
-                with self._log_lock:
-                    os.makedirs(
-                        os.path.dirname(self.cfg.log_file) or ".", exist_ok=True
-                    )
-                    with open(self.cfg.log_file, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec) + "\n")
-            except OSError:
-                pass
+
+    def record_decision(
+        self, d: Decision, key: str, est_tokens: int, kv_port: str = ""
+    ) -> None:
+        with self.lock:
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "session": key[:40],
+                "upstream": d.upstream,
+                "slot": d.slot,
+                "reason": d.reason,
+                "est_tokens": est_tokens,
+                "overflow": bool(d.overflow),
+                "kv_port": kv_port,
+            }
+            if d.preferred is not None:
+                rec["preferred"] = [d.preferred[0], d.preferred[1]]
+            self.decisions.append(rec)
+            if self.cfg.log_file:
+                try:
+                    with self._log_lock:
+                        os.makedirs(
+                            os.path.dirname(self.cfg.log_file) or ".", exist_ok=True
+                        )
+                        with open(self.cfg.log_file, "a", encoding="utf-8") as f:
+                            f.write(json.dumps(rec) + "\n")
+                except OSError:
+                    pass
 
     def note_proxy(self, method: str, path: str, upstream: str, body_len: int) -> None:
         """Record a non-completion proxied request (diagnostics, bounded)."""
@@ -942,12 +1299,15 @@ class RouterState:
                     "affinity_ttl_s": self.affinity_ttl_s,
                     "affinity_state_file": self.cfg.affinity_state_file,
                     "max": self.cfg.max_sessions,
+                    "placements": len(self.placements),
+                    "leases": len(self.leases),
                 },
                 "counters": {
                     "routed": {f"{u}:{s}": n for (u, s), n in self.routed.items()},
                     "affinity_hits": self.affinity_hits,
                     "spills": self.spills,
                     "failovers": self.failovers,
+                    "kv_ports": dict(self.kv_ports),
                 },
                 "recent": list(self.decisions),
                 "proxy_recent": list(self.proxy_recent),
@@ -974,6 +1334,13 @@ class RouterState:
             lines.append(f"vitriol_router_spills_total {self.spills}")
             lines.append("# TYPE vitriol_router_failovers_total counter")
             lines.append(f"vitriol_router_failovers_total {self.failovers}")
+            lines.append("# TYPE vitriol_router_kv_ports_total counter")
+            for bucket in ("ok", "skip", "fallback"):
+                lines.append(
+                    f'vitriol_router_kv_ports_total{{result="{bucket}"}} {self.kv_ports.get(bucket, 0)}'
+                )
+            lines.append("# TYPE vitriol_router_placements gauge")
+            lines.append(f"vitriol_router_placements {len(self.placements)}")
         return "\n".join(lines) + "\n"
 
     # -- aggregation -----------------------------------------------------
@@ -1247,12 +1614,30 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
         if route is None:
             self._send_error_json(502, "no upstream available")
             return
-        up, slot, _decision = route
-
-        obj["id_slot"] = slot
-        new_body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        target = path + (f"?{query}" if query else "")
-        self._proxy(up, "POST", target, new_body)
+        up, slot, decision, lease_token, source_lease_token, kv_source = route
+        kv_status = "skip:none"
+        try:
+            if (
+                decision.reason != "explicit"
+                and kv_source is not None
+                and obj.get("cache_prompt") is not False
+            ):
+                kv_status = self.state.try_kv_port(
+                    key, decision, source_lease_token, kv_source
+                )
+                source_lease_token = None
+            elif source_lease_token is not None:
+                self.state.release_lease(source_lease_token)
+                source_lease_token = None
+            decision.kv_port = kv_status
+            self.state.record_decision(decision, key, est, kv_status)
+            obj["id_slot"] = slot
+            new_body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            target = path + (f"?{query}" if query else "")
+            self._proxy(up, "POST", target, new_body)
+        finally:
+            self.state.release_lease(source_lease_token)
+            self.state.release_lease(lease_token)
 
     # -- raw streaming proxy ----------------------------------------------
 

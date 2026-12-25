@@ -109,14 +109,32 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
 - Affinity state file (`affinity_state_file`) is written atomically as
   `{"__schema__":1, "<session>":["upstream",slot,last_used], ...}`; the loader
   also accepts legacy bare mappings and ignores unknown schema versions.
-- Affinity spill policy (2026-12-25): sticky affinity normally wins while the
-  pinned upstream is healthy and its slot exists. If **all slots on the pinned
-  upstream are processing** and another healthy upstream has an idle slot, the
-  affinity entry yields and the request is routed/spilled to the idle card
-  (reason `spill` or `free-fast`) and the affinity mapping is updated to the
-  new slot. If every upstream is busy, the pinned upstream/slot is kept so the
-  queue stays on the session's cached card. This prevents an engine-reload
-  failover from pinning all sessions to one card while the other sits idle.
+- Preferred/overflow placement (2026-12-25): `affinity` is the session's
+  **preferred** `(upstream, slot)`. Normal affinity wins while the preferred
+  upstream is healthy and its slot exists. If **all slots on the preferred
+  upstream are processing** and another healthy upstream has an idle slot (or
+  the preferred upstream is down), the request overflows to the other card
+  (`reason` `spill`/`free-fast`, decision `overflow: true`, `preferred`
+  preserved) without overwriting preferred affinity. Active placement is kept
+  separately (`__placements__` in the affinity JSON; old loaders ignore the
+  extra map) so overflow turns reuse the same slot and return to preferred as
+  soon as it has capacity. If every upstream is busy, the preferred
+  upstream/slot owns the queue. In-flight slots are leased (`leases` count in
+  `/router/status`) so concurrent requests cannot choose or restore the same
+  slot; affinity/placement writes are persisted atomically on every route.
+- Optional opportunistic KV port (`kv_port = true` in `[router]`, per-upstream
+  `slot_save_dir`): on return/overflow moves the router live-checks source and
+  target slots idle, verifies matching `/runtime` schema-1 identity (`model`
+  file/desc/size/params, KV cache types, flash-attn, slot window), calls
+  `POST /slots/{src}?action=save`, copies the bounded
+  `router-xfer-<src>-s<slot>-to-<dst>-s<slot>.bin` (plus `.ckptring` sidecar)
+  atomically into the destination `slot_save_dir`, and calls
+  `POST /slots/{dst}?action=restore` before proxying with the target `id_slot`.
+  Any failure/timeout/busy slot/size budget/identity mismatch falls back to
+  normal fresh routing without failing the client; no reference checkpoints or
+  backups are touched. Counters: `vitriol_router_kv_ports_total{result}`,
+  status `counters.kv_ports`; decisions include `overflow`, `preferred`,
+  `kv_port`. Latest router tests: **49**.
 
 ## Configuration (`~/.vitriol/router.toml`)
 
@@ -132,16 +150,21 @@ affinity_ttl_s = 86400
 affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
 max_sessions = 256
 spill_max_tokens = 16384
+kv_port = true
+kv_port_timeout_ms = 5000
+kv_port_max_bytes = 4294967296
 
 [[upstream]]
 name = "gpu1"
 url = "http://127.0.0.1:8281"
 priority = 0
+slot_save_dir = "/scratch/kvtier-inkling2"
 
 [[upstream]]
 name = "gpu0"
 url = "http://127.0.0.1:8280"
 priority = 1
+slot_save_dir = "/scratch/kvtier-inkling2-gpu0"
 
 [log]
 file = "/home/randozart/.vitriol/router.log"
@@ -179,7 +202,7 @@ systemctl restart vitriol-server.service
 
 ## Tests
 
-- `python3 -m unittest scripts/test_vitriol_router.py -v` — 41 tests: pure
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 49 tests: pure
   policy (priority, spill, affinity, merge_slots/metrics, prefix hash, body
   session key) and HTTP integration with fake engines (id_slot injection per
   endpoint, SSE streaming, throttling/stickiness, failover, all-down 502, slot

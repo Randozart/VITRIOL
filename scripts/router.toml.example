@@ -17,15 +17,24 @@ max_sessions = 256
 affinity_ttl_s = 86400
 # affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
 
+# Optional opportunistic KV-cache port on preferred/overflow moves.
+# Disabled by default; requires both matching /runtime schema-1 engines and
+# explicit per-upstream slot_save_dir directories.
+kv_port = false
+kv_port_timeout_ms = 5000
+kv_port_max_bytes = 4294967296
+
 [[upstream]]
 name = "gpu1"
 url = "http://127.0.0.1:8281"
 priority = 0
+# slot_save_dir = "/scratch/kvtier-inkling2"
 
 [[upstream]]
 name = "gpu0"
 url = "http://127.0.0.1:8280"
 priority = 1
+# slot_save_dir = "/scratch/kvtier-inkling2-gpu0"
 
 # Fallback single split server (optional; priority/spill fields are inert with
 # one upstream):

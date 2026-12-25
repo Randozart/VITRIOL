@@ -297,13 +297,19 @@ Related hardening shipped 2026-12-24:
 GPU1 fast engine (`8281`, priority 0) and GPU0 SM-capped engine (`8280`,
 priority 1). Completion requests (`/v1/chat/completions`, `/v1/responses`,
 `/v1/completions`, `/completion` + the non-`/v1` engine aliases) get
-llama-server's `id_slot` injected: a session keeps its (upstream, slot)
-(affinity via session headers or a hash of the session head), new sessions
-take a free fast slot first, spill to GPU0 only when both fast slots are busy
-and the estimated prompt ≤ `spill_max_tokens`, and a busy pinned slot queues at
-the engine instead of migrating. Aggregates `/health`, `/slots` (global ids
-0..3 + `upstream`/`upstream_slot`), `/metrics`, `/props`, `/v1/models`;
-diagnostics at `GET /router/status` and `~/.vitriol/router.log`.
+llama-server's `id_slot` injected: a session keeps a preferred
+`(upstream, slot)` (affinity via session headers or a hash of the session
+head), new sessions spread 2+2 (fast first), preferred affinity is preserved
+across busy-card/down overflow (active placement tracked separately in
+`__placements__`), and the session returns to preferred when it has capacity.
+All-busy queues stay on the preferred card. Optional `kv_port = true` with
+per-upstream `slot_save_dir` opportunistically saves/copies/restores slot KV
+(plus `.ckptring`) across cards when `/runtime` schema-1 identities match and
+both slots are idle, falling back to fresh routing on any error/timeout;
+in-flight slots are leased during routing/migration. Aggregates `/health`,
+`/slots` (global ids 0..3 + `upstream`/`upstream_slot`), `/metrics`,
+`/metrics/per-upstream`, `/props`, `/v1/models`; diagnostics at
+`GET /router/status` and `~/.vitriol/router.log`.
 
 Deployment: GPU1 `[server] port = 8281`; `vitriol-autosave.service.d/router-port.conf`
 sets `VITRIOL_PORT=8281` (sidecar stays direct); Civilis gets

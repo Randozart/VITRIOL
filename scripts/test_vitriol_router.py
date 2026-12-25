@@ -82,6 +82,28 @@ class FakeEngine(ThreadingHTTPServer):
         self.tp = 200.0
         self.ts = 4.0
         self.rp = 0
+        self.slot_save_dir = ""
+        self.fail_save = False
+        self.fail_restore = False
+        self.has_ring = False
+        self.saved = []
+        self.restored = []
+        self.runtime = {
+            "schema": 1,
+            "ok": True,
+            "model": {
+                "file": "fake-model.gguf",
+                "desc": "inkling2 ?B F16",
+                "size_bytes": 123456789,
+                "n_params": 1000,
+            },
+            "runtime": {
+                "cache_type_k": "q4_0",
+                "cache_type_v": "q4_0",
+                "flash_attn": True,
+                "slot_window": 184320,
+            },
+        }
         super().__init__(("127.0.0.1", 0), FakeHandler)
 
     @property
@@ -148,6 +170,8 @@ class FakeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             self.close_connection = True
+        elif self.path == "/runtime":
+            self._json(200, self.eng.runtime)
         elif self.path == "/props":
             self._json(200, {"model_path": f"/fake/{self.eng.name}"})
         elif self.path == "/v1/models":
@@ -192,9 +216,71 @@ class FakeHandler(BaseHTTPRequestHandler):
                 },
             )
         elif self.path.startswith("/slots/"):
-            self._json(200, {"id_slot": self.path, "body": body})
+            self._fake_slot_action(body)
         else:
             self._json(200, {"ok": True})
+
+    def _fake_slot_action(self, body):
+        parsed = urllib.parse.urlsplit(self.path)
+        parts = parsed.path.strip("/").split("/")
+        try:
+            slot = int(parts[1])
+        except (IndexError, ValueError):
+            self._json(404, {"error": "slot"})
+            return
+        action = urllib.parse.parse_qs(parsed.query).get("action", [""])[0]
+        filename = (body or {}).get("filename", "") if isinstance(body, dict) else ""
+        slot_data = next(
+            (s for s in self.eng.slots if int(s.get("id", 0)) == slot), None
+        )
+        if action == "save":
+            if self.eng.fail_save or not self.eng.slot_save_dir or not filename:
+                self._json(500, {"error": "save failed"})
+                return
+            os.makedirs(self.eng.slot_save_dir, exist_ok=True)
+            raw = f"{self.eng.name}:{slot}:{self.eng.rp}:{time.time_ns()}".encode()
+            path = os.path.join(self.eng.slot_save_dir, filename)
+            with open(path, "wb") as f:
+                f.write(raw)
+            if self.eng.has_ring:
+                with open(path + ".ckptring", "wb") as f:
+                    f.write(b"ring:" + raw)
+            self.eng.saved.append((slot, filename, len(raw)))
+            self._json(
+                200,
+                {
+                    "id_slot": slot,
+                    "filename": filename,
+                    "is_save": True,
+                    "n_tokens": int((slot_data or {}).get("n_prompt_tokens") or 1),
+                    "n_bytes": len(raw),
+                    "t_ms": 1.0,
+                },
+            )
+            return
+        if action == "restore":
+            if self.eng.fail_restore or not self.eng.slot_save_dir or not filename:
+                self._json(500, {"error": "restore failed"})
+                return
+            path = os.path.join(self.eng.slot_save_dir, filename)
+            if not os.path.isfile(path):
+                self._json(400, {"error": "missing file"})
+                return
+            raw = pathlib.Path(path).read_bytes()
+            self.eng.restored.append((slot, filename, len(raw)))
+            self._json(
+                200,
+                {
+                    "id_slot": slot,
+                    "filename": filename,
+                    "is_save": False,
+                    "n_tokens": 1000,
+                    "n_bytes": len(raw),
+                    "t_ms": 1.0,
+                },
+            )
+            return
+        self._json(200, {"id_slot": self.path, "body": body})
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +292,14 @@ def make_router(engines, priorities=None, **cfg_kw):
     ups = []
     for i, eng in enumerate(engines):
         prio = priorities[i] if priorities else i
-        ups.append(vr.UpstreamConfig(name=eng.name, url=eng.url, priority=prio))
+        ups.append(
+            vr.UpstreamConfig(
+                name=eng.name,
+                url=eng.url,
+                priority=prio,
+                slot_save_dir=getattr(eng, "slot_save_dir", ""),
+            )
+        )
     cfg = vr.RouterConfig(
         host="127.0.0.1", port=0, probe_ms=60000, upstreams=ups, **cfg_kw
     )
@@ -636,6 +729,48 @@ class PurePolicyTests(unittest.TestCase):
             ("gpu1", 0, "free-fast", False),
         )
 
+    def test_affinity_overflow_preserves_preferred_and_reuses_placement(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 400},
+            ],
+            slow_slots=[
+                {"id": 0, "is_processing": False, "n_prompt_tokens": 300},
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 100},
+            ],
+        )
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        placements = {"s1": ("gpu0", 1, 15.0)}
+        d = vr.choose_route(
+            "s1", views, aff, {}, 20.0, 50000, 60, 10000, placements=placements
+        )
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity, d.overflow, d.preferred),
+            ("gpu0", 1, "spill", False, True, ("gpu1", 1)),
+        )
+
+    def test_affinity_returns_preferred_when_free(self):
+        views = self._views()
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        placements = {"s1": ("gpu0", 0, 15.0)}
+        d = vr.choose_route(
+            "s1", views, aff, {}, 20.0, 50000, 60, 10000, placements=placements
+        )
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason, d.affinity, d.overflow),
+            ("gpu1", 1, "affinity", True, False),
+        )
+
+    def test_down_preferred_is_overflow_keeps_preferred(self):
+        views = self._views(fast_up=False)
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        d = vr.choose_route("s1", views, aff, {}, 20.0, 100, 60, 10000)
+        self.assertEqual(
+            (d.upstream, d.reason, d.overflow, d.preferred),
+            ("gpu0", "spill", True, ("gpu1", 1)),
+        )
+
     def test_busy_slot_keeps_affinity(self):
         views = self._views(
             fast_slots=[
@@ -762,6 +897,88 @@ class PurePolicyTests(unittest.TestCase):
         self.assertIn('foo{upstream="gpu1",slot="0"} 2', labelled)
 
 
+class RouterStatePolicyTests(unittest.TestCase):
+    def _state(self):
+        ups = [
+            vr.UpstreamConfig("gpu1", "http://127.0.0.1:1", 0),
+            vr.UpstreamConfig("gpu0", "http://127.0.0.1:2", 1),
+        ]
+        cfg = vr.RouterConfig(
+            host="127.0.0.1",
+            port=0,
+            probe_ms=60000,
+            session_ttl_s=60,
+            affinity_ttl_s=3600,
+            upstreams=ups,
+        )
+        state = vr.RouterState(cfg)
+        state.up = {"gpu1": True, "gpu0": True}
+        state.slots = {
+            "gpu1": [
+                {"id": 0, "is_processing": False, "n_prompt_tokens": 0},
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 0},
+            ],
+            "gpu0": [
+                {"id": 0, "is_processing": False, "n_prompt_tokens": 0},
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 0},
+            ],
+        }
+        return state
+
+    def test_overflow_keeps_preferred_and_lease_marks_slot_busy(self):
+        state = self._state()
+        route = state.route_completion("s1", 100, None)
+        self.assertEqual(route[2].upstream, "gpu1")
+        lease1 = route[3]
+        self.assertIn(("gpu1", 0), state.leases)
+        # A second request must not take the leased slot.
+        state.slots["gpu1"][0]["is_processing"] = True
+        state.slots["gpu1"][1]["is_processing"] = True
+        state.slots["gpu0"][1]["is_processing"] = True
+        route2 = state.route_completion("s1", 100, None)
+        self.assertEqual((route2[2].upstream, route2[2].slot), ("gpu0", 0))
+        self.assertTrue(route2[2].overflow)
+        self.assertEqual(state.affinity["s1"][:2], ("gpu1", 0))
+        self.assertEqual(state.placements["s1"][:2], ("gpu0", 0))
+        state.release_lease(lease1)
+        state.release_lease(route2[3])
+        state.release_lease(route2[4])
+
+    def test_rapid_affinity_writes_and_placements_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "affinity.json")
+            ups = [
+                vr.UpstreamConfig("gpu1", "http://127.0.0.1:1", 0),
+                vr.UpstreamConfig("gpu0", "http://127.0.0.1:2", 1),
+            ]
+            cfg = vr.RouterConfig(
+                host="127.0.0.1",
+                port=0,
+                probe_ms=60000,
+                affinity_state_file=path,
+                upstreams=ups,
+            )
+            state = vr.RouterState(cfg)
+            now = time.time()
+            state.affinity["a"] = ("gpu1", 0, now)
+            state.placements["a"] = ("gpu0", 1, now)
+            state._save_affinity()
+            state.affinity["b"] = ("gpu0", 0, now)
+            state._save_affinity()
+            with open(path) as f:
+                raw = json.load(f)
+            self.assertIn("a", raw)
+            self.assertIn("b", raw)
+            self.assertEqual(raw["__placements__"]["a"], ["gpu0", 1, now])
+            loaded = vr.RouterState(cfg)
+            self.assertEqual(loaded.affinity["a"][:2], ("gpu1", 0))
+            self.assertEqual(loaded.placements["a"][:2], ("gpu0", 1))
+            # legacy bare mapping + unknown schema remain handled
+            with open(path, "w") as f:
+                json.dump({"legacy": ["gpu0", 0, now]}, f)
+            self.assertEqual(vr.RouterState(cfg).affinity["legacy"][:2], ("gpu0", 0))
+
+
 class HttpIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.fast = FakeEngine("gpu1").start()
@@ -772,6 +989,137 @@ class HttpIntegrationTests(unittest.TestCase):
         for s in self.servers:
             s.shutdown()
             s.server_close()
+
+    def _router(self, engines, priorities=None, **kw):
+        server, base = make_router(engines, priorities, **kw)
+        self.servers.append(server)
+        return server, base
+
+    def _kv_dirs(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        fast_dir = os.path.join(td.name, "gpu1")
+        slow_dir = os.path.join(td.name, "gpu0")
+        os.makedirs(fast_dir)
+        os.makedirs(slow_dir)
+        self.fast.slot_save_dir = fast_dir
+        self.slow.slot_save_dir = slow_dir
+        return fast_dir, slow_dir
+
+    def test_kv_port_on_return_to_preferred_copies_state_and_ring(self):
+        fast_dir, slow_dir = self._kv_dirs()
+        self.slow.has_ring = True
+        server, base = self._router([self.fast, self.slow], kv_port=True)
+        # first request: session A -> gpu1 slot 0
+        st, _ = http_post(
+            base + "/v1/chat/completions", chat_req("A"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        src_slot = server.router_state.placements["hdr:A"][1]
+        self.assertEqual(src_slot, 0)
+        self.fast.slots[src_slot]["n_prompt_tokens"] = 5000
+        # force overflow: gpu1 full, gpu0 free
+        self.fast.slots[0]["is_processing"] = True
+        self.fast.slots[1]["is_processing"] = True
+        server.router_state.probe_once()
+        st, _ = http_post(
+            base + "/v1/chat/completions", chat_req("A2"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(server.router_state.affinity["hdr:A"][:2], ("gpu1", 0))
+        overflow_slot = server.router_state.placements["hdr:A"][1]
+        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu0", overflow_slot))
+        self.assertEqual(len(self.fast.requests), 1)
+        self.assertEqual(len(self.slow.requests), 1)
+        # gpu1 frees: session returns to preferred and ports KV gpu0 -> gpu1
+        self.fast.slots[0]["is_processing"] = False
+        self.fast.slots[1]["is_processing"] = False
+        self.slow.slots[overflow_slot]["n_prompt_tokens"] = 5000
+        server.router_state.probe_once()
+        st, _ = http_post(
+            base + "/v1/chat/completions", chat_req("A3"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu1", 0))
+        self.assertTrue(self.slow.saved, "expected gpu0 save before migration")
+        self.assertTrue(self.fast.restored, "expected gpu1 restore after migration")
+        self.assertEqual(self.fast.restored[-1][0], 0)
+        self.assertTrue(
+            any(name.endswith(".ckptring") for name in os.listdir(fast_dir))
+        )
+        self.assertEqual(server.router_state.kv_ports["ok"], 1)
+        status = json.loads(http_get(base + "/router/status")[1])
+        self.assertEqual(status["counters"]["kv_ports"]["ok"], 1)
+        self.assertGreaterEqual(status["sessions"]["placements"], 1)
+
+    def test_kv_port_fallbacks_never_fail_request(self):
+        self._kv_dirs()
+        self.fast.fail_restore = True
+        server, base = self._router([self.fast, self.slow], kv_port=True)
+        for sid, text in (("A", "one"), ("A", "two"), ("A", "three")):
+            st, _ = http_post(
+                base + "/v1/chat/completions",
+                chat_req(text),
+                headers={"x-session-id": sid},
+            )
+            self.assertEqual(st, 200)
+        src_slot = server.router_state.placements["hdr:A"][1]
+        self.fast.slots[src_slot]["n_prompt_tokens"] = 5000
+        # force overflow then return with restore failure
+        self.fast.slots[0]["is_processing"] = True
+        self.fast.slots[1]["is_processing"] = True
+        server.router_state.probe_once()
+        st, _ = http_post(
+            base + "/v1/chat/completions", chat_req("spill"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        overflow_slot = server.router_state.placements["hdr:A"][1]
+        self.fast.slots[0]["is_processing"] = False
+        self.fast.slots[1]["is_processing"] = False
+        self.slow.slots[overflow_slot]["n_prompt_tokens"] = 5000
+        server.router_state.probe_once()
+        st, raw = http_post(
+            base + "/v1/chat/completions", chat_req("return"), headers={"x-session-id": "A"}
+        )
+        self.assertEqual(st, 200)
+        self.assertIn(b"ok from gpu1", raw)
+        self.assertGreaterEqual(server.router_state.kv_ports["fallback"], 1, str(list(server.router_state.decisions)[-4:]))
+
+    def test_kv_port_identity_mismatch_and_disabled_skip(self):
+        self._kv_dirs()
+        self.fast.runtime["model"]["file"] = "other.gguf"
+        server, base = self._router([self.fast, self.slow], kv_port=True)
+        st, _ = http_post(
+            base + "/v1/chat/completions",
+            chat_req("a"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        src_slot = server.router_state.placements["hdr:A"][1]
+        self.fast.slots[src_slot]["n_prompt_tokens"] = 5000
+        self.fast.slots[0]["is_processing"] = True
+        self.fast.slots[1]["is_processing"] = True
+        server.router_state.probe_once()
+        st, _ = http_post(
+            base + "/v1/chat/completions",
+            chat_req("b"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        overflow_slot = server.router_state.placements["hdr:A"][1]
+        self.fast.slots[0]["is_processing"] = False
+        self.fast.slots[1]["is_processing"] = False
+        self.slow.slots[overflow_slot]["n_prompt_tokens"] = 5000
+        server.router_state.probe_once()
+        st, _ = http_post(
+            base + "/v1/chat/completions",
+            chat_req("c"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(server.router_state.kv_ports["ok"], 0)
+        self.assertTrue(self.fast.restored == [])
+        self.assertEqual(server.router_state.kv_ports["skip"] >= 1, True)
 
     def _router(self, engines, priorities=None, **kw):
         server, base = make_router(engines, priorities, **kw)

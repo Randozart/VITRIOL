@@ -90,6 +90,21 @@ Pure VRAM KV cache. Maximum generation speed, minimum context window. Default fo
 
 ---
 
+## Per-slot progress-log cadence (env only, default: throttled)
+
+The engine still emits the same `prompt processing, n_tokens = …` and `n_gen = …, tg = …, tg_3s = …` timing lines (TUI gauges, request metrics and Officina's decode widget parse them); only the cadence is throttled so a long prefill/decode no longer floods the log.
+
+| env | default | meaning |
+|---|---:|---|
+| `VITRIOL_LOG_PP_INTERVAL_MS` | `5000` | minimum spacing between `prompt processing` lines; `0` emits every iteration (legacy) |
+| `VITRIOL_LOG_PP_STEP` | `0.10` | emit when prompt progress advances by at least this fraction; `0` disables the step trigger |
+| `VITRIOL_LOG_TG_INTERVAL_MS` | `5000` | minimum spacing between `n_gen = …` decode lines (still only after `n_gen ≥ 100`); `0` emits every token |
+| `VITRIOL_LOG_TIMING_MODE` | `throttled` | `full` restores the legacy cadence (every prompt iteration + 3 s decode lines) |
+
+The final `prompt processing` line (progress `1.00`), the completion lines (`prompt eval time =`, `eval time =`, `total time =`, `graphs reused =`), `draft acceptance` and checkpoint lines are never throttled. The first prompt line of a request is always emitted once prompt time ≥ 3 s. Values are read once at process start.
+
+---
+
 ## `vitriol config` TUI settings
 
 Accessed via `vitriol config` at the terminal. All settings are persisted to `~/.vitriol/config` in INI-style format.

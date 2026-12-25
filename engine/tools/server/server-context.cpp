@@ -15,6 +15,7 @@
 #include "server-schema.h"
 #include "server-stream.h"
 #include "server-task.h"
+#include "slot-log.h"
 #include "speculative.h"
 
 #include <sys/stat.h>
@@ -39,6 +40,14 @@
 #endif
 
 constexpr int HTTP_POLLING_SECONDS = 1;
+
+// Per-slot telemetry-line cadence knobs (plan 1410 W1): read once from env.
+static const vitriol_slot_log_knobs & slot_log_knobs() {
+    static const vitriol_slot_log_knobs k =
+        vitriol_slot_log_knobs_from_env(getenv("VITRIOL_LOG_PP_INTERVAL_MS"), getenv("VITRIOL_LOG_PP_STEP"),
+                                        getenv("VITRIOL_LOG_TG_INTERVAL_MS"), getenv("VITRIOL_LOG_TIMING_MODE"));
+    return k;
+}
 
 // VITRIOL stack-pull S1: CUDA-graph capture accounting. Weak symbol: null
 // with backend-DL or CPU-only builds, resolved from libggml-cuda otherwise.
@@ -389,6 +398,8 @@ struct server_slot {
     // this is for printing timings with slot progress, not part of metrics
     int64_t t_print_last = 0;
     int32_t n_gen_last   = 0;
+    int64_t t_pp_last    = 0;
+    double  pp_last_pct  = -1.0;
 
     // VITRIOL stack-pull S1: per-request latency sampling
     int64_t t_gen_prev = 0;  // last update_gen_last tick, feeds the ITL histogram
@@ -429,6 +440,9 @@ struct server_slot {
         n_verify_hist_len = 0;
 
         n_predict_max = -1;
+
+        t_pp_last   = 0;
+        pp_last_pct = -1.0;
 
         llama_set_sampler(ctx_tgt, id, nullptr);
 
@@ -652,9 +666,10 @@ struct server_slot {
             return;
         }
 
-        const int64_t t_now = ggml_time_us();
+        const int64_t t_now       = ggml_time_us();
+        const int64_t interval_us = slot_log_knobs().tg_interval_us;
 
-        if (t_now - t_print_last < 3 * 1000 * 1000) {
+        if (interval_us > 0 && t_now - t_print_last < interval_us) {
             return;
         }
 
@@ -668,7 +683,7 @@ struct server_slot {
                 n_gen_second_win);
     }
 
-    void print_timings_pp() const {
+    void print_timings_pp(bool force_final = false) {
         const double t_prompt_total = stats.t_prompt_ms();
 
         if (t_prompt_total < 3000.0) {
@@ -676,7 +691,21 @@ struct server_slot {
         }
 
         const double n_prompt_second = stats.n_prompt_tps();
-        const double f_progress      = task->n_tokens() > 0 ? (double) prompt.n_tokens() / task->n_tokens() : 0.0;
+        double       f_progress      = task->n_tokens() > 0 ? (double) prompt.n_tokens() / task->n_tokens() : 0.0;
+        if (force_final) {
+            f_progress = 1.0;
+        }
+
+        const int64_t t_now = ggml_time_us();
+        const auto &  k     = slot_log_knobs();
+
+        if (!force_final &&
+            !vitriol_slot_log_should_emit(t_now, t_pp_last, f_progress, pp_last_pct, k.pp_interval_us, k.pp_step)) {
+            return;
+        }
+
+        t_pp_last   = t_now;
+        pp_last_pct = f_progress;
 
         SLT_INF(*this, "prompt processing, n_tokens = %6d, progress = %.2f, t = %6.2f s / %.2f tokens per second\n",
                 (int) stats.n_prompt_processed, f_progress, t_prompt_total / 1e3, n_prompt_second);
@@ -3664,6 +3693,8 @@ struct server_context_impl {
                     // TODO: maybe move branch to outside of this loop in the future
                     if (slot.state == SLOT_STATE_STARTED) {
                         slot.stats.update_prompt_start();
+                        slot.t_pp_last   = 0;
+                        slot.pp_last_pct = -1.0;
 
                         slot.state = SLOT_STATE_PROCESSING_PROMPT;
 
@@ -4490,6 +4521,7 @@ struct server_context_impl {
 
                 // prompt evaluated for next-token prediction
                 slot.state = SLOT_STATE_GENERATING;
+                slot.print_timings_pp(true);
 
                 if (slot.can_speculate()) {
                     slot.spec_draft_off =

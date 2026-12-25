@@ -4456,7 +4456,6 @@ struct server_context_impl {
 
                     const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
 
-                    const bool is_user_start        = spans.is_user_start(n_tokens_start);
                     const bool is_last_user_message = n_tokens_start == last_user_pos;
 
                     // entire prompt has been processed
@@ -4473,11 +4472,9 @@ struct server_context_impl {
 
                         slot.init_sampler();
                     } else {
-                        // skip ordinary mid-prompt checkpoints, unless the batch starts a user
-                        // message or we are near the end of the prompt
-                        if (!is_user_start && !near_prompt_end) {
-                            do_checkpoint = false;
-                        }
+                        // Periodic mid-prompt checkpoints are kept so the persisted
+                        // ring has rollback points every checkpoint_min_step; the
+                        // spacing condition below prevents over-dense checkpoints.
                     }
 
                     const auto pos_min = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);

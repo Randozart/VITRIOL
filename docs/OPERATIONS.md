@@ -108,31 +108,55 @@ journalctl --system -u vitriol-autosave.service -f  # watch the watchdogs
 
 ## Terminal dashboard
 
-Run `vitriol tui` to see the whole local inference situation on one screen:
-router health/upstream reservations and the latest route, one card per engine
-(`vitriol-router` upstream: GPU identity, model/profile, topology/cap, every
-slot with live prefill/decode tokens and t/s, `Now` live counts, `Done`
-completed-since-start counters from that engine's `/metrics`, and TTFT/cache/
-restore/KV details), factual warnings (engine down, router down, requested
-SM-cap not applied, free VRAM <1 GiB, profile mismatch), host available RAM,
-and per-GPU VRAM/util/temp/power/clocks/PCIe/placement.
+Run `vitriol tui` for a btop-style operational view of the whole local stack.
+The Dashboard uses one visual encoding per fact instead of prose cards:
 
-- **Endpoint discovery**: unless `VITRIOL_GEN_PORT` is set, the TUI reads
-  `VITRIOL_ROUTER_URL` (default `http://127.0.0.1:8279`) `/router/status` and
-  polls each upstream directly. A missing/404 router falls back to the active
-  profile's `server.port` and labels the engine `direct` with a warning. The
-  single-upstream split fallback renders one engine card with all four slots.
-- **Now vs Done**: `Now` is live from each engine's `/slots` and live gauges;
-  `Done` is that engine's cumulative `/metrics` counters (flushed at prompt/
-  task boundaries). Pool prefill/decode t/s is summed across engines. The TUI
-  never uses the router's flattened `/metrics` for per-card token values.
-- **One-shot dump**: `vitriol-tui --dump` (or `vitriol-tui --dump`) prints one
-  poll cycle as plain text using the same situation/card model, suitable for
-  logs and scripts; it exits 0 even when individual services are down.
-- **Logs**: Engine output is per-engine (`[gpu1] …`, `[gpu0] …`); engine logs
-  are discovered from `/proc/<pid>/fd/1` rather than a hard-coded path. Slots
-  and Events use composite keys (`gpu1:0`, `gpu0:0`) so local slot 0 on each
-  card never collides.
+- **Status header / shared context**: engine/slot counts, active prefill/decode
+  slots, pooled prefill+decode t/s, router health and warning count; profile,
+  model and alias shown once; compact router line with per-upstream status
+  pips and reserved sessions; latest route when relevant; factual warnings
+  (engine/router down, SM-cap not applied, profile mismatch, free VRAM <1 GiB)
+  appear only when present.
+- **Engine/slot table**: one header per router upstream with port, health,
+  physical GPU, cap, compact `Done` totals (`new/cache/gen`, cache hit, TTFT),
+  then one row per slot. Active rows show phase glyph (`▲ pre` / `▼ dec`), a
+  sparkline of the last ~60 polls for that slot's active rate, the current
+  rate, one inline braille bar for prefill % (`pre`) or context fill (`ctx`),
+  current token count, and task id. Idle slots collapse to a muted
+  `○ idle · filled/window` row.
+- **Focus pane**: exact raw facts for the selected engine/slot — phase/rate/
+  task, full prompt count (processed new + cached), completed prompt/generated
+  totals, cache hit, TTFT, draft acceptance when reported, PID/physical GPU/
+  VRAM placement, cap, restore and KV I/O, last completed request.
+- **GPU/host strip**: existing btop-style BrailleRamp bars for VRAM/util/temp/
+  power/clocks/PCIe/processes, plus host MemAvailable. On short terminals the
+  GPU section collapses to one/two-line per-GPU bar rows plus the host line so
+  engine rows, active tokens, warnings and focus remain visible.
+- **Navigation**: `↑`/`↓` (or `k`/`j`) select the focused engine/slot row;
+  `l` toggles the log sidebar (its Up/Down scroll is unchanged); `c` opens
+  Caduceus; `a` actions/profiles; `Tab` switches to Logs; `r` refresh; `T`
+  cycles theme. Layouts are exercised at 132, 100 and 80 columns; long model
+  names or IDs clip/compact rather than pushing critical values off-screen.
+
+**Data semantics unchanged**: `Now` values come live from each engine's
+`/slots` and live `/metrics` gauges; `Done` totals come from that engine's
+cumulative `/metrics` counters (flushed at prompt/task boundaries). Pool
+prefill/decode t/s is summed across per-engine values, never read from the
+router's flattened `/metrics`. `vitriol-tui --dump` remains the exhaustive
+plain-text one-poll view (all raw counts, details, warnings and fallbacks) for
+logs/scripts; the visual Dashboard intentionally abbreviates counts (`137.7k`,
+`3.21M`) and keeps exact raw numbers in Focus/`--dump`.
+
+**Endpoint discovery**: unless `VITRIOL_GEN_PORT` is set, the TUI reads
+`VITRIOL_ROUTER_URL` (default `http://127.0.0.1:8279`) `/router/status` and
+polls each upstream directly in parallel. A missing/404 router falls back to
+the active profile's `server.port` and labels the engine `direct` with a
+warning. The single-upstream split fallback renders one engine with all four
+slot rows.
+
+**Logs**: engine output is per-engine (`[gpu1] …`, `[gpu0] …`), discovered from
+`/proc/<pid>/fd/1` rather than a hard-coded path. Slots and Events use
+composite keys (`gpu1:0`, `gpu0:0`) so local slot 0 on each card never collides.
 
 Press `a` on Dashboard to switch profiles or manage the system service.
 Switching profiles saves the selection. Use Restart to apply it to a running

@@ -444,18 +444,26 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
   `llamacpp:decode_live_tokens_per_second` (mirrored under `vitriol:`), and
   `requests_processing` now reflects active processing slots in the cached
   non-blocking scrape.
-- **Smart TUI (`vitriol tui`):** discovers engines from the front-door router
-  (`VITRIOL_ROUTER_URL`, default `http://127.0.0.1:8279`; explicit
-  `VITRIOL_GEN_PORT` forces the old direct single-engine mode) and polls each
-  upstream directly. Shows one card per engine with live `Now` `/slots` tokens
-  and `Done` per-engine `/metrics` totals, router health/reserved sessions/last
-  route, factual warnings, host RAM, and GPU hardware. Fallbacks: router down
-  → direct active-profile port with warning; one-upstream split topology → one
-  card with four slots. `vitriol-tui --dump` prints the same one-poll view as
-  plain text. Per-engine logs come from `/proc/<pid>/fd/1`; slot keys are
-  `upstream:local_slot`. `/router/status` upstreams include `reserved`
-  (unexpired `session_ttl_s` sessions). The router's flattened `/metrics`
-  remains unchanged and is not used for per-card token figures.
+- **Smart TUI (`vitriol tui`):** btop-style visual Dashboard. Discovers engines
+  from the front-door router (`VITRIOL_ROUTER_URL`, default
+  `http://127.0.0.1:8279`; explicit `VITRIOL_GEN_PORT` forces direct
+  single-engine mode) and polls each upstream directly in parallel. The shared
+  status header and router line show engine/slot counts, pooled prefill/decode
+  t/s, router pips/reserved sessions and warnings; one header per engine shows
+  cap/placement and compact `Done` totals; each slot row shows phase glyph,
+  a sparkline of recent per-slot rate history (~60 polls), one prefill/context
+  braille bar, current count and task; the focus pane (selected with
+  `↑`/`↓` or `k`/`j`) shows exact raw prompt/done/restore/KV/TTFT facts.
+  GPU hardware uses existing braille ramps and collapses on short terminals.
+  `Now` is live `/slots`+gauges; `Done` is per-engine `/metrics` completed
+  counters; pool values sum per-engine values (never router flattened
+  `/metrics`). `vitriol-tui --dump` remains the exhaustive plain-text one-poll
+  view. Fallbacks: router down → direct active-profile port with warning;
+  one-upstream split topology → one engine with four slots. Per-engine logs
+  come from `/proc/<pid>/fd/1`; slot keys are `upstream:local_slot`.
+  `/router/status` upstreams include `reserved` (unexpired `session_ttl_s`
+  sessions). The router's flattened `/metrics` remains unchanged and is not
+  used for per-card token figures.
 - **Split-aware `vitriol serve --plan`:** calls `scripts/vitriol_split_plan.py` to
   read GGUF loop/sliding-window/tensor geometry and report per-card physical
   layers, visits, full-attn KV visits, weights, KV estimate and output head

@@ -697,9 +697,19 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int                      
 
         ggml_tensor * sinks = build_lora_mm(layer.attn_sink_proj, inputs[0]);
 
-        const float   kq_scale = 1.0f / sqrtf(n_embd_head);
-        ggml_tensor * attn_out = nullptr;
-        if (!is_swa && n_tokens > 32 && cparams.flash_attn) {
+        const float       kq_scale      = 1.0f / sqrtf(n_embd_head);
+        ggml_tensor *     attn_out      = nullptr;
+        // 2026-12-25 (plan 1350 D2): decode (n_tokens <= 32) uses the banded
+        // kernel too. It views only the sequence's own contiguous cell run (or
+        // its explicit positions) instead of the dense kq_b path over the whole
+        // unified-pool extent, and the 1-32 row kernel reads q4_0/f16 K/V via
+        // KV split + merge. VITRIOL_INKLING_BANDED_DECODE=0 keeps the old dense
+        // fallback (rollback / A-B).
+        static const bool banded_decode = [] {
+            const char * e = getenv("VITRIOL_INKLING_BANDED_DECODE");
+            return e == nullptr || atoi(e) != 0;
+        }();
+        if (!is_swa && (n_tokens > 32 || banded_decode) && cparams.flash_attn) {
             attn_out = build_attn_banded_rel(inp, Qcur, Kcur, Vcur, Rcur, layer.attn_rel_bias, sinks, kq_scale, il);
         }
 

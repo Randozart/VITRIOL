@@ -113,11 +113,14 @@ for depth in depths:
     ev, pps, dps = timings(d)
     print(f"{depth} {ev} {ev} {pps:.1f} {dps:.2f}")
 
-# Sibling effect: slot 0 still holds the deepest prompt+generation (cache_prompt
-# above was false, so the engine released its cells; reload it with cache_prompt).
-reps = max(1, round(depths[-1] / 22.0))
-deep = f"Run deep. " + base * reps
-ask(0, deep, 4, cache_prompt=True)
+# Sibling effect: slot 0 still holds the deepest prompt cells after the ladder
+# (a completed request keeps its slot state). Probe a tiny prompt on slot 1.
+try:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10) as r:
+        ls = json.loads(r.read())
+    print("slot_states", [(s.get("id"), s.get("n_prompt_tokens"), s.get("is_processing")) for s in ls])
+except Exception as e:
+    print("slots query failed:", e)
 tiny = "Say hello in one word."
 d = ask(1, tiny, 8)
 _, pps, dps = timings(d)

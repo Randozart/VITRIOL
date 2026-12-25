@@ -105,6 +105,12 @@ The final `prompt processing` line (progress `1.00`), the completion lines (`pro
 
 ---
 
+## Decode path: `VITRIOL_INKLING_BANDED_DECODE` (default: on, `=0` disables)
+
+Inkling 2 decode (`n_tokens ≤ 32`) uses the banded attention op (1–32-row kernel, q4_0/f16/q8_0 K/V, KV split + merge) with the sequence's own contiguous KV cell run or explicit positions, instead of the dense `kq_b` fallback over the whole unified-pool extent. `VITRIOL_INKLING_BANDED_DECODE=0` restores the dense fallback (rollback / A-B compare). Multi-sequence decode batches and non-contiguous cells without positions automatically fall back to the dense path. Measurements (2026-12-25, RTX 3060, `vram_cells=16384`, depth 40k): 6.75 → 13.40 t/s decode; shallow sibling on a deep card: 6.72 → 32.24 t/s.
+
+---
+
 ## `vitriol config` TUI settings
 
 Accessed via `vitriol config` at the terminal. All settings are persisted to `~/.vitriol/config` in INI-style format.

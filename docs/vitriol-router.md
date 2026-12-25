@@ -19,24 +19,34 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
   as the conversation grows; prefer headers or `prompt_cache_key` for Codex
   because the leading instructions are identical across its sessions.
 - **Affinity**: a session keeps its (upstream, slot) while that upstream is
-  healthy and within `session_ttl_s`. The router sends llama-server's explicit
-  `id_slot` body field (`/v1/chat/completions`, `/v1/completions`,
-  `/v1/responses` and their `/chat/completions`, `/completions`, `/responses`
-  aliases, and `/completion`). A busy pinned slot **queues** the request at the
-  engine (per-slot FIFO) and never touches its KV cache.
+  healthy and within `affinity_ttl_s` (defaults to `session_ttl_s`; live config
+  86400 s = 24 h). The affinity map is persisted to `affinity_state_file` so a
+  router restart keeps returning sessions on their original card/slot (where
+  their restored slot state lives). Active reservation counting for spreading
+  uses the shorter `session_ttl_s` (1800 s) so idle sessions do not count as
+  busy. The router sends llama-server's explicit `id_slot` body field
+  (`/v1/chat/completions`, `/v1/completions`, `/v1/responses` and their
+  `/chat/completions`, `/completions`, `/responses` aliases, and `/completion`).
+  A busy pinned slot **queues** the request at the engine (per-slot FIFO) and
+  never touches its KV cache.
 - **New session**: spread across cards — among healthy priority-eligible
   upstreams with a free slot, prefer the one holding the fewest active sessions
-  (unexpired affinity entries), ties broken by `priority`; within that upstream
-  pick the free slot with the smallest `n_prompt_tokens` (cheapest eviction).
-  With two slots per card this alternates GPU1, GPU0, GPU1, GPU0 for four fresh
-  sessions. Spill to a priority ≥ 1 upstream only when every fast slot is
-  busy AND the estimated prompt is ≤ `spill_max_tokens`. The estimate is
-  chars/4 of message/input text plus the tool schemas the engine actually
-  flattens: flat `function` tools, and non-`mcp__codex_apps__` `namespace`
-  entries within the 32 KiB Responses namespace budget
-  (`VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES`); Codex app namespaces and
-  web_search are ignored. Everything busy → queue on the highest-priority
-  healthy upstream's LRU slot. Upstream down/expired → reassign.
+  (unexpired `session_ttl_s` affinity entries), ties broken by `priority`;
+  within that upstream pick the free slot with the smallest `n_prompt_tokens`
+  (cheapest eviction). With two slots per card this alternates GPU1, GPU0,
+  GPU1, GPU0 for four fresh small sessions. For a large prompt
+  (`est_tokens > spill_max_tokens`), GPU0 is skipped only while a faster
+  upstream is completely idle (no processing slots) and can take the prompt
+  alone; once the fast card already has an active session or has no free slot,
+  GPU0 is eligible and the reserved-count sort typically sends the new large
+  session there (2 + 2 spread instead of two sessions contending on GPU1 or
+  queueing while GPU0 idles). The estimate is chars/4 of message/input text
+  plus the tool schemas the engine actually flattens: flat `function` tools,
+  and non-`mcp__codex_apps__` `namespace` entries within the 32 KiB Responses
+  namespace budget (`VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES`); Codex app
+  namespaces and web_search are ignored. Everything busy → queue on the
+  highest-priority healthy upstream's LRU slot. Upstream down/expired →
+  reassign.
 - Explicit client `id_slot` is interpreted in the merged global id space
   (0..3: GPU1 slots 0,1; GPU0 slots 2,3).
 
@@ -72,6 +82,8 @@ host = "127.0.0.1"
 port = 8279
 probe_ms = 500
 session_ttl_s = 1800
+affinity_ttl_s = 86400
+affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
 max_sessions = 256
 spill_max_tokens = 16384
 
@@ -121,7 +133,7 @@ systemctl restart vitriol-server.service
 
 ## Tests
 
-- `python3 -m unittest scripts/test_vitriol_router.py -v` — 31 tests: pure
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 36 tests: pure
   policy (priority, spill, affinity, merge_slots/metrics, prefix hash, body
   session key) and HTTP integration with fake engines (id_slot injection per
   endpoint, SSE streaming, throttling/stickiness, failover, all-down 502, slot

@@ -29,6 +29,7 @@ import json
 import os
 import re
 import signal
+import sys
 import threading
 import time
 import tomllib
@@ -62,6 +63,8 @@ class RouterConfig:
     port: int = 8279
     probe_ms: int = 500
     session_ttl_s: int = 1800
+    affinity_ttl_s: int = 0  # 0 = fall back to session_ttl_s
+    affinity_state_file: str = ""
     max_sessions: int = 256
     spill_max_tokens: int = 16384
     log_file: str = ""
@@ -91,6 +94,8 @@ def load_config(path: str, port_override: Optional[int] = None) -> RouterConfig:
         port=int(r.get("port", 8279)),
         probe_ms=max(50, int(r.get("probe_ms", 500))),
         session_ttl_s=max(1, int(r.get("session_ttl_s", 1800))),
+        affinity_ttl_s=max(0, int(r.get("affinity_ttl_s", 0))),
+        affinity_state_file=str(r.get("affinity_state_file", "")),
         max_sessions=max(1, int(r.get("max_sessions", 256))),
         spill_max_tokens=max(0, int(r.get("spill_max_tokens", 16384))),
         log_file=str(log_cfg.get("file", "")),
@@ -368,8 +373,11 @@ def choose_route(
     est_tokens: int,
     ttl_s: float,
     spill_max_tokens: int,
+    active_ttl_s: Optional[float] = None,
 ) -> Optional[Decision]:
     """Pure routing decision (plan I3-I5). None = no upstream healthy."""
+    if active_ttl_s is None:
+        active_ttl_s = ttl_s
     by_name = {v.name: v for v in views}
 
     # 1. affinity: stick to the session's (upstream, slot) while healthy
@@ -389,7 +397,7 @@ def choose_route(
 
     ordered = sorted(views, key=lambda v: (v.priority, v.name))
     any_higher_up = [v for v in ordered if v.up]
-    reserved = _reserved_counts(affinity, now, ttl_s)
+    reserved = _reserved_counts(affinity, now, active_ttl_s)
 
     # 2. new session: spread across cards by fewest active sessions (ties by
     # priority), then pick the cheapest-eviction free slot on that upstream
@@ -398,9 +406,19 @@ def choose_route(
         if not view.up:
             continue
         if view.priority >= 1 and est_tokens > spill_max_tokens:
-            # do not cold-prefill a big prompt on a capped upstream while any
-            # faster upstream is still alive (wait for it instead)
-            if any(o.up and o.priority < view.priority for o in ordered):
+            # block a cold spill only while a faster upstream is completely idle
+            # (no processing slots): it can take the prompt without contention.
+            # Once the fast card has an active session or no free slot, allow
+            # the capped card so the 2+2 slots actually spread instead of
+            # contending or queueing while the other card idles.
+            faster_idle = any(
+                o.up
+                and o.priority < view.priority
+                and bool(o.slots)
+                and all(not s.get("is_processing") for s in o.slots)
+                for o in ordered
+            )
+            if faster_idle:
                 continue
         free = [s for s in view.slots if not s.get("is_processing")]
         if not free:
@@ -574,6 +592,8 @@ class RouterState:
         self.slots: dict[str, list[dict]] = {u.name: [] for u in cfg.upstreams}
         self.last_ok: dict[str, float] = {u.name: 0.0 for u in cfg.upstreams}
         self.affinity: dict[str, tuple[str, int, float]] = {}
+        self.affinity_ttl_s = float(cfg.affinity_ttl_s or cfg.session_ttl_s)
+        self._affinity_saved_at = 0.0
         self.slot_assigned: dict[tuple[str, int], float] = {}
         self.routed: dict[tuple[str, int], int] = collections.defaultdict(int)
         self.affinity_hits = 0
@@ -584,6 +604,62 @@ class RouterState:
         self._log_lock = threading.Lock()
         self._stop = threading.Event()
         self._probe_thread: Optional[threading.Thread] = None
+        self._load_affinity()
+
+    # -- affinity persistence --------------------------------------------
+
+    def _load_affinity(self) -> None:
+        path = self.cfg.affinity_state_file
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except FileNotFoundError:
+            return
+        except Exception as exc:
+            print(f"vitriol-router: ignoring affinity state {path}: {exc}", file=sys.stderr, flush=True)
+            return
+        if not isinstance(raw, dict):
+            return
+        names = {u.name for u in self.cfg.upstreams}
+        now = time.time()
+        loaded = 0
+        for key, val in raw.items():
+            if not isinstance(key, str) or not isinstance(val, list) or len(val) != 3:
+                continue
+            name, slot, last_used = val
+            if name not in names:
+                continue
+            try:
+                slot_i = int(slot)
+                last_f = float(last_used)
+            except (TypeError, ValueError):
+                continue
+            if now - last_f > self.affinity_ttl_s:
+                continue
+            self.affinity[key] = (str(name), slot_i, last_f)
+            loaded += 1
+        if loaded:
+            print(f"vitriol-router: loaded {loaded} affinity session(s) from {path}", file=sys.stderr, flush=True)
+
+    def _save_affinity(self, force: bool = False) -> None:
+        path = self.cfg.affinity_state_file
+        if not path:
+            return
+        now = time.time()
+        if not force and now - self._affinity_saved_at < 1.0:
+            return
+        payload = {k: [v[0], v[1], v[2]] for k, v in self.affinity.items()}
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            tmp = f"{path}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, separators=(",", ":"))
+            os.replace(tmp, path)
+            self._affinity_saved_at = now
+        except Exception as exc:
+            print(f"vitriol-router: failed to save affinity state {path}: {exc}", file=sys.stderr, flush=True)
 
     # -- upstream probing ------------------------------------------------
 
@@ -680,8 +756,9 @@ class RouterState:
                     self.slot_assigned,
                     now,
                     est_tokens,
-                    float(self.cfg.session_ttl_s),
+                    self.affinity_ttl_s,
                     self.cfg.spill_max_tokens,
+                    float(self.cfg.session_ttl_s),
                 )
                 if chosen is not None and explicit_global is None:
                     # was this an affinity hit or a failover?
@@ -690,7 +767,7 @@ class RouterState:
                         ent is not None
                         and ent[0] != chosen.upstream
                         and chosen.affinity is False
-                        and not (now - ent[2] > self.cfg.session_ttl_s)
+                        and not (now - ent[2] > self.affinity_ttl_s)
                     ):
                         self.failovers += 1
 
@@ -707,13 +784,14 @@ class RouterState:
             self.slot_assigned[(chosen.upstream, chosen.slot)] = now
             self.routed[(chosen.upstream, chosen.slot)] += 1
             self._evict_sessions_locked(now)
+            self._save_affinity()
 
             up = next(u for u in self.cfg.upstreams if u.name == chosen.upstream)
             self._record_decision_locked(chosen, key, est_tokens)
             return up, chosen.slot, chosen
 
     def _evict_sessions_locked(self, now: float) -> None:
-        ttl = float(self.cfg.session_ttl_s)
+        ttl = self.affinity_ttl_s
         expired = [k for k, (_, _, last) in self.affinity.items() if now - last > ttl]
         for k in expired:
             self.affinity.pop(k, None)
@@ -774,6 +852,8 @@ class RouterState:
                 "sessions": {
                     "count": len(self.affinity),
                     "ttl_s": self.cfg.session_ttl_s,
+                    "affinity_ttl_s": self.affinity_ttl_s,
+                    "affinity_state_file": self.cfg.affinity_state_file,
                     "max": self.cfg.max_sessions,
                 },
                 "counters": {

@@ -10,9 +10,12 @@
 host = "127.0.0.1"
 port = 8279
 probe_ms = 500            # upstream /slots poll cadence
-session_ttl_s = 1800      # session affinity idle expiry
+session_ttl_s = 1800      # active-reservation window used for spreading
+affinity_ttl_s = 86400    # session -> (upstream, slot) stickiness (0 = session_ttl_s)
+affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
 max_sessions = 256
-spill_max_tokens = 16384  # new sessions above this prompt size wait for a fast slot
+spill_max_tokens = 16384  # big prompts stay on the fast card while it is fully idle;
+                          # once it has an active session or is full, GPU0 is eligible
 
 [[upstream]]
 name = "gpu1"

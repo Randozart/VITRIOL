@@ -379,7 +379,7 @@ class PurePolicyTests(unittest.TestCase):
         est = vr.estimate_tokens(body)
         self.assertGreater(est, 10000)
         d = vr.choose_route("s1", views, {}, {}, 0, est, 60, 10000)
-        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "queue"))
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu0", 0, "spill"))
 
     def _views(self, fast_slots=None, slow_slots=None, fast_up=True, slow_up=True):
         return [
@@ -462,7 +462,23 @@ class PurePolicyTests(unittest.TestCase):
         d = vr.choose_route("s1", views, {}, {}, 0, 1000, 60, 10000)
         self.assertEqual((d.upstream, d.slot, d.reason), ("gpu0", 0, "spill"))
 
-    def test_no_spill_of_large_prompt(self):
+    def test_no_spill_of_large_prompt_when_fast_idle(self):
+        views = self._views()
+        d = vr.choose_route("s1", views, {}, {}, 0, 50000, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "free-fast"))
+
+    def test_large_prompt_spills_when_fast_busy(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 100},
+            ]
+        )
+        aff = {"other": ("gpu1", 0, 0.0)}
+        d = vr.choose_route("s1", views, aff, {}, 10.0, 50000, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu0", 0, "spill"))
+
+    def test_large_prompt_spills_when_fast_full(self):
         views = self._views(
             fast_slots=[
                 {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
@@ -470,7 +486,65 @@ class PurePolicyTests(unittest.TestCase):
             ]
         )
         d = vr.choose_route("s1", views, {}, {}, 0, 50000, 60, 10000)
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu0", 0, "spill"))
+
+    def test_large_prompt_queues_when_both_busy(self):
+        views = self._views(
+            fast_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 5000},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 100},
+            ],
+            slow_slots=[
+                {"id": 0, "is_processing": True, "n_prompt_tokens": 0},
+                {"id": 1, "is_processing": True, "n_prompt_tokens": 0},
+            ],
+        )
+        d = vr.choose_route("s1", views, {}, {}, 0, 50000, 60, 10000)
         self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "queue"))
+
+    def test_affinity_outlives_active_reservation(self):
+        views = self._views()
+        aff = {"s1": ("gpu1", 1, 10.0)}
+        # same session sticks within affinity ttl, even though the old entry
+        # no longer counts as an active reservation
+        d = vr.choose_route("s1", views, aff, {}, 100.0, 100, 3600.0, 10000, 60.0)
+        self.assertEqual(
+            (d.upstream, d.slot, d.reason), ("gpu1", 1, "affinity")
+        )
+        # a new session sees the stale entry only under the active ttl
+        d_new = vr.choose_route("s2", views, aff, {}, 100.0, 100, 3600.0, 10000, 60.0)
+        self.assertEqual(d_new.upstream, "gpu1")
+        d_old = vr.choose_route("s2", views, aff, {}, 100.0, 100, 3600.0, 10000, 3600.0)
+        self.assertEqual((d_old.upstream, d_old.reason), ("gpu0", "spill"))
+
+    def test_affinity_state_persistence(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "affinity.json")
+            ups = [
+                vr.UpstreamConfig("gpu1", "http://127.0.0.1:1", 0),
+                vr.UpstreamConfig("gpu0", "http://127.0.0.1:2", 1),
+            ]
+            cfg = vr.RouterConfig(
+                host="127.0.0.1",
+                port=0,
+                probe_ms=60000,
+                session_ttl_s=60,
+                affinity_ttl_s=3600,
+                affinity_state_file=path,
+                upstreams=ups,
+            )
+            now = time.time()
+            state = vr.RouterState(cfg)
+            state.affinity["sess-keep"] = ("gpu1", 1, now)
+            state.affinity["sess-old"] = ("gpu0", 0, now - 10000)
+            state._save_affinity(force=True)
+            with open(path) as f:
+                raw = json.load(f)
+            self.assertIn("sess-keep", raw)
+            state2 = vr.RouterState(cfg)
+            self.assertEqual(state2.affinity["sess-keep"][:2], ("gpu1", 1))
+            self.assertNotIn("sess-old", state2.affinity)
 
     def test_busy_slot_keeps_affinity(self):
         views = self._views(

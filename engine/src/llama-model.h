@@ -281,20 +281,20 @@ struct llama_layer {
     struct ggml_tensor * ffn_res_query    = nullptr;
 
     // inkling2 loop layout (Unsloth mix): per-core-layer message controllers
-    struct ggml_tensor * loop_down[4]     = {};
-    struct ggml_tensor * loop_gain[4]     = {};
-    struct ggml_tensor * loop_forget[4]   = {};
-    struct ggml_tensor * attn_q_a_norm    = nullptr;
-    struct ggml_tensor * attn_kv_a_norm   = nullptr;
-    struct ggml_tensor * attn_sub_norm    = nullptr;
-    struct ggml_tensor * attn_post_norm   = nullptr;
-    struct ggml_tensor * ffn_sub_norm     = nullptr;
-    struct ggml_tensor * attn_norm_cross  = nullptr;
-    struct ggml_tensor * attn_norm_enc    = nullptr;
-    struct ggml_tensor * ssm_norm         = nullptr;
-    struct ggml_tensor * ssm_dt_norm      = nullptr;
-    struct ggml_tensor * ssm_b_norm       = nullptr;
-    struct ggml_tensor * ssm_c_norm       = nullptr;
+    struct ggml_tensor * loop_down[4]    = {};
+    struct ggml_tensor * loop_gain[4]    = {};
+    struct ggml_tensor * loop_forget[4]  = {};
+    struct ggml_tensor * attn_q_a_norm   = nullptr;
+    struct ggml_tensor * attn_kv_a_norm  = nullptr;
+    struct ggml_tensor * attn_sub_norm   = nullptr;
+    struct ggml_tensor * attn_post_norm  = nullptr;
+    struct ggml_tensor * ffn_sub_norm    = nullptr;
+    struct ggml_tensor * attn_norm_cross = nullptr;
+    struct ggml_tensor * attn_norm_enc   = nullptr;
+    struct ggml_tensor * ssm_norm        = nullptr;
+    struct ggml_tensor * ssm_dt_norm     = nullptr;
+    struct ggml_tensor * ssm_b_norm      = nullptr;
+    struct ggml_tensor * ssm_c_norm      = nullptr;
 
     // attention
     struct ggml_tensor * wq        = nullptr;
@@ -349,10 +349,10 @@ struct llama_layer {
     struct ggml_tensor * ffn_up_enc   = nullptr;
 
     // ff MoE
-    struct ggml_tensor * ffn_gate_inp       = nullptr;
-    struct ggml_tensor * ffn_gate_inp_s     = nullptr;  // gemma4
-    struct ggml_tensor * ffn_gate_exps      = nullptr;
-    struct ggml_tensor * ffn_down_exps      = nullptr;
+    struct ggml_tensor * ffn_gate_inp   = nullptr;
+    struct ggml_tensor * ffn_gate_inp_s = nullptr;  // gemma4
+    struct ggml_tensor * ffn_gate_exps  = nullptr;
+    struct ggml_tensor * ffn_down_exps  = nullptr;
 
     // Escha trellis-coded projections, dense models only: the weights stay in the
     // 2/3-bit code and replace the plain *_weight tensors for the projection they
@@ -366,14 +366,14 @@ struct llama_layer {
     llm_escha_exps ffn_gate_up_exps_escha;
     llm_escha_exps ffn_down_exps_escha;
 
-    llm_escha_exps wq_escha;
-    llm_escha_exps wk_escha;
-    llm_escha_exps wv_escha;
-    llm_escha_exps wo_escha;
-    llm_escha_exps wqkv_escha;       // linear-attention in_proj_qkv
-    llm_escha_exps wqkv_gate_escha;  // linear-attention in_proj_z
-    llm_escha_exps attn_gate_escha;
-    llm_escha_exps ssm_out_escha;
+    llm_escha_exps       wq_escha;
+    llm_escha_exps       wk_escha;
+    llm_escha_exps       wv_escha;
+    llm_escha_exps       wo_escha;
+    llm_escha_exps       wqkv_escha;       // linear-attention in_proj_qkv
+    llm_escha_exps       wqkv_gate_escha;  // linear-attention in_proj_z
+    llm_escha_exps       attn_gate_escha;
+    llm_escha_exps       ssm_out_escha;
     struct ggml_tensor * ffn_up_exps        = nullptr;
     struct ggml_tensor * ffn_gate_up_exps   = nullptr;
     struct ggml_tensor * ffn_gate_inp_b     = nullptr;
@@ -671,7 +671,7 @@ struct llama_model {
     // for classifier models
     std::vector<std::string> classifier_labels;
 
-    struct ggml_tensor * tok_embd   = nullptr;
+    struct ggml_tensor * tok_embd = nullptr;
 
     // Escha codec tables: one set for the whole model, shared by every coded
     // projection in every layer. Null unless the checkpoint carries
@@ -683,10 +683,10 @@ struct llama_model {
     // inkling2 loop layout (Unsloth mix): cross-pass query rows, 2 per core layer
     struct ggml_tensor * loop_res_query    = nullptr;
     struct ggml_tensor * loop_kv_res_query = nullptr;
-    struct ggml_tensor * type_embd  = nullptr;
-    struct ggml_tensor * pos_embd   = nullptr;
-    struct ggml_tensor * tok_norm   = nullptr;
-    struct ggml_tensor * tok_norm_b = nullptr;
+    struct ggml_tensor * type_embd         = nullptr;
+    struct ggml_tensor * pos_embd          = nullptr;
+    struct ggml_tensor * tok_norm          = nullptr;
+    struct ggml_tensor * tok_norm_b        = nullptr;
 
     struct ggml_tensor * output_norm      = nullptr;
     struct ggml_tensor * output_res_score = nullptr;  // kimi-k3: final cross-layer residual mix
@@ -792,6 +792,8 @@ struct llama_model {
     std::string type_name() const;
 
     std::string desc() const;
+
+    bool get_split_info(llama_model_split_info & out) const;
 
     llama_ftype ftype() const;
 

@@ -257,6 +257,10 @@ static int ggml_cuda_get_physical_device(int device) {
 // not usable there.
 static CUcontext ggml_cuda_green_contexts[GGML_CUDA_MAX_DEVICES] = {};
 static cudaStream_t ggml_cuda_green_streams[GGML_CUDA_MAX_DEVICES] = {};
+static float ggml_cuda_sm_cap_requested[GGML_CUDA_MAX_DEVICES] = {};
+static bool  ggml_cuda_sm_cap_applied[GGML_CUDA_MAX_DEVICES] = {};
+static int   ggml_cuda_sm_cap_target[GGML_CUDA_MAX_DEVICES] = {};
+static int   ggml_cuda_sm_cap_total[GGML_CUDA_MAX_DEVICES] = {};
 
 // Per-physical-device SM cap (2026-12-25, plan 1450 C2):
 //   VITRIOL_GPU_SM_CAP=0.65      -> 0.65 on every device (legacy single value)
@@ -280,15 +284,18 @@ static float ggml_cuda_sm_cap_for(const int physical_device) {
 
 static CUcontext ggml_cuda_get_green_context(int physical_device) {
     const float cap = ggml_cuda_sm_cap_for(physical_device);
-    if (cap >= 1.0f) {
+    if (physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
         return nullptr;
     }
-    if (physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
+    ggml_cuda_sm_cap_requested[physical_device] = cap;
+    if (cap >= 1.0f) {
+        ggml_cuda_sm_cap_applied[physical_device] = false;
         return nullptr;
     }
     if (ggml_cuda_green_contexts[physical_device] != nullptr) {
         return ggml_cuda_green_contexts[physical_device];
     }
+    ggml_cuda_sm_cap_applied[physical_device] = false;
 
     CUdevice device;
     if (cuDeviceGet(&device, physical_device) != CUDA_SUCCESS) {
@@ -307,6 +314,7 @@ static CUcontext ggml_cuda_get_green_context(int physical_device) {
         return nullptr;
     }
     const int sm_total = (int)res.sm.smCount;
+    ggml_cuda_sm_cap_total[physical_device] = sm_total;
     const int min_size = (int)res.sm.minSmPartitionSize;
     int target = (int)((float)sm_total * cap);
     if (target < min_size) target = min_size;
@@ -354,9 +362,31 @@ static CUcontext ggml_cuda_get_green_context(int physical_device) {
 
     GGML_LOG_INFO("%s: SM cap %.2f (target %d SMs of %d) on physical device %d\n",
                   __func__, cap, (int)out_res.sm.smCount, sm_total, physical_device);
-    ggml_cuda_green_contexts[physical_device] = converted;
-    ggml_cuda_green_streams[physical_device] = green_stream;
+    ggml_cuda_sm_cap_applied[physical_device]  = true;
+    ggml_cuda_sm_cap_target[physical_device]   = (int)out_res.sm.smCount;
+    ggml_cuda_green_contexts[physical_device]  = converted;
+    ggml_cuda_green_streams[physical_device]   = green_stream;
     return converted;
+}
+
+// Report the requested/applied SM cap status for one virtual device.
+static bool ggml_cuda_sm_cap_info(int device, float * requested, int * applied, int * target, int * total) {
+    const ggml_cuda_device_info & info = ggml_cuda_info();
+    if (device < 0 || device >= info.device_count) {
+        return false;
+    }
+    const int physical_device = info.devices[device].physical_device;
+    if (physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
+        return false;
+    }
+    // Queried by startup diagnostics / /props: create the green context now so
+    // the reported applied state matches what the first eval will use.
+    (void) ggml_cuda_get_green_context(physical_device);
+    *requested = ggml_cuda_sm_cap_for(physical_device);
+    *applied   = ggml_cuda_sm_cap_applied[physical_device] ? 1 : 0;
+    *target    = ggml_cuda_sm_cap_target[physical_device];
+    *total     = ggml_cuda_sm_cap_total[physical_device];
+    return true;
 }
 
 // stream for host-side buffer ops on this (virtual) device: the green
@@ -5806,6 +5836,9 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
 static ggml_backend_t ggml_backend_cuda_device_init_backend(ggml_backend_dev_t dev, const char * params) {
     GGML_UNUSED(params);
     ggml_backend_cuda_device_context * ctx = (ggml_backend_cuda_device_context *)dev->context;
+    // Create the green context eagerly so the SM cap is active before model
+    // load / first compute and the startup split log reports the real state.
+    (void) ggml_cuda_get_green_context(ggml_cuda_get_physical_device(ctx->device));
     return ggml_backend_cuda_init(ctx->device);
 }
 
@@ -6798,6 +6831,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
+    }
+    if (strcmp(name, "ggml_cuda_sm_cap_info") == 0) {
+        return (void *)ggml_cuda_sm_cap_info;
     }
     // VITRIOL: expose extra buffer types so the model loader discovers the
     // VITRIOL host buft and routes expert (MUL_MAT_ID) weights into it.

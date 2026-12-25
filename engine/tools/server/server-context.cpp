@@ -1116,6 +1116,65 @@ struct server_context_impl {
         m.live_prompt_tps     = queued_s > 0.0 ? (double) n_prompt_queued / queued_s : 0.0;
     }
 
+    // JSON split/SM-cap summary for /props (empty when no model loaded).
+    json get_split_info_json() const {
+        llama_model_split_info si;
+        if (model_tgt == nullptr || !llama_model_get_split_info(model_tgt, &si)) {
+            return json();
+        }
+        json devices = json::array();
+        for (int i = 0; i < si.n_devices; ++i) {
+            const auto & d = si.devices[i];
+            devices.push_back(json{
+                { "device",            d.device                            },
+                { "name",              d.name ? d.name : ""                },
+                { "physical_layers",   d.physical_layers                   },
+                { "visits",            d.visits                            },
+                { "full_attn_visits",  d.full_attn_visits                  },
+                { "weights_mib",       d.weights_bytes / (1024.0 * 1024.0) },
+                { "output_head",       d.output_head                       },
+                { "sm_cap_requested",  d.sm_cap_requested                  },
+                { "sm_cap_effective",  d.sm_cap_effective                  },
+                { "sm_cap_applied",    d.sm_cap_applied                    },
+                { "sm_cap_target_sms", d.sm_cap_target_sms                 },
+                { "sm_cap_total_sms",  d.sm_cap_total_sms                  },
+            });
+        }
+        return json{
+            { "n_phys_layers", si.n_phys_layers },
+            { "n_visits",      si.n_visits      },
+            { "hops",          si.hops          },
+            { "output_device", si.output_device },
+            { "devices",       devices          },
+        };
+    }
+
+    // Emit one visible startup line for split topology and SM cap application.
+    void log_split_info() const {
+        llama_model_split_info si;
+        if (model_tgt == nullptr || !llama_model_get_split_info(model_tgt, &si)) {
+            return;
+        }
+        SRV_INF("split topology: %d physical layers, %d visits, %d hops, output device %d\n", si.n_phys_layers,
+                si.n_visits, si.hops, si.output_device);
+        for (int i = 0; i < si.n_devices; ++i) {
+            const auto & d = si.devices[i];
+            if (d.sm_cap_applied) {
+                SRV_INF(
+                    "split device %d (%s): %d layers, %d visits, %d full-attn, %.1f MiB weights, "
+                    "SM cap %.2f applied (%d/%d SMs)\n",
+                    d.device, d.name ? d.name : "?", d.physical_layers, d.visits, d.full_attn_visits,
+                    d.weights_bytes / (1024.0 * 1024.0), d.sm_cap_requested, d.sm_cap_target_sms, d.sm_cap_total_sms);
+            } else {
+                SRV_INF(
+                    "split device %d (%s): %d layers, %d visits, %d full-attn, %.1f MiB weights, "
+                    "SM cap %.2f not applied (uncapped)\n",
+                    d.device, d.name ? d.name : "?", d.physical_layers, d.visits, d.full_attn_visits,
+                    d.weights_bytes / (1024.0 * 1024.0), d.sm_cap_requested);
+            }
+        }
+    }
+
     server_metrics get_metrics() const {
         auto m = metrics;
         fill_live_metrics(m);
@@ -1825,6 +1884,7 @@ struct server_context_impl {
 
         model_aliases = params_base.model_alias;
         model_tags    = params_base.model_tags;
+        log_split_info();
 
         // propagate new defaults back to caller
         params = params_base;
@@ -5849,7 +5909,12 @@ void server_routes::init_routes() {
             std::unique_lock<std::mutex> lock(mutex_cache);
             res->ok(cached_props);
         } else {
-            res->ok(get_res_props(*meta, params, false));
+            json props = get_res_props(*meta, params, false);
+            json split = ctx_server.get_split_info_json();
+            if (!split.is_null()) {
+                props["split"] = std::move(split);
+            }
+            res->ok(props);
         }
         return res;
     };

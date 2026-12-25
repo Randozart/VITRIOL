@@ -3518,6 +3518,102 @@ int32_t llama_model_desc(const llama_model * model, char * buf, size_t buf_size)
     return snprintf(buf, buf_size, "%s", model->desc().c_str());
 }
 
+// Fill per-device split topology, weight buffer bytes and applied SM cap status.
+bool llama_model::get_split_info(llama_model_split_info & out) const {
+    memset(&out, 0, sizeof(out));
+    out.n_phys_layers = pimpl->dev_layer_phys.empty() ? (int) hparams.n_layer() : (int) pimpl->dev_layer_phys.size();
+    out.n_visits      = (int) hparams.n_layer();
+    out.output_device = -1;
+    const int n_dev   = std::min<int>((int) devices.size(), 8);
+    out.n_devices     = n_dev;
+    for (int i = 0; i < n_dev; ++i) {
+        out.devices[i].device           = i;
+        out.devices[i].name             = ggml_backend_dev_name(devices[i].dev);
+        out.devices[i].sm_cap_requested = 1.0f;
+        out.devices[i].sm_cap_effective = 1.0f;
+        out.devices[i].weights_bytes    = 0;
+    }
+    auto dev_idx = [&](ggml_backend_dev_t dev) -> int {
+        for (int i = 0; i < n_dev; ++i) {
+            if (devices[i].dev == dev) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    for (int ip = 0; ip < out.n_phys_layers; ++ip) {
+        ggml_backend_dev_t dev = ip < (int) pimpl->dev_layer_phys.size() ? pimpl->dev_layer_phys[ip].dev : nullptr;
+        const int          idx = dev_idx(dev);
+        if (idx >= 0) {
+            out.devices[idx].physical_layers++;
+        }
+    }
+    int prev = -1;
+    int hops = 0;
+    for (int il = 0; il < out.n_visits; ++il) {
+        const int idx = dev_idx(dev_layer(il));
+        if (idx < 0) {
+            continue;
+        }
+        out.devices[idx].visits++;
+        if (hparams.is_swa((uint32_t) il) == false) {
+            out.devices[idx].full_attn_visits++;
+        }
+        if (prev >= 0 && idx != prev) {
+            ++hops;
+        }
+        prev = idx;
+    }
+    out.hops          = hops;
+    out.output_device = dev_idx(dev_output());
+    if (out.output_device >= 0 && out.output_device < n_dev) {
+        out.devices[out.output_device].output_head = true;
+    }
+    for (const auto & [ctx, bufs] : pimpl->ctxs_bufs) {
+        for (const auto & buf : bufs) {
+            const char * bname = ggml_backend_buffer_name(buf.get());
+            if (bname == nullptr) {
+                continue;
+            }
+            for (int i = 0; i < n_dev; ++i) {
+                const char * dname = ggml_backend_dev_name(devices[i].dev);
+                if (dname != nullptr && strcmp(bname, dname) == 0) {
+                    out.devices[i].weights_bytes += ggml_backend_buffer_get_size(buf.get());
+                    break;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n_dev; ++i) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(devices[i].dev);
+        if (reg == nullptr) {
+            continue;
+        }
+        auto fn = (bool (*)(int, float *, int *, int *, int *)) ggml_backend_reg_get_proc_address(
+            reg, "ggml_cuda_sm_cap_info");
+        if (fn == nullptr) {
+            continue;
+        }
+        float req     = 1.0f;
+        int   applied = 0, target = 0, total = 0;
+        if (fn(i, &req, &applied, &target, &total)) {
+            out.devices[i].sm_cap_requested  = req;
+            out.devices[i].sm_cap_applied    = applied != 0;
+            out.devices[i].sm_cap_target_sms = target;
+            out.devices[i].sm_cap_total_sms  = total;
+            out.devices[i].sm_cap_effective  = applied ? req : 1.0f;
+        }
+    }
+    return true;
+}
+
+bool llama_model_get_split_info(const llama_model * model, llama_model_split_info * out) {
+    if (model == nullptr || out == nullptr) {
+        return false;
+    }
+    return model->get_split_info(*out);
+}
+
 llama_ftype llama_model_ftype(const llama_model * model) {
     return model->ftype();
 }

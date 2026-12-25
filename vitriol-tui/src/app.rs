@@ -527,6 +527,7 @@ impl App {
     }
 }
 
+#[allow(dead_code)] // retained helper for callers that need snapshot slot ordering
 fn ordered_slot_keys(snapshot: &Snapshot) -> Vec<SlotKey> {
     snapshot
         .engines

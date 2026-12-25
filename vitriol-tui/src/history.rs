@@ -37,10 +37,12 @@ impl Series {
         }
     }
 
+    #[allow(dead_code)] // retained bounded-series API exercised by tests
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
+    #[allow(dead_code)] // retained bounded-series API exercised by tests
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
@@ -104,6 +106,8 @@ pub struct GaugeStore {
     pub engines: BTreeMap<String, EngineHistories>,
     pub gpus: BTreeMap<u8, GpuHistories>,
     pub host_mem_available_mib: Series,
+    /// Last concrete task id seen per slot (survives transient None polls).
+    slot_tasks: BTreeMap<SlotKey, u64>,
 }
 
 impl GaugeStore {
@@ -140,25 +144,24 @@ impl GaugeStore {
             .retain(|(upstream, _), _| up_names.contains(upstream.as_str()));
         let keys = current_slot_keys(current, &up_names);
         self.slots.retain(|key, _| keys.contains(key));
+        self.slot_tasks.retain(|key, _| keys.contains(key));
         for engine in &current.engines {
             if !engine.gen.up {
                 continue;
             }
-            self.record_engine(previous, engine);
+            self.record_engine(engine);
         }
     }
 
-    fn record_engine(&mut self, previous: &Snapshot, engine: &EngineSnapshot) {
+    fn record_engine(&mut self, engine: &EngineSnapshot) {
         let now = situation::EngineNow::from_engine(engine);
         let history = self.engines.entry(engine.upstream.clone()).or_default();
         history.prefill_tps.push(now.prefill_tps);
         history.decode_tps.push(now.decode_tps);
         for slot in &engine.gen.slots {
             let key = (engine.upstream.clone(), slot.id);
-            if slot_acquired_new_task(previous, engine, slot) {
-                self.slots.remove(&key);
-            }
-            let slot_history = self.slots.entry(key).or_default();
+            let slot_history = self.slots.entry(key.clone()).or_default();
+            reset_slot_for_new_task(slot, &key, &mut self.slot_tasks, slot_history);
             record_slot(slot_history, engine, slot);
         }
     }
@@ -166,6 +169,7 @@ impl GaugeStore {
     fn reset_engine(&mut self, upstream: &str) {
         self.engines.remove(upstream);
         self.slots.retain(|(name, _), _| name != upstream);
+        self.slot_tasks.retain(|(name, _), _| name != upstream);
     }
 
     fn observe_gpus(&mut self, previous: &Snapshot, current: &Snapshot) {
@@ -201,22 +205,27 @@ impl GaugeStore {
     }
 }
 
-/// True when a processing slot's task id differs from the prior snapshot's.
-fn slot_acquired_new_task(
-    previous: &Snapshot,
-    engine: &EngineSnapshot,
+/// Reset one slot's history when a new concrete task id is acquired.
+/// A transient missing `id_task` keeps the last known task and never wipes.
+fn reset_slot_for_new_task(
     slot: &SlotSnapshot,
-) -> bool {
+    key: &SlotKey,
+    slot_tasks: &mut BTreeMap<SlotKey, u64>,
+    slot_history: &mut SlotHistories,
+) {
     if !slot.is_processing {
-        return false;
+        return;
     }
-    let previous_task = previous
-        .engines
-        .iter()
-        .find(|prior| prior.upstream == engine.upstream)
-        .and_then(|prior| prior.gen.slots.iter().find(|prior| prior.id == slot.id))
-        .and_then(|prior| prior.id_task);
-    previous_task != slot.id_task
+    let Some(task) = slot.id_task else {
+        return;
+    };
+    let previous = slot_tasks.insert(key.clone(), task);
+    let has_history = !slot_history.prefill_tps.is_empty()
+        || !slot_history.decode_tps.is_empty()
+        || !slot_history.context_pct.is_empty();
+    if previous.is_some_and(|prior| prior != task) && has_history {
+        *slot_history = SlotHistories::default();
+    }
 }
 
 fn current_slot_keys(snapshot: &Snapshot, up_names: &BTreeSet<&str>) -> BTreeSet<SlotKey> {
@@ -494,5 +503,26 @@ mod tests {
         let key1 = ("gpu1".to_string(), 1);
         assert_eq!(store.slot(&key1).unwrap().decode_tps.len(), 7);
         assert_eq!(store.engines["gpu1"].prefill_tps.len(), 7);
+    }
+
+    #[test]
+    fn transient_missing_task_id_does_not_reset_slot_history() {
+        let mut store = GaugeStore::default();
+        let mut task = snapshot(Some(1), true, SlotPhase::Decode, "gpu-a", 0);
+        task.engines[0].gen.slots[0].id_task = Some(55);
+        store.observe(&Snapshot::default(), &task);
+        store.observe(&task, &task);
+        let key = ("gpu1".to_string(), 0);
+        assert_eq!(store.slot(&key).unwrap().decode_tps.len(), 2);
+
+        let mut missing = task.clone();
+        missing.engines[0].gen.slots[0].id_task = None;
+        store.observe(&task, &missing);
+        let slot_history = store.slot(&key).unwrap();
+        assert_eq!(slot_history.decode_tps.len(), 3);
+        assert_eq!(slot_history.decode_tps.peak, 15.0);
+
+        store.observe(&missing, &task);
+        assert_eq!(store.slot(&key).unwrap().decode_tps.len(), 4);
     }
 }

@@ -175,6 +175,7 @@ pub fn raster(
 }
 
 /// Convenience text for tests/diagnostics: one string per terminal row.
+#[allow(dead_code)] // retained raster diagnostic/test helper
 pub fn raster_text(values: &[f64], cells: usize, rows: usize, scale: RasterScale) -> Vec<String> {
     raster(values, cells, rows, scale)
         .into_iter()
@@ -183,6 +184,7 @@ pub fn raster_text(values: &[f64], cells: usize, rows: usize, scale: RasterScale
 }
 
 /// Convert a slice into a bounded deque (useful for callers/tests).
+#[allow(dead_code)] // retained helper for bounded-history callers/tests
 pub fn bounded(values: &[f64]) -> VecDeque<f64> {
     values.iter().copied().collect()
 }

@@ -144,7 +144,13 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             .as_ref()
             .map(|(ok, text)| (*ok, text.as_str()))
     };
-    let max_focus = if area.width < 90 { 3 } else { 4 };
+    let max_focus = if area.width < 90 {
+        3
+    } else if area.width >= 110 {
+        5
+    } else {
+        4
+    };
     let fixed = header.len() + 1 + table.len() + 2 + usize::from(status.is_some());
     let gpu_reserve = if area.height >= 18 { 5 } else { 3 };
     let available = (area.height as usize).saturating_sub(fixed + 1);
@@ -363,10 +369,17 @@ fn history_or(values: Option<Vec<f64>>, fallback: f64) -> Vec<f64> {
         .unwrap_or_else(|| vec![fallback])
 }
 
+/// Stable fixed rate ceiling from a sticky peak and current fallback value.
+fn rate_scale_max(peak: f64, fallback: f64) -> f64 {
+    crate::history::nice_ceiling(peak.max(fallback))
+}
+
 /// Stable fixed rate scale from a sticky peak and current fallback value.
 fn rate_scale(peak: f64, fallback: f64) -> RasterScale {
-    let max = crate::history::nice_ceiling(peak.max(fallback));
-    RasterScale::Fixed { min: 0.0, max }
+    RasterScale::Fixed {
+        min: 0.0,
+        max: rate_scale_max(peak, fallback),
+    }
 }
 
 /// Render one braille row with active ramp colour or a dimmed inactive ramp.
@@ -750,8 +763,18 @@ fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> 
     let title = format!("FOCUS {} · s{}", engine.upstream, slot.id);
     let mut lines = vec![section_rule(&title, width)];
     lines.push(slot_graph_line(app, engine, slot, width));
+    let scale_hint = if width >= 110 && limit >= 2 {
+        focus_scale_hint(app, engine)
+    } else {
+        None
+    };
+    let detail_limit = if scale_hint.is_some() {
+        limit.saturating_sub(1)
+    } else {
+        limit.max(1)
+    };
     let details = situation::focus_lines(engine, slot, &app.snapshot);
-    for (index, detail) in details.into_iter().take(limit.max(1)).enumerate() {
+    for (index, detail) in details.into_iter().take(detail_limit).enumerate() {
         let style = if index == 0 {
             theme::text()
         } else {
@@ -759,7 +782,21 @@ fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> 
         };
         lines.push(Line::from(Span::styled(format!(" {detail}"), style)));
     }
+    if let Some(hint) = scale_hint {
+        lines.push(Line::from(Span::styled(format!(" {hint}"), theme::muted())));
+    }
     lines
+}
+
+/// Wide-terminal note exposing the sticky rate ceilings behind focus colour.
+fn focus_scale_hint(app: &App, engine: &EngineSnapshot) -> Option<String> {
+    let now = situation::EngineNow::from_engine(engine);
+    let history = app.history.engine(&engine.upstream);
+    let prefill_peak = history.map_or(0.0, |h| h.prefill_tps.peak);
+    let decode_peak = history.map_or(0.0, |h| h.decode_tps.peak);
+    let pre_max = rate_scale_max(prefill_peak, now.prefill_tps);
+    let dec_max = rate_scale_max(decode_peak, now.decode_tps);
+    Some(format!("scale pre {pre_max:.0} t/s · dec {dec_max:.0} t/s"))
 }
 
 fn render_gpu_section(frame: &mut Frame, area: Rect, app: &App) {
@@ -2070,6 +2107,7 @@ mod tests {
             "prompt 121639 · 66081 new + 0 cached",
             "done 33 new + 0 cached prompt · 12 generated",
             "pid 812",
+            "scale pre 400 t/s",
             "GPU1 · 10.70 GiB",
             "uncapped",
             "HOST 24.0 GiB available",
@@ -2162,6 +2200,7 @@ mod tests {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
         assert_eq!(text.lines().count(), 24);
+        assert!(!text.contains("scale pre"));
     }
 
     #[test]

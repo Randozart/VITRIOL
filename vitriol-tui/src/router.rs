@@ -36,7 +36,9 @@ pub struct RouterSnapshot {
     pub base_url: String,
     pub upstreams: Vec<RouterUpstream>,
     pub sessions_count: usize,
+    #[allow(dead_code)] // retained router status contract field
     pub routed: BTreeMap<(String, u64), u64>,
+    #[allow(dead_code)] // retained router status contract field
     pub affinity_hits: u64,
     pub spills: u64,
     pub failovers: u64,

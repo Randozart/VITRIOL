@@ -8,6 +8,7 @@ pub struct Config {
     pub gen_port: Option<u16>,
     /// Front-door router base URL (`VITRIOL_ROUTER_URL`; default :8279).
     pub router_url: String,
+    #[allow(dead_code)] // retained for legacy single-log helpers/tests
     pub log_dir: PathBuf,
     pub repo_root: PathBuf,
     pub home_dir: PathBuf,
@@ -41,6 +42,7 @@ impl Config {
         }
     }
 
+    #[allow(dead_code)] // retained for legacy gen-log fallback
     pub fn gen_log(&self) -> PathBuf {
         self.log_dir.join("vitriol_gen.log")
     }

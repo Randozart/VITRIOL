@@ -20,6 +20,7 @@ pub struct GenSnapshot {
     /// Model context length, when the server reports it.
     pub n_ctx: Option<u64>,
     /// Number of parallel slots, when the server reports it.
+    #[allow(dead_code)] // retained contract field for future topology display
     pub n_parallel: Option<u64>,
     /// Latest decode throughput parsed from the gen log (`eval time` line).
     pub decode_t_s: f64,
@@ -54,6 +55,7 @@ pub struct SlotSnapshot {
     /// Tokens decoded for the current task.
     pub n_decoded: u64,
     /// Tokens remaining until the current task finishes.
+    #[allow(dead_code)] // retained contract field for future progress display
     pub n_remain: u64,
     /// The slot's context window (2026-09-01 spring cleaning: previously
     /// dropped by the parser). Lets the UI show filled-vs-window per slot —
@@ -76,6 +78,7 @@ pub struct SlotSnapshot {
 
 impl SlotSnapshot {
     /// Decode progress fraction 0..1; `None` when nothing to show.
+    #[allow(dead_code)] // retained slot progress helper
     pub fn progress(&self) -> Option<f64> {
         if !self.is_processing {
             return None;
@@ -94,6 +97,7 @@ impl SlotSnapshot {
         self.is_processing && self.n_decoded == 0
     }
 
+    #[allow(dead_code)] // retained slot total helper
     pub fn total_tokens(&self) -> u64 {
         self.n_decoded + self.n_remain
     }
@@ -320,8 +324,10 @@ pub struct SplitDeviceSnapshot {
     pub visits: u64,
     pub full_attn_visits: u64,
     pub weights_mib: f64,
+    #[allow(dead_code)] // retained split contract field
     pub output_head: bool,
     pub sm_cap_requested: f64,
+    #[allow(dead_code)] // retained split contract field
     pub sm_cap_effective: f64,
     pub sm_cap_applied: bool,
     pub sm_cap_target_sms: u64,
@@ -331,9 +337,13 @@ pub struct SplitDeviceSnapshot {
 /// Split topology summary reported by the engine (`/props.split`).
 #[derive(Debug, Clone, Default)]
 pub struct SplitSnapshot {
+    #[allow(dead_code)] // retained split contract field
     pub n_phys_layers: u64,
+    #[allow(dead_code)] // retained split contract field
     pub n_visits: u64,
+    #[allow(dead_code)] // retained split contract field
     pub hops: u64,
+    #[allow(dead_code)] // retained split contract field
     pub output_device: Option<u64>,
     pub devices: Vec<SplitDeviceSnapshot>,
 }
@@ -369,6 +379,7 @@ pub struct EngineSnapshot {
     /// Base URL polled for this engine.
     pub base_url: String,
     /// Router priority (0 = preferred).
+    #[allow(dead_code)] // retained router priority for future placement display
     pub priority: u8,
     pub gen: GenSnapshot,
 }
@@ -385,6 +396,7 @@ pub struct Snapshot {
     pub engines: Vec<EngineSnapshot>,
     pub router: Option<crate::router::RouterSnapshot>,
     pub host: HostSnapshot,
+    #[allow(dead_code)] // retained for service-state diagnostics
     pub service_state: String,
     pub configured_profile: Option<String>,
     pub mismatch: bool,

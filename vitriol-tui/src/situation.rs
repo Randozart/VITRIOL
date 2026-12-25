@@ -40,6 +40,7 @@ pub fn slot_rate(slot: &SlotSnapshot) -> f64 {
 
 /// Phase-appropriate progress bar for an active slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)] // retained compatibility helper for external callers
 pub struct SlotBar {
     /// Fill ratio in `0..1`.
     pub ratio: f64,
@@ -59,6 +60,7 @@ pub fn slot_context_ratio(engine: &EngineSnapshot, slot: &SlotSnapshot) -> Optio
 }
 
 /// Return the one progress bar shown on an active slot row.
+#[allow(dead_code)] // retained compatibility helper for external callers
 pub fn slot_bar(engine: &EngineSnapshot, slot: &SlotSnapshot) -> Option<SlotBar> {
     match slot_phase(slot) {
         SlotPhase::Idle => None,
@@ -542,6 +544,7 @@ pub fn engine_cap_label(engine: &EngineSnapshot) -> Option<String> {
 }
 
 /// Compact summary for narrow terminals.
+#[allow(dead_code)] // retained compact summary helper for future layouts
 pub fn compact_summary_line(snapshot: &Snapshot) -> String {
     let pool = PoolNow::from_snapshot(snapshot);
     let router = match &snapshot.router {
@@ -610,6 +613,7 @@ pub fn engine_body_lines(engine: &EngineSnapshot, snapshot: &Snapshot) -> Vec<St
 }
 
 /// Compact router strip for narrow terminals.
+#[allow(dead_code)] // retained compact router helper for future layouts
 pub fn router_line_compact(snapshot: &Snapshot) -> Option<String> {
     let r = snapshot.router.as_ref()?;
     let ups = r

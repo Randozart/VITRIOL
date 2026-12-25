@@ -18,8 +18,9 @@ python3 -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py sc
 
 python3 scripts/check-vitriol-static.py
 
-echo "== vitriol-tui fmt + tests =="
+echo "== vitriol-tui fmt + tests + warning baseline =="
 (cd "$ROOT/vitriol-tui" && cargo fmt --check && cargo test --quiet)
+python3 "$ROOT/scripts/check-tui-warnings.py"
 
 if [[ "$RUN_ENGINE" == "1" ]]; then
     echo "== engine CPU tests =="

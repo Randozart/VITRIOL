@@ -417,6 +417,7 @@ pub enum BrailleRamp {
     /// Power draw: green, gold, over-limit red.
     Power,
     /// Decode velocity: red (slow), gold, green (fast).
+    #[allow(dead_code)] // retained palette ramp for future velocity gauges/tests
     Velocity,
 }
 

@@ -1108,11 +1108,13 @@ struct server_context_impl {
         m.live_processing_slots = n_proc;
         m.live_decode_tps       = decode_tps;
 
-        m.live_prompt_tokens = metrics.prompt.count + n_prompt_queued;
+        // "inflight" is the unflushed active prompt window, not the cumulative
+        // counter (so it reads 0 when all slots are idle).
+        m.live_prompt_tokens = n_prompt_queued;
         const int64_t now    = ggml_time_us();
         const double  queued_s =
             (n_prompt_queued > 0 && t_prompt_start > 0) ? (double) (now - t_prompt_start) / 1e6 : 0.0;
-        m.live_prompt_seconds = (double) metrics.prompt.time / 1e6 + queued_s;
+        m.live_prompt_seconds = queued_s;
         m.live_prompt_tps     = queued_s > 0.0 ? (double) n_prompt_queued / queued_s : 0.0;
     }
 

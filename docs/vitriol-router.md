@@ -90,8 +90,13 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
     `predicted_tokens_seconds` (and their `vitriol:` mirror) recomputed from
     the summed counters; other gauges max; plus `vitriol_router_*` counters
   - `GET /props`, `GET /v1/models` — first healthy upstream
-  - `GET /router/status` — upstream health, slot tables, session count,
-    counters, last 50 decisions, last 20 proxied non-completion requests
+  - `GET /router/status` — upstream health, slot tables, per-upstream
+    `reserved` (unexpired `session_ttl_s` affinity sessions assigned to that
+    upstream, matching the spread reservation accounting), session count,
+    counters, last 50 decisions, last 20 proxied non-completion requests.
+    `vitriol-tui` uses this endpoint for multi-engine discovery and router
+    state, then polls each upstream's `/slots` + `/metrics` directly (the
+    flattened `/metrics` above is not used for per-card token values).
 - Decision log: JSON lines at `[log] file` (default
   `/home/randozart/.vitriol/router.log`).
 

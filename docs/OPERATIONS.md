@@ -108,11 +108,35 @@ journalctl --system -u vitriol-autosave.service -f  # watch the watchdogs
 
 ## Terminal dashboard
 
-Run `vitriol tui` to see the running engine, selected config, slot fill,
-throughput, draft acceptance, and GPU placement. Press `a` on Dashboard to
-switch profiles or manage the system service. Switching profiles saves the
-selection. Use Restart to apply it to a running engine. Service actions use
-the same permissions as `vitriol service`.
+Run `vitriol tui` to see the whole local inference situation on one screen:
+router health/upstream reservations and the latest route, one card per engine
+(`vitriol-router` upstream: GPU identity, model/profile, topology/cap, every
+slot with live prefill/decode tokens and t/s, `Now` live counts, `Done`
+completed-since-start counters from that engine's `/metrics`, and TTFT/cache/
+restore/KV details), factual warnings (engine down, router down, requested
+SM-cap not applied, free VRAM <1 GiB, profile mismatch), host available RAM,
+and per-GPU VRAM/util/temp/power/clocks/PCIe/placement.
+
+- **Endpoint discovery**: unless `VITRIOL_GEN_PORT` is set, the TUI reads
+  `VITRIOL_ROUTER_URL` (default `http://127.0.0.1:8279`) `/router/status` and
+  polls each upstream directly. A missing/404 router falls back to the active
+  profile's `server.port` and labels the engine `direct` with a warning. The
+  single-upstream split fallback renders one engine card with all four slots.
+- **Now vs Done**: `Now` is live from each engine's `/slots` and live gauges;
+  `Done` is that engine's cumulative `/metrics` counters (flushed at prompt/
+  task boundaries). Pool prefill/decode t/s is summed across engines. The TUI
+  never uses the router's flattened `/metrics` for per-card token values.
+- **One-shot dump**: `vitriol-tui --dump` (or `vitriol-tui --dump`) prints one
+  poll cycle as plain text using the same situation/card model, suitable for
+  logs and scripts; it exits 0 even when individual services are down.
+- **Logs**: Engine output is per-engine (`[gpu1] …`, `[gpu0] …`); engine logs
+  are discovered from `/proc/<pid>/fd/1` rather than a hard-coded path. Slots
+  and Events use composite keys (`gpu1:0`, `gpu0:0`) so local slot 0 on each
+  card never collides.
+
+Press `a` on Dashboard to switch profiles or manage the system service.
+Switching profiles saves the selection. Use Restart to apply it to a running
+engine. Service actions use the same permissions as `vitriol service`.
 
 Press `l` on Dashboard to toggle its log sidebar. It docks to the right on
 wide terminals and overlays the right side on narrow ones. The full Logs tab

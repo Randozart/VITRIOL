@@ -244,11 +244,21 @@ fn render_engine(frame: &mut Frame, area: Rect, app: &App) {
                 .n_ctx
                 .or(engine.n_ctx)
                 .map_or_else(|| "—".into(), |value| value.to_string());
-            let activity = if slot.is_processing { "busy" } else { "idle" };
-            lines.push(datum(
-                &format!("Slot {}", slot.id),
-                format!("{filled}/{window} · {activity}"),
-            ));
+            let detail = if !slot.is_processing {
+                format!("{filled}/{window} · idle")
+            } else if let Some(percent) = slot.prefill_percent() {
+                format!(
+                    "prefill {:.0}% · {filled}/{window} · {} new",
+                    100.0 * percent,
+                    slot.prompt_processed.unwrap_or(0)
+                )
+            } else {
+                let ctx = slot
+                    .context_percent()
+                    .map_or_else(String::new, |p| format!(" · {:.0}% ctx", 100.0 * p));
+                format!("decode {} gen{ctx}", slot.n_decoded)
+            };
+            lines.push(datum(&format!("Slot {}", slot.id), detail));
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -557,9 +567,12 @@ fn render_slot_progress_row(frame: &mut Frame, area: Rect, slot: &crate::model::
         cols[0],
     );
     if slot.is_prompt_eval() {
+        let percent = slot
+            .prefill_percent()
+            .map_or_else(String::new, |p| format!("{:.0}% · ", 100.0 * p));
         let progress = match (slot.prompt_processed, slot.prompt_cached) {
             (Some(processed), Some(cached)) => {
-                format!("prefill {processed} new · {cached} cached")
+                format!("{percent}prefill {processed} new · {cached} cached")
             }
             _ => "prefill · cache unknown".into(),
         };
@@ -929,13 +942,13 @@ fn log_status(app: &App) -> String {
     let level = if app.logs_verbose {
         "Detail"
     } else {
-        "Concise"
+        "Concise · one row/slot · v Detail"
     };
     format!(" {level} · ↑↓ scroll · End latest")
 }
 
 fn filtered_lines(lines: &[String], query: &str, verbose: bool) -> Vec<String> {
-    lines
+    let filtered: Vec<String> = lines
         .iter()
         .filter_map(|line| {
             if !verbose
@@ -951,7 +964,12 @@ fn filtered_lines(lines: &[String], query: &str, verbose: bool) -> Vec<String> {
                 None
             }
         })
-        .collect()
+        .collect();
+    if verbose {
+        filtered
+    } else {
+        crate::logs::collapse_slot_timings(&filtered, true)
+    }
 }
 
 /// A ratio safe against a zero denominator.
@@ -1256,5 +1274,25 @@ mod tests {
             filtered_lines(&lines, "heartbeat", false),
             [lines[1].clone()]
         );
+    }
+
+    #[test]
+    fn concise_logs_collapse_slot_progress_and_detail_keeps_all() {
+        let lines: Vec<String> = (0..50)
+            .map(|i| {
+                format!(
+                    "I slot print_timing: id  0 | task 7 | prompt processing, n_tokens = {:>6}, progress = 0.50, t = 4.00 s / 200.00 tokens per second",
+                    128 * i
+                )
+            })
+            .chain(std::iter::once(
+                "W srv operator: kept warning".to_string(),
+            ))
+            .collect();
+        let concise = filtered_lines(&lines, "", false);
+        assert_eq!(concise.len(), 2);
+        assert!(concise[0].contains("n_tokens =   6272"));
+        assert_eq!(concise[1], "W srv operator: kept warning");
+        assert_eq!(filtered_lines(&lines, "", true).len(), lines.len());
     }
 }

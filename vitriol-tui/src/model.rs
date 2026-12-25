@@ -89,6 +89,28 @@ impl SlotSnapshot {
     pub fn total_tokens(&self) -> u64 {
         self.n_decoded + self.n_remain
     }
+
+    /// Prompt-evaluation completion fraction 0..1 while prefilling.
+    /// Uses the authoritative `/slots` fields: done = cached + processed,
+    /// total = filled prompt tokens (`n_prompt_tokens`).
+    pub fn prefill_percent(&self) -> Option<f64> {
+        if !self.is_prompt_eval() {
+            return None;
+        }
+        let total = self.filled.filter(|total| *total > 0)?;
+        let done = self
+            .prompt_processed
+            .unwrap_or(0)
+            .saturating_add(self.prompt_cached.unwrap_or(0));
+        Some((done as f64 / total as f64).clamp(0.0, 1.0))
+    }
+
+    /// Filled context window fraction 0..1 (filled tokens / window).
+    pub fn context_percent(&self) -> Option<f64> {
+        let window = self.n_ctx.filter(|window| *window > 0)?;
+        let filled = self.filled?;
+        Some((filled as f64 / window as f64).clamp(0.0, 1.0))
+    }
 }
 
 #[cfg(test)]
@@ -103,6 +125,35 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(snapshot.total_tokens(), 512);
+    }
+
+    #[test]
+    fn prefill_and_context_percent_from_slots() {
+        let prefill = SlotSnapshot {
+            is_processing: true,
+            filled: Some(2000),
+            prompt_processed: Some(400),
+            prompt_cached: Some(600),
+            ..Default::default()
+        };
+        assert_eq!(prefill.prefill_percent(), Some(0.5));
+        let decode = SlotSnapshot {
+            is_processing: true,
+            n_decoded: 10,
+            n_remain: 20,
+            filled: Some(1000),
+            n_ctx: Some(2000),
+            ..Default::default()
+        };
+        assert_eq!(decode.prefill_percent(), None);
+        assert_eq!(decode.context_percent(), Some(0.5));
+        let clamped = SlotSnapshot {
+            is_processing: true,
+            filled: Some(100),
+            prompt_processed: Some(150),
+            ..Default::default()
+        };
+        assert_eq!(clamped.prefill_percent(), Some(1.0));
     }
 }
 

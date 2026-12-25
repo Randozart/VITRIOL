@@ -3937,7 +3937,33 @@ struct server_context_impl {
                                                 (long long) overshoot, (long long) growth);
                                     }
                                 }
+                                if (!restored_covered) {
+                                    // a strict extension of the live slot needs no rollback:
+                                    // the SWA checkpoint gate would otherwise roll back to an
+                                    // old user-start checkpoint even though the whole cached
+                                    // prompt is an exact prefix of the new task
+                                    const llama_pos pos_max =
+                                        llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id);
+                                    const bool pure_append = !slot.prompt.tokens.has_mtmd && has_new_tokens &&
+                                                             n_past > 0 &&
+                                                             (size_t) n_past == slot.prompt.tokens.size() &&
+                                                             pos_max == (llama_pos) n_past - 1;
+                                    if (pure_append) {
+                                        restored_covered = true;
+                                        SLT_INF(slot,
+                                                "prompt cache: pure append accepted (n_past = %d, pos_max = %d, "
+                                                "prompt = %d)\n",
+                                                n_past, pos_max, (int) slot.prompt.tokens.size());
+                                    }
+                                }
                                 if (!restored_covered && pos_min >= pos_min_thold) {
+                                    const llama_pos pos_max_gate =
+                                        llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id);
+                                    SLT_INF(slot,
+                                            "prompt cache: checkpoint search (n_past = %d, slot_prompt = %d, pos_min = "
+                                            "%d, pos_max = %d, pos_min_thold = %d, checkpoints = %d)\n",
+                                            n_past, (int) slot.prompt.tokens.size(), pos_min, pos_max_gate,
+                                            pos_min_thold, (int) slot.prompt.checkpoints.size());
                                     // search for a context checkpoint
                                     const auto it = std::find_if(
                                         slot.prompt.checkpoints.rbegin(), slot.prompt.checkpoints.rend(),

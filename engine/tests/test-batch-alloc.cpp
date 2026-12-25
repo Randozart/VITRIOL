@@ -441,6 +441,23 @@ static void test_split(testing & t) {
         t.assert_equal(6u, ba.get_n_used());
     });
 
+    t.test("split_equal_small_multi_seq", [&](testing & t) {
+        // two concurrently decoding slots (1 token each) must share one ubatch
+        batch_builder bb;
+        bb.add(0, { 0 }, true);
+        bb.add(0, { 1 }, true);
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.make(), vocab, nullptr, bb.n_embd, 4, false));
+
+        llama_ubatch ub = ba.split_equal(8, false, 0, false);
+        t.assert_equal(2u, ub.n_tokens);
+        t.assert_equal(2u, ub.n_seqs);
+        t.assert_equal(2u, ub.n_seqs_unq);
+        t.assert_equal(0, ub.seq_id[0][0]);
+        t.assert_equal(1, ub.seq_id[1][0]);
+    });
+
     t.test("split_equal_per_seq", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 4; ++i) {

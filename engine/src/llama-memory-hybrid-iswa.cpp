@@ -87,7 +87,10 @@ llama_memory_context_ptr llama_memory_hybrid_iswa::init_batch(llama_batch_allocr
                 //   so that the rollback snapshots remain valid
                 const uint32_t n_rs_seq = mem_recr->n_rs_seq;
 
-                ubatch = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0, per_seq_ubatch);
+                // decode-sized batches fit the dense bias easily; keep multi-seq
+                // packing so two concurrently decoding slots share one forward pass
+                const bool per_seq = per_seq_ubatch && balloc.get_n_tokens() > 8;
+                ubatch             = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0, per_seq);
             }
 
             if (ubatch.n_tokens == 0) {

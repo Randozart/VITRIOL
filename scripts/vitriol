@@ -3523,7 +3523,7 @@ ${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
         # 2026-12-24: gpu0 lane — when invoked BY the vitriol-server-gpu0 unit's
         # own ExecStartPre, stopping the MAIN pair would violate I6 (never stop
         # the 8279 service). In-unit means pidfile cleanup only, same as main.
-        local own_cgroup=false
+        own_cgroup=false
         if grep -qa "vitriol-server.service\|vitriol-server-gpu0.service" /proc/self/cgroup 2>/dev/null; then
             own_cgroup=true
         fi

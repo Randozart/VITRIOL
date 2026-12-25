@@ -61,7 +61,9 @@ KINTSUGI_REFERENCE_SAVE_DIR = os.path.expanduser(
 )
 INKLING_SAVE_DIR = os.path.expanduser("~/.vitriol/checkpoints-inkling")
 INKLING2_SAVE_DIR = "/scratch/kvtier-inkling2"
-INKLING2_SPLIT_SAVE_DIR = "/scratch/kvtier-inkling2-split"  # single split server (2026-12-25)
+INKLING2_SPLIT_SAVE_DIR = (
+    "/scratch/kvtier-inkling2-split"  # single split server (2026-12-25)
+)
 INKLING2_GPU0_SAVE_DIR = "/scratch/kvtier-inkling2-gpu0"  # dream lane (2026-12-24)
 SAVE_DIR = DEFAULT_SAVE_DIR
 BASE = f"http://127.0.0.1:{PORT}"

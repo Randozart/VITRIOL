@@ -550,9 +550,14 @@ pub fn dump_text(snapshot: &Snapshot) -> String {
     ));
     for gpu in &snapshot.gpus {
         let free = gpu.vram_total_mib.saturating_sub(gpu.vram_used_mib);
+        let temp = if gpu.temp_c > 0 {
+            format!(" · temp {}C", gpu.temp_c)
+        } else {
+            String::new()
+        };
         lines.push(format!(
-            "GPU{} {} used/free VRAM {}/{} MiB · util {}% · temp {}C",
-            gpu.index, gpu.vram_used_mib, free, gpu.vram_total_mib, gpu.util_pct, gpu.temp_c
+            "GPU{} {} used/free VRAM {}/{} MiB · util {}%{temp}",
+            gpu.index, gpu.vram_used_mib, free, gpu.vram_total_mib, gpu.util_pct
         ));
     }
     lines.join("\n")

@@ -202,24 +202,50 @@ impl Poller {
         router: &crate::router::RouterSnapshot,
     ) -> Vec<EngineSnapshot> {
         let discovered = discover_engines();
+        let jobs = router
+            .upstreams
+            .iter()
+            .map(|up| {
+                let port = url_port(&up.url);
+                let pid = port.and_then(|port| engine_pid_for_port(&discovered, port));
+                (up, pid)
+            })
+            .collect::<Vec<_>>();
+        // Poll each engine in parallel so one hung engine cannot delay the
+        // other engine's fresh card.
+        let polled = std::thread::scope(|scope| {
+            let handles = jobs
+                .iter()
+                .map(|(up, pid)| {
+                    let agent = agent.clone();
+                    let url = up.url.clone();
+                    let up_flag = up.up;
+                    let pid = *pid;
+                    scope.spawn(move || {
+                        let gen = if up_flag {
+                            poll_engine_api(&agent, &url, pid)
+                        } else {
+                            GenSnapshot {
+                                effective_port: url_port(&url),
+                                model_pid: pid,
+                                ..Default::default()
+                            }
+                        };
+                        (gen, pid.and_then(log_path_for_pid))
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or_default())
+                .collect::<Vec<_>>()
+        });
         let mut engines = Vec::new();
-        for up in &router.upstreams {
-            let port = url_port(&up.url);
-            let pid = port.and_then(|port| engine_pid_for_port(&discovered, port));
-            let mut gen = if up.up {
-                poll_engine_api(agent, &up.url, pid)
-            } else {
-                GenSnapshot {
-                    effective_port: port,
-                    model_pid: pid,
-                    ..Default::default()
-                }
-            };
+        for ((up, _), (mut gen, log_path)) in jobs.into_iter().zip(polled) {
             let runtime = self
                 .runtimes
                 .entry(up.name.clone())
                 .or_insert_with(EngineRuntime::new);
-            let log_path = pid.and_then(log_path_for_pid);
             observe_engine_log(runtime, log_path.as_deref(), &mut gen);
             engines.push(EngineSnapshot {
                 upstream: up.name.clone(),

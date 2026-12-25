@@ -51,14 +51,8 @@ fn parse_gpu_line(line: &str) -> Option<GpuSnapshot> {
         .next()
         .and_then(|f| f.parse::<u64>().ok())
         .unwrap_or(0);
-    let util_pct = fields
-        .next()
-        .and_then(|f| f.parse::<u8>().ok())
-        .unwrap_or(0);
-    let temp_c = fields
-        .next()
-        .and_then(|f| f.parse::<u8>().ok())
-        .unwrap_or(0);
+    let util_pct = fields.next().and_then(parse_round_u8).unwrap_or(0);
+    let temp_c = fields.next().and_then(parse_round_u8).unwrap_or(0);
     let power_w = fields
         .next()
         .and_then(|f| f.parse::<f64>().ok())
@@ -148,6 +142,15 @@ pub fn query_processes(gpus: &[GpuSnapshot]) -> Vec<GpuProcess> {
         .collect()
 }
 
+/// Parse a `nvidia-smi` numeric field that may carry decimals (`temp` with
+/// `nounits` is emitted as e.g. `66.84`) and clamp it into a `u8`.
+fn parse_round_u8(field: &str) -> Option<u8> {
+    let value = field.trim().parse::<f64>().ok()?;
+    value
+        .is_finite()
+        .then(|| value.round().clamp(0.0, 255.0) as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +174,14 @@ mod tests {
         assert_eq!(g.pcie_gen_max, 3);
         assert_eq!(g.pcie_width_current, 16);
         assert_eq!(g.pcie_width_max, 16);
+    }
+
+    #[test]
+    fn gpu_line_accepts_decimal_temperature_and_util() {
+        let line = "0, GPU-aaaa, NVIDIA GeForce RTX 3060, 10788, 12288, 100.00, 66.84, 115.16, 120.00, 1845, 7301, 3, 3, 16, 16";
+        let g = parse_gpu_line(line).expect("parses live nounits row");
+        assert_eq!(g.util_pct, 100);
+        assert_eq!(g.temp_c, 67);
     }
 
     #[test]

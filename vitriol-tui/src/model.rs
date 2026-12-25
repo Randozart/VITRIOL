@@ -379,9 +379,6 @@ pub struct HostSnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
-    // Compatibility primary-engine view for the transitional single-engine
-    // renderer (removed in the multi-engine dashboard stage).
-    pub gen: GenSnapshot,
     pub engines: Vec<EngineSnapshot>,
     pub router: Option<crate::router::RouterSnapshot>,
     pub host: HostSnapshot,

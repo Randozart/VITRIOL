@@ -1,7 +1,7 @@
 //! UI state for the Dashboard and Logs.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::Sender;
 
 use ratatui::layout::{Position, Rect};
@@ -96,7 +96,7 @@ pub struct App {
     pub tab: Tab,
     pub tab_hits: Vec<(Rect, Tab)>,
     pub caduceus_hit: Rect,
-    pub decode_history: VecDeque<f64>,
+    pub decode_history: BTreeMap<String, VecDeque<f64>>,
     pub log_source: LogSource,
     pub log_sidebar: bool,
     pub log_slot: Option<u64>,
@@ -111,7 +111,7 @@ pub struct App {
     pub action_status: Option<(bool, String)>,
     pub action_log: VecDeque<String>,
     slot_history: Vec<(u64, String)>,
-    prev_slots: HashMap<u64, (bool, Option<u64>)>,
+    prev_slots: HashMap<(String, u64), (bool, Option<u64>)>,
 }
 
 impl App {
@@ -122,7 +122,7 @@ impl App {
             tab: Tab::Dashboard,
             tab_hits: Vec::new(),
             caduceus_hit: Rect::default(),
-            decode_history: VecDeque::new(),
+            decode_history: BTreeMap::new(),
             log_source: LogSource::Engine,
             log_sidebar: false,
             log_slot: None,
@@ -282,7 +282,12 @@ impl App {
         if !self.log_source.is_slot_scoped() {
             self.set_log_source(LogSource::Slots);
         }
-        let mut ids: BTreeSet<u64> = self.snapshot.gen.slots.iter().map(|slot| slot.id).collect();
+        let mut ids: BTreeSet<u64> = self
+            .snapshot
+            .engines
+            .iter()
+            .flat_map(|engine| engine.gen.slots.iter().map(|slot| slot.id))
+            .collect();
         if self.log_source == LogSource::Slots {
             ids.extend(self.snapshot.logs.slot_tails.keys().copied());
         } else {
@@ -390,24 +395,38 @@ impl App {
                     .map(|lane| lane.model.clone());
             }
         }
-        if !snapshot.gen.up || snapshot.gen.model_pid != self.snapshot.gen.model_pid {
-            self.decode_history.clear();
-            self.prev_slots.clear();
-        }
-        if snapshot.gen.up {
-            self.decode_history.push_back(snapshot.gen.decode_speed);
-            if self.decode_history.len() > 120 {
-                self.decode_history.pop_front();
+        let names = snapshot
+            .engines
+            .iter()
+            .map(|engine| engine.upstream.as_str())
+            .collect::<BTreeSet<_>>();
+        self.decode_history
+            .retain(|upstream, _| names.contains(upstream.as_str()));
+        self.prev_slots
+            .retain(|(upstream, _), _| names.contains(upstream.as_str()));
+        for engine in &snapshot.engines {
+            let history = self
+                .decode_history
+                .entry(engine.upstream.clone())
+                .or_default();
+            if engine.gen.up {
+                history.push_back(engine.gen.decode_speed);
+                if history.len() > 120 {
+                    history.pop_front();
+                }
+            } else {
+                history.clear();
             }
+            self.observe_slots(&engine.upstream, &engine.gen.slots);
         }
-        self.observe_slots(&snapshot.gen.slots);
         self.snapshot = snapshot;
     }
 
-    fn observe_slots(&mut self, slots: &[SlotSnapshot]) {
+    fn observe_slots(&mut self, upstream: &str, slots: &[SlotSnapshot]) {
         for slot in slots {
             let current = (slot.is_processing, slot.id_task);
-            let transition = match self.prev_slots.insert(slot.id, current) {
+            let key = (upstream.to_string(), slot.id);
+            let transition = match self.prev_slots.insert(key, current) {
                 Some((true, _)) if !current.0 => "released",
                 Some((true, task)) if task != current.1 => "new task",
                 Some((false, _)) | None if current.0 => "acquired",
@@ -418,7 +437,11 @@ impl App {
                 .map_or_else(String::new, |value| format!(" · {value} filled"));
             self.slot_history.push((
                 slot.id,
-                format!("{} · slot {} {transition}{filled}", time_hm(), slot.id),
+                format!(
+                    "{} · {upstream} slot {} {transition}{filled}",
+                    time_hm(),
+                    slot.id
+                ),
             ));
             if self.slot_history.len() > 120 {
                 self.slot_history.remove(0);

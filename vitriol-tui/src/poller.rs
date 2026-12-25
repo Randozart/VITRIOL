@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -41,6 +41,16 @@ struct Poller {
     engine_identity: Option<(u16, Option<u32>)>,
 }
 
+/// Run one poll cycle without the UI and return the snapshot (`--dump`).
+pub fn poll_snapshot_once(cfg: Config) -> Snapshot {
+    let agent = http_agent(Duration::from_secs(3));
+    let router = caduceus::agent();
+    let mut poller = Poller::new(cfg);
+    let (tx, rx) = mpsc::channel();
+    poller.poll_once(&agent, &router, &tx);
+    rx.try_recv().unwrap_or_default()
+}
+
 /// Spawn the poller thread. `refresh_flag` is raised by the UI to force an
 /// immediate poll (the `r` key).
 pub fn spawn(cfg: Config, tx: Sender<Snapshot>, refresh_flag: Arc<AtomicBool>) {
@@ -49,15 +59,7 @@ pub fn spawn(cfg: Config, tx: Sender<Snapshot>, refresh_flag: Arc<AtomicBool>) {
         .spawn(move || {
             let agent = http_agent(Duration::from_secs(3));
             let router = caduceus::agent();
-            let mut poller = Poller {
-                gen_tail: LogTail::new(LOG_TAIL_CAP),
-                caduceus_tail: LogTail::new(LOG_TAIL_CAP),
-                catalog: caduceus::CatalogCache::default(),
-                decode_beat_offset: None,
-                last_live_t_s: 0.0,
-                engine_identity: None,
-                cfg,
-            };
+            let mut poller = Poller::new(cfg);
             loop {
                 if !poller.poll_once(&agent, &router, &tx) {
                     break;
@@ -72,6 +74,18 @@ pub fn spawn(cfg: Config, tx: Sender<Snapshot>, refresh_flag: Arc<AtomicBool>) {
 }
 
 impl Poller {
+    fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            gen_tail: LogTail::new(LOG_TAIL_CAP),
+            caduceus_tail: LogTail::new(LOG_TAIL_CAP),
+            catalog: caduceus::CatalogCache::default(),
+            decode_beat_offset: None,
+            last_live_t_s: 0.0,
+            engine_identity: None,
+        }
+    }
+
     /// Run one full poll cycle and publish the snapshot.
     fn poll_once(&mut self, agent: &Agent, router: &Agent, tx: &Sender<Snapshot>) -> bool {
         self.caduceus_tail
@@ -81,16 +95,13 @@ impl Poller {
         let settings = profile::parse_ini(&config);
         let (service_state, service_pid) = poll_service();
         let (router_snapshot, engines, logs) = self.collect_engines(agent, &settings, service_pid);
-        let gen = engines
+        let mismatch = engines
             .first()
-            .map(|engine| engine.gen.clone())
-            .unwrap_or_default();
-        let mismatch = model_mismatch(&settings, &gen);
+            .is_some_and(|engine| model_mismatch(&settings, &engine.gen));
         let configured_profile =
             profile::active_name_with_marker(&self.cfg, &config, &profile::discover(&self.cfg))
                 .or_else(|| (!config.is_empty()).then(|| "Custom config".into()));
         tx.send(Snapshot {
-            gen,
             engines,
             router: router_snapshot,
             host: read_host_memory(),

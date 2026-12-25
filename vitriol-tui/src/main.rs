@@ -13,6 +13,7 @@ mod poller;
 mod profile;
 mod request_metrics;
 mod router;
+mod situation;
 mod theme;
 mod ui;
 
@@ -31,6 +32,11 @@ use crate::control::{Action, ServiceAction};
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 fn main() -> io::Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--dump") {
+        let snapshot = poller::poll_snapshot_once(config::Config::from_env());
+        println!("{}", situation::dump_text(&snapshot));
+        return Ok(());
+    }
     let cfg = config::Config::from_env();
     let (tx, rx) = mpsc::channel();
     let (ctrl_tx, ctrl_rx) = mpsc::channel();

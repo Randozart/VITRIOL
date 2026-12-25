@@ -176,6 +176,9 @@ class llama_kv_cache : public llama_memory_i {
 
     uint32_t get_n_kv(const slot_info & sinfo) const;
 
+    // Diagnostic (plan 1350 D0): highest used cell index + 1 in the pool.
+    uint32_t get_used_max_p1() const;
+
     // Inkling 2 banded attention: number of leading KV cells whose positions are contiguous with the ubatch tail (0 = not eligible)
     // 2026-12-24: cell_start receives the first cell of the run (unified pools place a sequence after earlier slots); the banded views start there.
     uint32_t get_n_kv_pos_contiguous(const slot_info &    sinfo,

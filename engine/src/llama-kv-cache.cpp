@@ -1430,6 +1430,14 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
     return result;
 }
 
+uint32_t llama_kv_cache::get_used_max_p1() const {
+    if (seq_to_stream.empty()) {
+        return 0;
+    }
+    const auto & cells = v_cells[seq_to_stream[0]];
+    return cells.used_max_p1();
+}
+
 // Inkling 2 (Unsloth's llama.cpp mix b12588-mix-c0c3de8, MIT)
 uint32_t llama_kv_cache::get_n_kv_pos_contiguous(const slot_info &    sinfo,
                                                  const llama_ubatch & ubatch,
@@ -3035,6 +3043,35 @@ bool llama_kv_cache_context::apply() {
 
     kv->apply_ubatch(sinfos[i_cur], ubatches[i_cur]);
     n_kv = kv->get_n_kv(sinfos[i_cur]);
+
+    // 2026-12-25 (plan 1350 D0): opt-in decode geometry diagnostic. Prints when
+    // the effective attention width, pool high-water, token count or host-tail
+    // span changes, so a deep-decode cost can be attributed without profiling.
+    static const bool decode_log = [] {
+        const char * e = getenv("VITRIOL_DECODE_LOG");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    if (decode_log && i_cur < ubatches.size() && ubatches[i_cur].n_tokens <= 32) {
+        static uint32_t last_line[4] = { 0, 0, 0, 0 };
+        const auto &    ub           = ubatches[i_cur];
+        const uint32_t  used         = kv->get_used_max_p1();
+        const uint32_t  kv_size      = kv->get_size();
+        const char *    vram_env     = getenv("VITRIOL_KV_VRAM_CELLS");
+        const int32_t   vram         = vram_env != nullptr ? atoi(vram_env) : 0;
+        const uint32_t  host         = (vram > 0 && n_kv > (uint32_t) vram) ? n_kv - (uint32_t) vram : 0;
+        if (last_line[0] != n_kv || last_line[1] != used || last_line[2] != ub.n_tokens || last_line[3] != host) {
+            last_line[0]          = n_kv;
+            last_line[1]          = used;
+            last_line[2]          = ub.n_tokens;
+            last_line[3]          = host;
+            uint32_t       cstart = 0;
+            const uint32_t contig = kv->get_n_kv_pos_contiguous(sinfos[i_cur], ub, &cstart);
+            fprintf(stderr,
+                    "[decode-diag] n_kv=%u used_max_p1=%u kv_size=%u n_tokens=%u n_seqs=%u uniq=%u "
+                    "vram_cells=%d host_in_range=%u contig=%u cell_start=%u\n",
+                    n_kv, used, kv_size, ub.n_tokens, ub.n_seqs, ub.n_seqs_unq, vram, host, contig, cstart);
+        }
+    }
 
     return true;
 }

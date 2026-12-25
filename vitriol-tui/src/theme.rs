@@ -158,6 +158,10 @@ pub static ALL: [&Theme; 3] = [&VITRIOL, &AETHERSHIP, &ALKAHEST];
 
 static CURRENT: RwLock<&'static Theme> = RwLock::new(&VITRIOL);
 
+/// Serialises tests that temporarily switch the process-wide active theme.
+#[cfg(test)]
+pub(crate) static THEME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The theme in use.
 pub fn current() -> &'static Theme {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
@@ -464,6 +468,19 @@ pub fn ramp_color(stops: &[Color], t: f64) -> Color {
     lerp_color(stops[idx], stops[idx + 1], frac)
 }
 
+/// Fraction of a filled inactive-gauge colour blended toward the background.
+pub const INACTIVE_GRAPH_DIM: f64 = 0.35;
+
+/// Blend a colour toward a target colour by `amount` in `[0, 1]`.
+pub fn blend_toward(color: Color, toward: Color, amount: f64) -> Color {
+    lerp_color(color, toward, amount.clamp(0.0, 1.0))
+}
+
+/// Dim a gauge ramp colour toward the active background while preserving hue.
+pub fn dim_color(color: Color) -> Color {
+    blend_toward(color, BG(), INACTIVE_GRAPH_DIM)
+}
+
 /// Linear RGB interpolation between two colours.
 pub fn lerp_color(a: Color, b: Color, t: f64) -> Color {
     let (ar, ag, ab) = rgb(a);
@@ -583,6 +600,55 @@ mod tests {
             let stops = ramp.stops();
             assert!(stops.len() >= 2, "{ramp:?}");
             assert_ne!(stops[0], *stops.last().unwrap(), "{ramp:?}");
+        }
+    }
+
+    /// Inactive graph colours must stay coloured (never flat muted) yet recede
+    /// toward the active background in every theme.
+    #[test]
+    fn dim_color_preserves_ramp_identity_and_moves_toward_background() {
+        let _theme_lock = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let distance = |a: Color, b: Color| {
+            let (ar, ag, ab) = rgb(a);
+            let (br, bg, bb) = rgb(b);
+            (ar as i32 - br as i32).abs()
+                + (ag as i32 - bg as i32).abs()
+                + (ab as i32 - bb as i32).abs()
+        };
+        let roles = |theme: &Theme| {
+            [
+                theme.green,
+                theme.cyan,
+                theme.orange,
+                theme.red,
+                theme.light_yellow,
+                theme.dark_teal,
+                theme.mercury,
+            ]
+        };
+        for theme in ALL {
+            assert_theme_dimmed(theme, roles(theme), distance);
+        }
+        let active = BrailleRamp::Activity.color(0.8);
+        let dimmed = dim_color(active);
+        assert_ne!(dimmed, active);
+        assert_ne!(dimmed, MUTED());
+    }
+
+    /// Assert each of a theme's role colours dims toward its background.
+    fn assert_theme_dimmed(
+        theme: &Theme,
+        roles: [Color; 7],
+        distance: impl Fn(Color, Color) -> i32,
+    ) {
+        for role in roles {
+            let dimmed = blend_toward(role, theme.bg, INACTIVE_GRAPH_DIM);
+            assert_ne!(dimmed, role, "{}: dimmed role equals original", theme.name);
+            assert!(
+                distance(dimmed, theme.bg) < distance(role, theme.bg),
+                "{}: dimmed colour did not move toward background",
+                theme.name
+            );
         }
     }
 }

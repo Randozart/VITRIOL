@@ -108,8 +108,8 @@ jobs:
             -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
             -DVITRIOL_CACHE_STORE=OFF \
             -DLLAMA_SANITIZE_ADDRESS=ON -DLLAMA_SANITIZE_UNDEFINED=ON
-          cmake --build "$BUILD" --target test-batch-alloc test-alloc test-slot-log test-sm-cap test-ckpt-ring --parallel 4
-          ctest --test-dir "$BUILD" -R '^(test-batch-alloc|test-alloc|test-slot-log|test-sm-cap|test-ckpt-ring)$' --output-on-failure --timeout 120
+          cmake --build "$BUILD" --target test-batch-alloc test-alloc test-slot-log test-sm-cap test-ckpt-ring test-vitriol-runtime test-vitriol-pipeline --parallel 4
+          ctest --test-dir "$BUILD" -R '^(test-batch-alloc|test-alloc|test-slot-log|test-sm-cap|test-ckpt-ring|test-vitriol-runtime|test-vitriol-pipeline)$' --output-on-failure --timeout 120
 
   shell:
     name: shellcheck

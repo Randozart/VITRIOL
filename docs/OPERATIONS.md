@@ -189,6 +189,38 @@ Lines without an engine slot ID are available in Engine. Use Space to pause,
 Use [the configuration reference](CONFIG_REFERENCE.md) for profile editing.
 Placement sweeps remain available through [the sweep CLI](../libvitriol/sweep_controller.py).
 
+## Verification and hardening gates
+
+- **Fast local verifier:** `scripts/verify-fast.sh` runs shell syntax, Python
+  compile/unit tests (`test_vitriol_router.py`, `test_split_plan.py`,
+  `test_router_contract.py`, `test_sidecar_state.py`), the static runtime-knob
+  check, `vitriol-tui` fmt/tests, and the CPU-only engine build + selected ctest
+  subset (`scripts/verify-engine-cpu.sh`). Safe while production is serving.
+- **CI:** `.github/workflows/ci.yml` now includes `engine-cpu` (same CPU build
+  and selected tests), `engine-sanitize` (ASAN+UBSAN subset), Python router/
+  split/contract/state unittests, and the static knob consistency check. GPU
+  tests stay local because GitHub runners have no CUDA.
+- **GPU scratch gate:** `scripts/verify-gpu.sh [--quick]` runs the existing
+  scratch gates serially (`test-per-card-dual.sh`, `test-pure-append.sh`,
+  `test-banded-multiseq.sh`, `test-split-restore.sh`, `test-kvtier-smoke.sh`)
+  with scratch ports/dirs only. It refuses to run while production engines hold
+  the cards; run in an idle window. Results/logs land in
+  `/scratch/vitriol-gates/<timestamp>.json|.log` (or `VITRIOL_GATE_RESULT_DIR`).
+  `test-pure-append.sh` now also asserts `prompt_cache_pure_append_total >= 2`
+  and `prompt_cache_full_reset_total == 0`.
+- **Restart/upgrade drill (idle window):** after engine/router restart verify
+  router affinity persisted (same `(upstream, slot)` per reserved session),
+  sidecar restored slots, no `forcing full prompt re-processing` on a continued
+  session, and fallback counters unchanged (`prompt_cache_full_reset_total`
+  does not increase). `/runtime` schema 1 exposes the effective runtime knobs,
+  model basename/topology, SM-cap checks, validation checks, and pipeline
+  decision/reason for post-restart inspection.
+- **Runtime contract:** `GET /runtime` is additive; existing `/props`, `/slots`,
+  `/metrics` fields are unchanged. Critical runtime knobs are parsed in
+  `engine/include/vitriol-runtime.h`; router affinity files carry
+  `"__schema__": 1` and sidecar identity files `"schema": 1` with legacy
+  plain-map/bare-object readers retained.
+
 ### Local Caduceus decision model
 
 `scripts/serve-caduceus-decision.sh` starts a small local chat endpoint on

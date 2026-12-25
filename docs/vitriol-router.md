@@ -89,7 +89,7 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
     `requests_*` summed; throughput gauges `llamacpp:prompt_tokens_seconds` /
     `predicted_tokens_seconds` (and their `vitriol:` mirror) recomputed from
     the summed counters; other gauges max; plus `vitriol_router_*` counters
-  - `GET /props`, `GET /v1/models` — first healthy upstream
+  - `GET /props`, `GET /runtime`, `GET /v1/models` — first healthy upstream
   - `GET /router/status` — upstream health, slot tables, per-upstream
     `reserved` (unexpired `session_ttl_s` affinity sessions assigned to that
     upstream, matching the spread reservation accounting), session count,
@@ -99,6 +99,9 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
     flattened `/metrics` above is not used for per-card token values).
 - Decision log: JSON lines at `[log] file` (default
   `/home/randozart/.vitriol/router.log`).
+- Affinity state file (`affinity_state_file`) is written atomically as
+  `{"__schema__":1, "<session>":["upstream",slot,last_used], ...}`; the loader
+  also accepts legacy bare mappings and ignores unknown schema versions.
 
 ## Configuration (`~/.vitriol/router.toml`)
 

@@ -444,6 +444,29 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
   `llamacpp:decode_live_tokens_per_second` (mirrored under `vitriol:`), and
   `requests_processing` now reflects active processing slots in the cached
   non-blocking scrape.
+- **Runtime contract (`GET /runtime`, additive schema 1):**
+  `{"schema":1,"ok":bool,"build":{"info":...},"model":{basename,desc,ftype,
+  n_ctx_train,n_embd_inp,n_params,size_bytes},"runtime":{n_ctx,n_parallel,
+  slot_window,kv_unified,kv_unified_per_slot,cache_type_k,cache_type_v,
+  flash_attn,n_ubatch,n_ctx_checkpoints,checkpoint_min_step,cache_ram_mib,
+  ctx_resize,kv_vram_cells,ckpt_ring_persist,ckpt_ring_max_mib,
+  responses_namespace_budget_bytes,kv_cache_max_gb,kv_disk_trim_x,
+  pipeline_parallel_env},"topology":{n_devices,split},"sm_cap":[...],
+  "pipeline":{"enabled":bool,"reason":"enabled|single_device|env_disabled|
+  not_all_layers_offloaded|not_layer_split|kv_offload_disabled|
+  tensor_overrides|backend_no_async_events|reserve_fallback"},"checks":[...]}`.
+  Model path is reduced to basename; no prompt/secret data. Critical runtime
+  knobs are parsed once in `engine/include/vitriol-runtime.h`; a static check
+  verifies no direct critical `getenv` remains. Pipeline decision is pure
+  (`engine/include/vitriol-pipeline.h`) and logged once at context init;
+  per-card single-device servers report `disabled (single_device)`, split uses
+  the env/default gate.
+- **Decision counters (`llamacpp:` + `vitriol:` mirrors):**
+  `prompt_cache_pure_append_total`, `prompt_cache_restored_total`,
+  `prompt_cache_checkpoint_restore_total`, `prompt_cache_full_reset_total`,
+  `pinned_busy_defer_total`, `restore_reject_total`. Router affinity state
+  writes `"__schema__": 1` (legacy bare mapping readable); sidecar identity
+  writes `"schema": 1` (legacy readable).
 - **Smart TUI (`vitriol tui`):** btop-style visual Dashboard. Discovers engines
   from the front-door router (`VITRIOL_ROUTER_URL`, default
   `http://127.0.0.1:8279`; explicit `VITRIOL_GEN_PORT` forces direct

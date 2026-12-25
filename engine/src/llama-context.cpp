@@ -1,5 +1,6 @@
 #include "llama-context.h"
 
+#include "vitriol-runtime.h"
 #include "ggml.h"
 #include "llama-arch.h"
 #include "llama-batch.h"
@@ -449,11 +450,7 @@ llama_context::llama_context(const llama_model & model, llama_context_params par
         // pipeline parallelism fits (585 MiB CUDA0 + 1471 MiB CUDA1 compute, 30 MiB
         // host at ubatch 256) and improved decode ~9% / concurrent prefill ~9% in
         // scratch gates; enable by default, opt out with VITRIOL_PIPELINE_PARALLEL=0.
-        static const int pipeline_env = [] {
-            const char * e = getenv("VITRIOL_PIPELINE_PARALLEL");
-            return e != nullptr && e[0] != '\0' ? atoi(e) : -1;
-        }();
-        const bool pipeline_allowed = pipeline_env >= 0 ? pipeline_env != 0 : true;
+        const bool pipeline_allowed = vitriol_runtime::process_knobs().pipeline_parallel;
         bool       pipeline_parallel =
             pipeline_allowed && model.n_devices() > 1 && model.n_gpu_layers() > model.hparams.n_layer_all &&
             model.split_mode() == LLAMA_SPLIT_MODE_LAYER && cparams.offload_kqv && !model.has_tensor_overrides();

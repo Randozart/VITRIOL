@@ -18,6 +18,8 @@
 #include "server-task.h"
 #include "slot-log.h"
 #include "speculative.h"
+#include "vitriol-runtime-manifest.h"
+#include "vitriol-runtime.h"
 
 #include <sys/stat.h>
 
@@ -52,16 +54,11 @@ static const vitriol_slot_log_knobs & slot_log_knobs() {
 
 // Checkpoint-ring sidecar budget in bytes (0 disables persistence).
 static uint64_t checkpoint_ring_max_bytes() {
-    const char * persist = getenv("VITRIOL_CKPT_RING_PERSIST");
-    if (persist != nullptr && atoi(persist) == 0) {
+    const auto & k = vitriol_runtime::process_knobs();
+    if (!k.ckpt_ring_persist || k.ckpt_ring_max_mib <= 0) {
         return 0;
     }
-    const char * env = getenv("VITRIOL_CKPT_RING_MAX_MIB");
-    const long   mib = env != nullptr && env[0] != '\0' ? atol(env) : 512;
-    if (mib <= 0) {
-        return 0;
-    }
-    return (uint64_t) mib * 1024ull * 1024ull;
+    return (uint64_t) k.ckpt_ring_max_mib * 1024ull * 1024ull;
 }
 
 // Sidecar path next to a slot save file (does not touch the .bin format).
@@ -1151,6 +1148,41 @@ struct server_context_impl {
         };
     }
 
+    // Additive machine-readable runtime contract (GET /runtime, schema 1).
+    json get_runtime_json() const {
+        vitriol_runtime::ManifestInput in;
+        in.build_info = llama_build_info();
+        in.model_file = params_base.model.path;
+        if (model_tgt != nullptr) {
+            char desc[256] = {};
+            const int n = llama_model_desc(model_tgt, desc, sizeof(desc));
+            if (n >= 0) {
+                in.model_desc = desc;
+            }
+            in.model_ftype       = llama_ftype_name(llama_model_ftype(model_tgt));
+            in.model_n_ctx_train = llama_model_n_ctx_train(model_tgt);
+            in.model_n_embd_inp  = llama_model_n_embd_inp(model_tgt);
+            in.model_n_params    = llama_model_n_params(model_tgt);
+            in.model_size        = llama_model_size(model_tgt);
+        }
+        in.n_ctx                = params_base.n_ctx;
+        in.n_parallel           = params_base.n_parallel;
+        in.slot_window          = ctx_tgt != nullptr ? n_ctx_slot() : params_base.kv_unified_per_slot;
+        in.kv_unified           = params_base.kv_unified;
+        in.kv_unified_per_slot  = params_base.kv_unified_per_slot;
+        in.cache_type_k         = ggml_type_name(params_base.cache_type_k);
+        in.cache_type_v         = ggml_type_name(params_base.cache_type_v);
+        in.flash_attn           = params_base.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        in.n_ubatch             = params_base.n_ubatch;
+        in.n_ctx_checkpoints    = params_base.n_ctx_checkpoints;
+        in.checkpoint_min_step  = params_base.checkpoint_min_step;
+        in.cache_ram_mib        = params_base.cache_ram_mib;
+        in.split                = get_split_info_json();
+        in.pipeline_enabled     = false;
+        in.pipeline_reason      = "not_evaluated";
+        return vitriol_runtime::runtime_manifest(in, vitriol_runtime::process_knobs());
+    }
+
     // Emit one visible startup line for split topology and SM cap application.
     void log_split_info() const {
         llama_model_split_info si;
@@ -1284,10 +1316,7 @@ struct server_context_impl {
     bool slot_processing(int id) const { return id >= 0 && id < (int) slots.size() && slots[id].is_processing(); }
 
     // VITRIOL cooperative-VRAM: /ctx/resize opt-in (governor escalation tier)
-    bool ctx_resize_allowed = [] {
-        const char * v = getenv("VITRIOL_CTX_RESIZE");
-        return v && v[0] == '1';
-    }();
+    bool ctx_resize_allowed = vitriol_runtime::process_knobs().ctx_resize;
 
   private:
     // note: accessing these fields outside of this class is not thread-safe
@@ -5918,6 +5947,12 @@ void server_routes::init_routes() {
             }
             res->ok(props);
         }
+        return res;
+    };
+
+    this->get_runtime = [this](const server_http_req &) {
+        auto res = create_response(true);
+        res->ok(ctx_server.get_runtime_json());
         return res;
     };
 

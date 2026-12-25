@@ -1,0 +1,107 @@
+#pragma once
+
+// Shared parser for VITRIOL server/runtime safety knobs (header-only so both
+// llama core and server can include it without a link dependency).
+//
+// Precedence and defaults mirror the historical getenv() sites exactly:
+// empty/unset env -> previous default; invalid numeric env -> previous
+// fallback (and the manifest reports the ignored raw value via *_invalid).
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
+#include <string>
+
+namespace vitriol_runtime {
+
+struct Knobs {
+    /// VITRIOL_KV_VRAM_CELLS (0/unset = all VRAM; rounded to 256 by cache code).
+    uint32_t              kv_vram_cells                    = 0;
+    /// VITRIOL_CKPT_RING_PERSIST (default on; "0" disables).
+    bool                  ckpt_ring_persist                = true;
+    /// VITRIOL_CKPT_RING_MAX_MIB (default 512; <=0 disables sidecar writes).
+    int64_t               ckpt_ring_max_mib                = 512;
+    /// VITRIOL_CACHE_KEEP ("1" consumes restored prompt state resident).
+    bool                  cache_keep                       = false;
+    /// VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES (default 32768).
+    size_t                responses_namespace_budget_bytes = 32 * 1024;
+    /// VITRIOL_CTX_RESIZE ("1" allows /ctx/resize).
+    bool                  ctx_resize                       = false;
+    /// VITRIOL_KV_CACHE_MAX_GB (valid positive GiB value when provided).
+    std::optional<double> kv_cache_max_gb;
+    std::string           kv_cache_max_gb_invalid;
+    /// VITRIOL_KV_DISK_TRIM_X (1..1024, default 12).
+    int                   kv_disk_trim_x = 12;
+    std::string           kv_disk_trim_x_invalid;
+    /// VITRIOL_PIPELINE_PARALLEL (default on; "0" disables split pipeline).
+    bool                  pipeline_parallel = true;
+
+    static Knobs from_env() {
+        Knobs k;
+        if (const char * e = std::getenv("VITRIOL_KV_VRAM_CELLS")) {
+            k.kv_vram_cells = (uint32_t) std::max(0, std::atoi(e));
+        }
+        if (const char * e = std::getenv("VITRIOL_CKPT_RING_PERSIST")) {
+            if (std::atoi(e) == 0) {
+                k.ckpt_ring_persist = false;
+            }
+        }
+        if (const char * e = std::getenv("VITRIOL_CKPT_RING_MAX_MIB")) {
+            if (e[0] != '\0') {
+                const long mib      = std::atol(e);
+                k.ckpt_ring_max_mib = mib > 0 ? (int64_t) mib : 0;
+            }
+        }
+        if (const char * e = std::getenv("VITRIOL_CACHE_KEEP")) {
+            k.cache_keep = e[0] == '1';
+        }
+        if (const char * e = std::getenv("VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES")) {
+            if (e[0] != '\0') {
+                try {
+                    const long long v                  = std::stoll(e);
+                    k.responses_namespace_budget_bytes = v < 0 ? 0 : (size_t) v;
+                } catch (...) {
+                    k.responses_namespace_budget_bytes = 32 * 1024;
+                }
+            }
+        }
+        if (const char * e = std::getenv("VITRIOL_CTX_RESIZE")) {
+            k.ctx_resize = e[0] == '1';
+        }
+        if (const char * e = std::getenv("VITRIOL_KV_CACHE_MAX_GB")) {
+            if (e[0] != '\0') {
+                const double parsed = std::atof(e);
+                if (parsed > 0.0 && parsed <= 1024.0 * 1024.0) {
+                    k.kv_cache_max_gb = parsed;
+                } else {
+                    k.kv_cache_max_gb_invalid = e;
+                }
+            }
+        }
+        if (const char * e = std::getenv("VITRIOL_KV_DISK_TRIM_X")) {
+            if (e[0] != '\0') {
+                const int parsed = std::atoi(e);
+                if (parsed >= 1 && parsed <= 1024) {
+                    k.kv_disk_trim_x = parsed;
+                } else {
+                    k.kv_disk_trim_x_invalid = e;
+                }
+            }
+        }
+        if (const char * e = std::getenv("VITRIOL_PIPELINE_PARALLEL")) {
+            if (e[0] != '\0') {
+                k.pipeline_parallel = std::atoi(e) != 0;
+            }
+        }
+        return k;
+    }
+};
+
+/// Process-wide snapshot of the critical runtime knobs (read once).
+inline const Knobs & process_knobs() {
+    static const Knobs k = Knobs::from_env();
+    return k;
+}
+
+}  // namespace vitriol_runtime

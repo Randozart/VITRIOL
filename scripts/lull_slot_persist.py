@@ -158,6 +158,9 @@ def load_identity():
     try:
         with open(os.path.join(SAVE_DIR, ".sidecar-identity.json")) as f:
             v = json.load(f)
+        schema = v.get("schema")
+        if schema is not None and schema != 1:
+            return None
         return (v.get("boot_id"), v.get("pid"))
     except Exception:
         return None
@@ -169,7 +172,7 @@ def store_identity(ident):
     try:
         os.makedirs(SAVE_DIR, exist_ok=True)
         with open(os.path.join(SAVE_DIR, ".sidecar-identity.json"), "w") as f:
-            json.dump({"boot_id": ident[0], "pid": ident[1]}, f)
+            json.dump({"schema": 1, "boot_id": ident[0], "pid": ident[1]}, f)
     except Exception:
         pass
 

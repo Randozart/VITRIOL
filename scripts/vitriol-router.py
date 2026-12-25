@@ -622,10 +622,17 @@ class RouterState:
             return
         if not isinstance(raw, dict):
             return
+        schema = raw.get("__schema__")
+        if schema is not None and schema != 1:
+            print(f"vitriol-router: ignoring unsupported affinity state schema {schema!r} in {path}",
+                  file=sys.stderr, flush=True)
+            return
         names = {u.name for u in self.cfg.upstreams}
         now = time.time()
         loaded = 0
         for key, val in raw.items():
+            if key == "__schema__":
+                continue
             if not isinstance(key, str) or not isinstance(val, list) or len(val) != 3:
                 continue
             name, slot, last_used = val
@@ -650,7 +657,8 @@ class RouterState:
         now = time.time()
         if not force and now - self._affinity_saved_at < 1.0:
             return
-        payload = {k: [v[0], v[1], v[2]] for k, v in self.affinity.items()}
+        payload = {"__schema__": 1}
+        payload.update({k: [v[0], v[1], v[2]] for k, v in self.affinity.items()})
         try:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             tmp = f"{path}.tmp.{os.getpid()}"

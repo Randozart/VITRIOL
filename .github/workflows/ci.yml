@@ -76,8 +76,10 @@ jobs:
         run: ruff check --select E9,F63,F7,F82 scripts tests libvitriol
       - name: compileall
         run: python -m compileall -q scripts tests libvitriol
-      - name: router + split-plan unit tests
-        run: python -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py
+      - name: router + split-plan + contract unit tests
+        run: python -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py scripts/test_router_contract.py scripts/test_sidecar_state.py
+      - name: static runtime knob consistency
+        run: python scripts/check-vitriol-static.py
 
   engine-cpu:
     name: engine (CPU tests)

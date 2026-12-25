@@ -574,10 +574,21 @@ class PurePolicyTests(unittest.TestCase):
             state._save_affinity(force=True)
             with open(path) as f:
                 raw = json.load(f)
+            self.assertEqual(raw.get("__schema__"), 1)
             self.assertIn("sess-keep", raw)
             state2 = vr.RouterState(cfg)
             self.assertEqual(state2.affinity["sess-keep"][:2], ("gpu1", 1))
             self.assertNotIn("sess-old", state2.affinity)
+            # legacy bare mapping without __schema__ remains readable
+            with open(path, "w") as f:
+                json.dump({"legacy": ["gpu0", 0, now]}, f)
+            legacy = vr.RouterState(cfg)
+            self.assertEqual(legacy.affinity["legacy"][:2], ("gpu0", 0))
+            # unknown schema is ignored instead of misread
+            with open(path, "w") as f:
+                json.dump({"__schema__": 99, "future": ["gpu1", 0, now]}, f)
+            unknown = vr.RouterState(cfg)
+            self.assertNotIn("future", unknown.affinity)
 
     def test_busy_slot_keeps_affinity(self):
         views = self._views(

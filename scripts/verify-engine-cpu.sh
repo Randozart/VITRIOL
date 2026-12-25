@@ -18,13 +18,15 @@ TARGETS=(
     test-slot-log
     test-sm-cap
     test-ckpt-ring
+    test-vitriol-runtime
+    test-vitriol-contract
     test-kv-tier
     test-layer-split
     test-reasoning-budget
     test-arg-parser
     test-chat
 )
-REGEX='^(test-batch-alloc|test-alloc|test-slot-log|test-sm-cap|test-ckpt-ring|test-kv-tier|test-layer-split|test-reasoning-budget|test-arg-parser|test-chat)$'
+REGEX='^(test-batch-alloc|test-alloc|test-slot-log|test-sm-cap|test-ckpt-ring|test-vitriol-runtime|test-vitriol-contract|test-kv-tier|test-layer-split|test-reasoning-budget|test-arg-parser|test-chat)$'
 
 echo "[verify-engine-cpu] configure $BUILD"
 cmake -S "$ROOT/engine" -B "$BUILD" -G Ninja \

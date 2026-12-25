@@ -1,5 +1,6 @@
 #include "server-task.h"
 
+#include "vitriol-runtime.h"
 #include "build-info.h"
 #include "chat.h"
 #include "common.h"
@@ -2174,7 +2175,7 @@ server_prompt_cache::server_prompt_cache(int32_t limit_size_mib, size_t limit_to
     }
     // VITRIOL stack-pull S3: opt-in resident-restore (OOM discipline: the
     // default consume-on-load halves peak host RAM for big states)
-    keep_restored = getenv("VITRIOL_CACHE_KEEP") != nullptr && getenv("VITRIOL_CACHE_KEEP")[0] == '1';
+    keep_restored = vitriol_runtime::process_knobs().cache_keep;
 }
 
 // FNV-1a over token count + head + tail: same prompt = same token hash
@@ -2488,29 +2489,24 @@ static size_t server_prompt_cache_disk_trim_limit(size_t limit_size);
 // keeps the historical derived cap (12x the RAM pool) so behaviour is unchanged
 // for any host that does not opt in.
 static size_t server_prompt_cache_disk_cap_bytes(size_t limit_size) {
-    const char * gb = getenv("VITRIOL_KV_CACHE_MAX_GB");
-    if (gb != nullptr && gb[0] != '\0') {
-        const double parsed = atof(gb);
-        if (parsed > 0.0 && parsed <= 1024.0 * 1024.0) {
-            return (size_t) (parsed * 1073741824.0);
-        }
-        SRV_WRN(" - cache cap: VITRIOL_KV_CACHE_MAX_GB=%s out of range, ignoring\n", gb);
+    const auto & k = vitriol_runtime::process_knobs();
+    if (k.kv_cache_max_gb.has_value()) {
+        return (size_t) (*k.kv_cache_max_gb * 1073741824.0);
+    }
+    if (!k.kv_cache_max_gb_invalid.empty()) {
+        SRV_WRN(" - cache cap: VITRIOL_KV_CACHE_MAX_GB=%s out of range, ignoring\n",
+                k.kv_cache_max_gb_invalid.c_str());
     }
     return server_prompt_cache_disk_trim_limit(limit_size);
 }
 
 static size_t server_prompt_cache_disk_trim_limit(size_t limit_size) {
-    int          mult = 12;
-    const char * v    = getenv("VITRIOL_KV_DISK_TRIM_X");
-    if (v != nullptr && v[0] != '\0') {
-        const int parsed = atoi(v);
-        if (parsed >= 1 && parsed <= 1024) {
-            mult = parsed;
-        } else {
-            SRV_WRN(" - disk trim: VITRIOL_KV_DISK_TRIM_X=%s out of range 1..1024, using %d\n", v, mult);
-        }
+    const auto & k = vitriol_runtime::process_knobs();
+    if (!k.kv_disk_trim_x_invalid.empty()) {
+        SRV_WRN(" - disk trim: VITRIOL_KV_DISK_TRIM_X=%s out of range 1..1024, using %d\n",
+                k.kv_disk_trim_x_invalid.c_str(), k.kv_disk_trim_x);
     }
-    return limit_size * (size_t) mult;
+    return limit_size * (size_t) k.kv_disk_trim_x;
 }
 
 // Bump an entry's last-access stamp on a successful restore. The mount is

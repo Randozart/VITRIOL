@@ -1,4 +1,5 @@
 #include "llama-kv-cache.h"
+#include "vitriol-runtime.h"
 
 #include "ggml-backend.h"
 #include "ggml-cuda.h"
@@ -335,10 +336,7 @@ llama_kv_cache::llama_kv_cache(const llama_model &     model,
         // PROVENANCE: kintsugi-engine 8f12baacf (MIT), src/llama-kv-cache.cpp:229-250.
         if (offload && n_stream == 1 && !is_mla && has_k && has_v && n_embd_k_gqa == n_embd_v_gqa &&
             layer_type_k == layer_type_v) {
-            static const uint32_t n_vram_cells_env = [] {
-                const char * e = getenv("VITRIOL_KV_VRAM_CELLS");
-                return e != nullptr ? (uint32_t) std::max(0, atoi(e)) : 0u;
-            }();
+            const uint32_t n_vram_cells_env = vitriol_runtime::process_knobs().kv_vram_cells;
             const uint32_t tier_cells = (n_vram_cells_env + 255u) / 256u * 256u;
             if (tier_cells > 0 && tier_cells < kv_size) {
                 const ggml_backend_dev_t tdev = model.dev_layer(il);
@@ -3056,8 +3054,7 @@ bool llama_kv_cache_context::apply() {
         const auto &    ub           = ubatches[i_cur];
         const uint32_t  used         = kv->get_used_max_p1();
         const uint32_t  kv_size      = kv->get_size();
-        const char *    vram_env     = getenv("VITRIOL_KV_VRAM_CELLS");
-        const int32_t   vram         = vram_env != nullptr ? atoi(vram_env) : 0;
+        const int32_t   vram         = (int32_t) vitriol_runtime::process_knobs().kv_vram_cells;
         const uint32_t  host         = (vram > 0 && n_kv > (uint32_t) vram) ? n_kv - (uint32_t) vram : 0;
         if (last_line[0] != n_kv || last_line[1] != used || last_line[2] != ub.n_tokens || last_line[3] != host) {
             last_line[0]          = n_kv;

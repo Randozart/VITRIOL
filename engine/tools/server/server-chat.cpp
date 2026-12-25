@@ -1,5 +1,6 @@
 #include "server-chat.h"
 
+#include "vitriol-runtime.h"
 #include "server-common.h"
 
 #include <cstdlib>
@@ -107,16 +108,7 @@ constexpr size_t R2C_NAMESPACE_BUDGET_BYTES = 32 * 1024;
 
 // Per-request namespace flattening budget; env override for experiments.
 size_t r2c_namespace_budget() {
-    const char * env = std::getenv("VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES");
-    if (env == nullptr || *env == '\0') {
-        return R2C_NAMESPACE_BUDGET_BYTES;
-    }
-    try {
-        const long long value = std::stoll(env);
-        return value < 0 ? 0 : static_cast<size_t>(value);
-    } catch (const std::exception &) {
-        return R2C_NAMESPACE_BUDGET_BYTES;
-    }
+    return vitriol_runtime::Knobs::from_env().responses_namespace_budget_bytes;
 }
 
 // Render skip counters as a compact "'type' xN" list (empty when none).

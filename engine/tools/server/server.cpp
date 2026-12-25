@@ -249,6 +249,7 @@ int llama_server(common_params & params, int argc, char ** argv) {
     ctx_http.get ("/metrics",                  ex_wrapper(routes.get_metrics));
     ctx_http.get ("/cache",                    ex_wrapper(routes.get_cache)); // VITRIOL Optane tier view (read-only)
     ctx_http.get ("/props",                    ex_wrapper(routes.get_props));
+    ctx_http.get ("/runtime",                  ex_wrapper(routes.get_runtime));
     ctx_http.post("/props",                    ex_wrapper(routes.post_props));
     ctx_http.get ("/models",                   ex_wrapper(routes.get_models));
     ctx_http.get ("/v1/models",                ex_wrapper(routes.get_models));

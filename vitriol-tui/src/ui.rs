@@ -247,8 +247,17 @@ fn render_engine(frame: &mut Frame, area: Rect, app: &App) {
             let detail = if !slot.is_processing {
                 format!("{filled}/{window} · idle")
             } else if let Some(percent) = slot.prefill_percent() {
+                let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
+                let done = slot
+                    .prompt_processed
+                    .unwrap_or(0)
+                    .saturating_add(slot.prompt_cached.unwrap_or(0));
+                let rate = slot
+                    .prompt_tps
+                    .filter(|rate| *rate > 0.0)
+                    .map_or_else(String::new, |rate| format!(" · {rate:.0} t/s"));
                 format!(
-                    "prefill {:.0}% · {filled}/{window} · {} new",
+                    "prefill {:.0}% · {done}/{total} · {} new{rate}",
                     100.0 * percent,
                     slot.prompt_processed.unwrap_or(0)
                 )

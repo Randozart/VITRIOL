@@ -79,7 +79,9 @@ def test_metrics_disabled():
 def test_metrics_prometheus_format():
     global server
     server.start()
-    server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": 8})
+    server.make_request(
+        "POST", "/completion", data={"prompt": "I believe", "n_predict": 8}
+    )
 
     text = fetch_metrics(server)
     metrics = parse_metrics(text)
@@ -100,6 +102,9 @@ def test_metrics_prometheus_format():
         "llamacpp:prompt_tokens_seconds",
         "llamacpp:predicted_tokens_seconds",
         "llamacpp:requests_processing",
+        "llamacpp:prompt_tokens_inflight",
+        "llamacpp:prompt_live_tokens_per_second",
+        "llamacpp:decode_live_tokens_per_second",
         "llamacpp:requests_deferred",
         "llamacpp:n_busy_slots_per_decode",
         "llamacpp:spec_decode_acceptance_rate",
@@ -124,7 +129,9 @@ def test_metrics_latency_and_cache_observability():
     # VITRIOL stack-pull S1: TTFT/ITL/queue histograms, LCP buckets, cache
     # hit ratio, sampling + CUDA-graph counters
     server.start()
-    res = server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": 8})
+    res = server.make_request(
+        "POST", "/completion", data={"prompt": "I believe", "n_predict": 8}
+    )
     assert res.status_code == 200
 
     text = fetch_metrics(server)
@@ -148,7 +155,7 @@ def test_metrics_latency_and_cache_observability():
     # histogram +Inf buckets must equal their _count series
     def inf_bucket(name: str) -> float:
         for line in text.splitlines():
-            if line.startswith(f"llamacpp:{name}_bucket") and '+Inf' in line:
+            if line.startswith(f"llamacpp:{name}_bucket") and "+Inf" in line:
                 return float(line.rsplit(" ", 1)[1])
         raise AssertionError(f"no +Inf bucket for {name}")
 
@@ -159,7 +166,7 @@ def test_metrics_latency_and_cache_observability():
     # requests (1 here, whether cached or not)
     lcp_inf = None
     for line in text.splitlines():
-        if line.startswith("llamacpp:cache_reuse_lcp_bucket") and '+Inf' in line:
+        if line.startswith("llamacpp:cache_reuse_lcp_bucket") and "+Inf" in line:
             lcp_inf = float(line.rsplit(" ", 1)[1])
     assert lcp_inf is not None and lcp_inf >= 1
 
@@ -174,7 +181,9 @@ def test_metrics_prompt_processed_and_cached():
     n_processed = 0
     n_cached = 0
     for _ in range(2):
-        res = server.make_request("POST", "/completion", data={"prompt": prompt, "n_predict": 4})
+        res = server.make_request(
+            "POST", "/completion", data={"prompt": prompt, "n_predict": 4}
+        )
         assert res.status_code == 200
         n_processed += res.body["timings"]["prompt_n"]
         n_cached += res.body["timings"]["cache_n"]
@@ -195,7 +204,9 @@ def test_metrics_predicted_total_matches_requests():
 
     n_predicted = 0
     for n_predict in [1, 4, 16]:
-        res = server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": n_predict})
+        res = server.make_request(
+            "POST", "/completion", data={"prompt": "I believe", "n_predict": n_predict}
+        )
         assert res.status_code == 200
         n_predicted += res.body["timings"]["predicted_n"]
 
@@ -208,13 +219,17 @@ def test_metrics_generation_rate_excludes_first_token():
     server.start()
 
     # the first token comes from the logits of the last prompt batch, so it costs no decode step
-    res = server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": 1})
+    res = server.make_request(
+        "POST", "/completion", data={"prompt": "I believe", "n_predict": 1}
+    )
     timings = res.body["timings"]
     assert timings["predicted_n"] == 1
     assert timings["predicted_per_second"] == 0.0
     assert timings["predicted_per_token_ms"] == 0.0
 
-    res = server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": 16})
+    res = server.make_request(
+        "POST", "/completion", data={"prompt": "I believe", "n_predict": 16}
+    )
     timings = res.body["timings"]
     assert timings["predicted_n"] == 16
     # the rate is over 15 decode steps, not 16 tokens
@@ -226,7 +241,9 @@ def test_metrics_generation_rate_excludes_first_token():
 def test_metrics_timings_are_finite(n_predict: int):
     global server
     server.start()
-    res = server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": n_predict})
+    res = server.make_request(
+        "POST", "/completion", data={"prompt": "I believe", "n_predict": n_predict}
+    )
     timings = res.body["timings"]
 
     # a null here means the server produced inf or nan
@@ -244,13 +261,19 @@ def test_metrics_timings_on_prompt_progress():
 
     # a long prompt so that it is split over several batches (n_batch = 32)
     prompt = "the quick brown fox jumps over the lazy dog " * 8
-    chunks = list(server.make_stream_request("POST", "/completion", data={
-        "prompt": prompt,
-        "n_predict": 4,
-        "stream": True,
-        "timings_per_token": True,
-        "return_progress": True,
-    }))
+    chunks = list(
+        server.make_stream_request(
+            "POST",
+            "/completion",
+            data={
+                "prompt": prompt,
+                "n_predict": 4,
+                "stream": True,
+                "timings_per_token": True,
+                "return_progress": True,
+            },
+        )
+    )
 
     progress = [c for c in chunks if "prompt_progress" in c]
     assert len(progress) > 1  # the prompt did not fit in a single batch
@@ -279,7 +302,9 @@ def test_metrics_slots_idle_after_completion():
     global server
     server.server_slots = True
     server.start()
-    server.make_request("POST", "/completion", data={"prompt": "I believe", "n_predict": 8})
+    server.make_request(
+        "POST", "/completion", data={"prompt": "I believe", "n_predict": 8}
+    )
 
     res = server.make_request("GET", "/slots")
     assert res.status_code == 200
@@ -297,7 +322,9 @@ def test_metrics_embedding_prompt_is_counted():
     server.server_metrics = True
     server.start()
 
-    res = server.make_request("POST", "/v1/embeddings", data={"input": ["hello world", "goodbye world"]})
+    res = server.make_request(
+        "POST", "/v1/embeddings", data={"input": ["hello world", "goodbye world"]}
+    )
     assert res.status_code == 200
 
     # embedding tasks never sample a token, but their prompt still costs a decode

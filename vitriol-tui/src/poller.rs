@@ -194,6 +194,13 @@ impl Poller {
                 .zip(fs::canonicalize(&log_path).ok())
                 .is_some_and(|(output, log)| output == log)
         });
+        let busy = slots.iter().any(|slot| slot.is_processing);
+        let log_speed = self.live_decode(&log_path, busy);
+        let decode_speed = if totals.decode_live_tps > 0.0 {
+            totals.decode_live_tps
+        } else {
+            log_speed
+        };
         GenSnapshot {
             completed_requests: if owns_log {
                 self.gen_tail.requests.completed()
@@ -215,7 +222,7 @@ impl Poller {
             } else {
                 parse_decode_t_s(&log_path)
             },
-            decode_speed: self.live_decode(&log_path, slots.iter().any(|slot| slot.is_processing)),
+            decode_speed,
             perf: parse_perf(&log_path),
             slots,
             draft,
@@ -435,6 +442,7 @@ fn parse_slots(body: Value) -> Vec<SlotSnapshot> {
                 // Slot window (2026-09-01): enables the filled-vs-window view.
                 n_ctx: s.get("n_ctx").and_then(|v| v.as_u64()),
                 filled: s.get("n_prompt_tokens").and_then(|v| v.as_u64()),
+                prompt_total: s.get("n_prompt_tokens_total").and_then(|v| v.as_u64()),
                 prompt_processed: s["is_processing"]
                     .as_bool()
                     .filter(|active| *active)
@@ -443,6 +451,14 @@ fn parse_slots(body: Value) -> Vec<SlotSnapshot> {
                     .as_bool()
                     .filter(|active| *active)
                     .and_then(|_| s["n_prompt_tokens_cache"].as_u64()),
+                prompt_tps: s["is_processing"]
+                    .as_bool()
+                    .filter(|active| *active)
+                    .and_then(|_| s["prompt_tps"].as_f64()),
+                decode_tps: s["is_processing"]
+                    .as_bool()
+                    .filter(|active| *active)
+                    .and_then(|_| s["decode_tps"].as_f64()),
             }
         })
         .collect()
@@ -495,6 +511,9 @@ fn parse_metrics_text(text: &str) -> MetricsTotals {
             "predicted_tokens_seconds" => t.predicted_tokens_seconds = parse_metric_f64(value),
             "prompt_tokens_seconds" => t.prompt_tokens_seconds = parse_metric_f64(value),
             "requests_processing" => t.requests_processing = parse_metric_u64(value),
+            "prompt_tokens_inflight" => t.prompt_tokens_inflight = parse_metric_u64(value),
+            "prompt_live_tokens_per_second" => t.prompt_live_tps = parse_metric_f64(value),
+            "decode_live_tokens_per_second" => t.decode_live_tps = parse_metric_f64(value),
             "prompt_tokens_cached_total" => t.prompt_tokens_cached_total = parse_metric_u64(value),
             "spec_decode_num_draft_tokens_total" => t.spec_draft_total = parse_metric_u64(value),
             "spec_decode_num_accepted_tokens_total" => {
@@ -544,11 +563,13 @@ fn parse_decode_speed(log_path: &std::path::Path, last_offset: &mut Option<u64>)
         Err(_) => return 0.0,
     };
     let marker = " tokens per second (live)";
+    let tg_marker = " t/s, tg_3s";
     let mut beat_offset = 0u64;
     let mut t_s = 0.0f64;
     let mut offset = 0usize;
     for line in content.split_inclusive('\n') {
-        if let Some(pos) = line.find(marker) {
+        let hit = line.find(marker).or_else(|| line.find(tg_marker));
+        if let Some(pos) = hit {
             beat_offset = offset as u64;
             let before = &line[..pos];
             let num = before.split_whitespace().last().unwrap_or("");
@@ -889,6 +910,27 @@ mod tests {
     }
 
     #[test]
+    fn slots_live_prompt_total_and_rates_parse() {
+        let slots = parse_slots(serde_json::json!([{
+            "id": 1, "n_ctx": 184320, "is_processing": true, "id_task": 2037,
+            "n_prompt_tokens": 49946,
+            "n_prompt_tokens_total": 116000,
+            "n_prompt_tokens_processed": 49690,
+            "n_prompt_tokens_cache": 0,
+            "prompt_tps": 101.36, "decode_tps": 29.1,
+            "next_token": [{"n_decoded": 0, "n_remain": -1}]
+        }]));
+        assert_eq!(slots[0].prompt_total, Some(116000));
+        assert!((slots[0].prefill_percent().unwrap() - 49690.0 / 116000.0).abs() < 1e-9);
+        assert_eq!(slots[0].prompt_tps, Some(101.36));
+        assert_eq!(slots[0].decode_tps, Some(29.1));
+        let idle = parse_slots(serde_json::json!([{
+            "id": 0, "is_processing": false, "prompt_tps": 0.0, "decode_tps": 0.0
+        }]));
+        assert_eq!(idle[0].prompt_tps, None);
+    }
+
+    #[test]
     fn slots_next_token_object_form_parses() {
         let body = serde_json::json!([
             {"id": 0, "is_processing": true,
@@ -993,6 +1035,9 @@ mod tests {
             "# HELP llamacpp:requests_processing Requests processing.",
             "# TYPE llamacpp:requests_processing gauge",
             "llamacpp:requests_processing 1",
+            "llamacpp:prompt_tokens_inflight 49690",
+            "llamacpp:prompt_live_tokens_per_second 101.36",
+            "llamacpp:decode_live_tokens_per_second 29.1",
             "# HELP llamacpp:prompt_tokens_cached_total Number of prompt tokens reused from the cache",
             "# TYPE llamacpp:prompt_tokens_cached_total counter",
             "llamacpp:prompt_tokens_cached_total 745",
@@ -1016,6 +1061,9 @@ mod tests {
         assert!((t.predicted_tokens_seconds - 9.98).abs() < 1e-9);
         assert!((t.prompt_tokens_seconds - 210.5).abs() < 1e-9);
         assert_eq!(t.requests_processing, 1);
+        assert_eq!(t.prompt_tokens_inflight, 49690);
+        assert!((t.prompt_live_tps - 101.36).abs() < 1e-6);
+        assert!((t.decode_live_tps - 29.1).abs() < 1e-6);
         assert_eq!(t.prompt_tokens_cached_total, 745);
         assert_eq!(t.spec_draft_total, 3000);
         assert_eq!(t.spec_accepted_total, 2010);
@@ -1172,6 +1220,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parse_decode_speed(&p, &mut last), 40.12);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn decode_speed_parses_tg_line_without_legacy_marker() {
+        let p = temp_log(
+            "tgline",
+            "1.20 I slot print_timing: id 1 | task 3 | n_gen =    120, tg =  29.12 t/s, tg_3s =  28.50 t/s\n",
+        );
+        let mut last = None;
+        assert_eq!(parse_decode_speed(&p, &mut last), 29.12);
+        assert_eq!(parse_decode_speed(&p, &mut last), 0.0);
         let _ = std::fs::remove_file(&p);
     }
 

@@ -59,11 +59,17 @@ pub struct SlotSnapshot {
     pub n_ctx: Option<u64>,
     /// Current filled positions from the server's prompt state.
     pub filled: Option<u64>,
+    /// Full prompt token count for the active task (`n_prompt_tokens_total`).
+    pub prompt_total: Option<u64>,
     /// Newly evaluated prompt tokens for the active request. Idle counters
     /// may be reset by the server and are therefore unavailable here.
     pub prompt_processed: Option<u64>,
     /// Exact prefix tokens reused by the active request.
     pub prompt_cached: Option<u64>,
+    /// Live prompt throughput for the active request, when reported.
+    pub prompt_tps: Option<f64>,
+    /// Live generation throughput for the active request, when reported.
+    pub decode_tps: Option<f64>,
 }
 
 impl SlotSnapshot {
@@ -92,12 +98,16 @@ impl SlotSnapshot {
 
     /// Prompt-evaluation completion fraction 0..1 while prefilling.
     /// Uses the authoritative `/slots` fields: done = cached + processed,
-    /// total = filled prompt tokens (`n_prompt_tokens`).
+    /// total = prompt total (`n_prompt_tokens_total`), falling back to the
+    /// prefix-sized `n_prompt_tokens` for older servers.
     pub fn prefill_percent(&self) -> Option<f64> {
         if !self.is_prompt_eval() {
             return None;
         }
-        let total = self.filled.filter(|total| *total > 0)?;
+        let total = self
+            .prompt_total
+            .or(self.filled)
+            .filter(|total| *total > 0)?;
         let done = self
             .prompt_processed
             .unwrap_or(0)
@@ -154,6 +164,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(clamped.prefill_percent(), Some(1.0));
+        let partial = SlotSnapshot {
+            is_processing: true,
+            filled: Some(49_946),
+            prompt_total: Some(116_000),
+            prompt_processed: Some(49_690),
+            prompt_cached: None,
+            ..Default::default()
+        };
+        assert!((partial.prefill_percent().unwrap() - 49_690.0 / 116_000.0).abs() < 1e-9);
     }
 }
 
@@ -191,6 +210,12 @@ pub struct MetricsTotals {
     pub prompt_tokens_seconds: f64,
     /// Slots currently processing.
     pub requests_processing: u64,
+    /// Prompt tokens processed in the active/unflushed prompt window.
+    pub prompt_tokens_inflight: u64,
+    /// Live prompt throughput in the active/unflushed prompt window.
+    pub prompt_live_tps: f64,
+    /// Aggregate generation throughput of currently generating slots.
+    pub decode_live_tps: f64,
     /// Prompt tokens reused from the prompt cache (prefix matches).
     pub prompt_tokens_cached_total: u64,
     /// Speculative decoding: draft tokens generated.

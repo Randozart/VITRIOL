@@ -1,18 +1,17 @@
 #pragma once
 
-#include "common.h"
-#include "log.h"
-#include "llama.h"
 #include "chat.h"
-#include "mtmd.h"
-#include "mtmd-helper.h"
-
+#include "common.h"
 #include "json.h"
+#include "llama.h"
+#include "log.h"
+#include "mtmd-helper.h"
+#include "mtmd.h"
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cinttypes>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <queue>
@@ -21,24 +20,33 @@
 
 using json = common_json;
 
-#define SLT_DBG(slot, fmt, ...) LOG_DBG("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), __VA_ARGS__)
-#define SLT_TRC(slot, fmt, ...) LOG_TRC("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), __VA_ARGS__)
-#define SLT_INF(slot, fmt, ...) LOG_INF("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), __VA_ARGS__)
-#define SLT_WRN(slot, fmt, ...) LOG_WRN("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), __VA_ARGS__)
-#define SLT_ERR(slot, fmt, ...) LOG_ERR("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), __VA_ARGS__)
-#define SLT_CNT(slot, fmt, ...) LOG_CNT(""                                 fmt,                                                                __VA_ARGS__)
+#define SLT_DBG(slot, fmt, ...)                                                                                    \
+    LOG_DBG("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), \
+            __VA_ARGS__)
+#define SLT_TRC(slot, fmt, ...)                                                                                    \
+    LOG_TRC("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), \
+            __VA_ARGS__)
+#define SLT_INF(slot, fmt, ...)                                                                                    \
+    LOG_INF("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), \
+            __VA_ARGS__)
+#define SLT_WRN(slot, fmt, ...)                                                                                    \
+    LOG_WRN("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), \
+            __VA_ARGS__)
+#define SLT_ERR(slot, fmt, ...)                                                                                    \
+    LOG_ERR("slot %12.*s: id %2d | task %d | " fmt, 12, __func__, (slot).id, ((slot).task ? (slot).task->id : -1), \
+            __VA_ARGS__)
+#define SLT_CNT(slot, fmt, ...) LOG_CNT("" fmt, __VA_ARGS__)
 
 #define SRV_DBG(fmt, ...) LOG_DBG("srv  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SRV_TRC(fmt, ...) LOG_TRC("srv  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SRV_INF(fmt, ...) LOG_INF("srv  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SRV_WRN(fmt, ...) LOG_WRN("srv  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SRV_ERR(fmt, ...) LOG_ERR("srv  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
-#define SRV_CNT(fmt, ...) LOG_CNT(""              fmt,               __VA_ARGS__)
+#define SRV_CNT(fmt, ...) LOG_CNT("" fmt, __VA_ARGS__)
 
 using raw_buffer = std::vector<uint8_t>;
 
-template <typename T>
-static T json_value(const json & body, const std::string & key, const T & default_value) {
+template <typename T> static T json_value(const json & body, const std::string & key, const T & default_value) {
     // Fallback null to default value
     if (body.contains(key) && !body.at(key).is_null()) {
         try {
@@ -59,9 +67,9 @@ enum error_type {
     ERROR_TYPE_SERVER,
     ERROR_TYPE_NOT_FOUND,
     ERROR_TYPE_PERMISSION,
-    ERROR_TYPE_UNAVAILABLE, // custom error
-    ERROR_TYPE_NOT_SUPPORTED, // custom error
-    ERROR_TYPE_EXCEED_CONTEXT_SIZE, // custom error
+    ERROR_TYPE_UNAVAILABLE,          // custom error
+    ERROR_TYPE_NOT_SUPPORTED,        // custom error
+    ERROR_TYPE_EXCEED_CONTEXT_SIZE,  // custom error
 };
 
 // thin wrapper around common_grammar_trigger with (de)serialization functions
@@ -69,9 +77,11 @@ struct server_grammar_trigger {
     common_grammar_trigger value;
 
     server_grammar_trigger() = default;
+
     server_grammar_trigger(const common_grammar_trigger & value) : value(value) {}
+
     server_grammar_trigger(const json & in) {
-        value.type = (common_grammar_trigger_type) in.at("type").get<int>();
+        value.type  = (common_grammar_trigger_type) in.at("type").get<int>();
         value.value = in.at("value").get<std::string>();
         if (value.type == COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN) {
             value.token = (llama_token) in.at("token").get<int>();
@@ -79,9 +89,9 @@ struct server_grammar_trigger {
     }
 
     json to_json() const {
-        json out {
-            {"type", (int) value.type},
-            {"value", value.value},
+        json out{
+            { "type",  (int) value.type },
+            { "value", value.value      },
         };
         if (value.type == COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN) {
             out["token"] = (int) value.token;
@@ -112,15 +122,12 @@ bool lora_all_alora(const std::vector<common_adapter_lora_info> & loras);
 
 // if the two sets of loras are different, they require a cache clear unless the
 // change is only from aloras to aloras.
-bool lora_should_clear_cache(
-        const std::vector<common_adapter_lora_info> & current,
-        const std::vector<common_adapter_lora_info> & next);
+bool lora_should_clear_cache(const std::vector<common_adapter_lora_info> & current,
+                             const std::vector<common_adapter_lora_info> & next);
 
 std::map<int, float> parse_lora_request(const json & data);
 
-bool are_lora_equal(
-        const std::vector<common_adapter_lora_info> & l1,
-        const std::vector<common_adapter_lora_info> & l2);
+bool are_lora_equal(const std::vector<common_adapter_lora_info> & l1, const std::vector<common_adapter_lora_info> & l2);
 
 // get the ids of all enabled loras
 std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_info> & loras);
@@ -136,8 +143,7 @@ std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_i
 struct server_tokens {
     bool has_mtmd = false;
 
-private: // disallow accessing these members directly, risking out-of-sync
-
+  private:  // disallow accessing these members directly, risking out-of-sync
     // map a **start** index in tokens to the image chunk
     // note: the order need to be in-sync with tokens
     std::map<size_t, mtmd::input_chunk_ptr> map_idx_to_media;
@@ -155,22 +161,23 @@ private: // disallow accessing these members directly, risking out-of-sync
     // pos  0   1   2   3   4   5      5      5      7      7      7
     // map_idx_to_media will contain: {5, img0}, {8, img1}
 
-public:
-    server_tokens() = default;
+  public:
+    server_tokens()  = default;
     ~server_tokens() = default;
 
     // Prevent copying
     // TODO: server_tokens should be copyable - remove this:
-    server_tokens(const server_tokens&) = delete;
-    server_tokens& operator=(const server_tokens&) = delete;
+    server_tokens(const server_tokens &)             = delete;
+    server_tokens & operator=(const server_tokens &) = delete;
 
     // Allow moving (usually implicitly generated if members are movable)
-    server_tokens(server_tokens&&) = default;
-    server_tokens& operator=(server_tokens&&) = default;
+    server_tokens(server_tokens &&)             = default;
+    server_tokens & operator=(server_tokens &&) = default;
 
     // Allow accessing elements using [] operator
     llama_token operator[](size_t index) { return tokens[index]; }
-    const llama_token& operator[](size_t index) const { return tokens[index]; }
+
+    const llama_token & operator[](size_t index) const { return tokens[index]; }
 
     server_tokens(mtmd::input_chunks & mtmd_chunks, bool has_mtmd);
     server_tokens(const llama_tokens & tokens, bool has_mtmd);
@@ -210,7 +217,7 @@ public:
 
     llama_tokens get_text_tokens() const;
 
-    std::vector<char> serialize() const;
+    std::vector<char>    serialize() const;
     static server_tokens deserialize(const llama_tokens & packed, bool has_mtmd);
 
     // for compatibility with speculative decoding
@@ -240,7 +247,6 @@ public:
     server_tokens clone() const;
 };
 
-
 //
 // tokenizer and input processing utils
 //
@@ -266,16 +272,15 @@ llama_tokens tokenize_mixed(const llama_vocab * vocab, const json & json_prompt,
 // return the last index of character that can form a valid string
 // if the last character is potentially cut in half, return the index before the cut
 // if validate_utf8(text) == text.size(), then the whole text is valid utf8
-size_t validate_utf8(const std::string& text);
+size_t validate_utf8(const std::string & text);
 
 // process mtmd prompt, return the server_tokens containing both text tokens and media chunks
 // if is_placeholder is true, the media chunk will be treated as placeholder for counting tokens; the output tokens are not usable for actual inference (e.g. for submitting a task to server_queue)
-server_tokens process_mtmd_prompt(
-                                        mtmd_context * mctx,
-                                        const std::string & prompt,
-                                        const std::vector<raw_buffer> & files,
-                                        const mtmd_helper_init_opt & init_opt,
-                                        bool is_placeholder = false);
+server_tokens process_mtmd_prompt(mtmd_context *                  mctx,
+                                  const std::string &             prompt,
+                                  const std::vector<raw_buffer> & files,
+                                  const mtmd_helper_init_opt &    init_opt,
+                                  bool                            is_placeholder = false);
 
 /**
  * break the input "prompt" object into multiple prompt if needed, then tokenize them
@@ -290,13 +295,12 @@ server_tokens process_mtmd_prompt(
  * - "prompt": [[12, 34, 56], [78, 90, 12]]
  * - "prompt": [[12, 34, "string", 56, 78], [12, 34, 56], { "prompt_string": "string", "multimodal_data": [ "base64" ]}]
  */
-std::vector<server_tokens> tokenize_input_prompts(
-                                        const llama_vocab * vocab,
-                                        mtmd_context * mctx,
-                                        const json & json_prompt,
-                                        bool add_special,
-                                        bool parse_special,
-                                        const mtmd_helper_init_opt & init_opt);
+std::vector<server_tokens> tokenize_input_prompts(const llama_vocab *          vocab,
+                                                  mtmd_context *               mctx,
+                                                  const json &                 json_prompt,
+                                                  bool                         add_special,
+                                                  bool                         parse_special,
+                                                  const mtmd_helper_init_opt & init_opt);
 
 //
 // OAI utils
@@ -304,45 +308,42 @@ std::vector<server_tokens> tokenize_input_prompts(
 
 // global server parameters for chat formatting / parsing
 struct server_chat_params {
-    bool use_jinja;
-    bool prefill_assistant;
-    common_reasoning_format reasoning_format;
-    std::map<std::string, std::string> chat_template_kwargs; // mapping key --> json value
-    common_chat_templates_ptr tmpls;
-    bool allow_image;
-    bool allow_audio;
-    bool allow_video;
-    bool enable_thinking = true;
-    int  reasoning_budget = -1;
-    std::string reasoning_budget_message;
-    std::string media_path;
-    bool force_pure_content = false;
+    bool                               use_jinja;
+    bool                               prefill_assistant;
+    common_reasoning_format            reasoning_format;
+    std::map<std::string, std::string> chat_template_kwargs;  // mapping key --> json value
+    common_chat_templates_ptr          tmpls;
+    bool                               allow_image;
+    bool                               allow_audio;
+    bool                               allow_video;
+    bool                               enable_thinking  = true;
+    int                                reasoning_budget = -1;
+    std::string                        reasoning_budget_message;
+    std::string                        media_path;
+    bool                               force_pure_content = false;
 };
 
 // used by /completions endpoint
 json oaicompat_completion_params_parse(const json & body);
 
 // used by /chat/completions endpoint
-json oaicompat_chat_params_parse(
-    json & body, /* openai api json semantics */
-    const server_chat_params & opt,
-    std::vector<raw_buffer> & out_files);
+json oaicompat_chat_params_parse(json &                     body, /* openai api json semantics */
+                                 const server_chat_params & opt,
+                                 std::vector<raw_buffer> &  out_files);
 
 // TODO: move it to server-task.cpp
-json format_embeddings_response_oaicompat(
-    const json & request,
-    const std::string & model_name,
-    const json & embeddings,
-    bool use_base64 = false);
+json format_embeddings_response_oaicompat(const json &        request,
+                                          const std::string & model_name,
+                                          const json &        embeddings,
+                                          bool                use_base64 = false);
 
 // TODO: move it to server-task.cpp
-json format_response_rerank(
-        const json & request,
-        const std::string & model_name,
-        const json & ranks,
-        bool is_tei_format,
-        std::vector<std::string> & texts,
-        int top_n);
+json format_response_rerank(const json &               request,
+                            const std::string &        model_name,
+                            const json &               ranks,
+                            bool                       is_tei_format,
+                            std::vector<std::string> & texts,
+                            int                        top_n);
 
 //
 // stats and metrics
@@ -371,66 +372,61 @@ struct server_slot_stats {
         GGML_ASSERT(t_start == 0);
         t_start = ggml_time_us();
     }
+
     void set_prompt_last(int64_t t_us) {
         GGML_ASSERT(t_start > 0);
         t_prompt_last = t_us;
     }
-    void update_prompt_last() {
-        set_prompt_last(ggml_time_us());
-    }
+
+    void update_prompt_last() { set_prompt_last(ggml_time_us()); }
+
     void update_gen_last() {
         GGML_ASSERT(t_prompt_last > 0);
         t_gen_last = ggml_time_us();
     }
 
     // these are time durations
-    int64_t t_elapsed_us() const {
-        return ggml_time_us() - t_start;
-    }
+    int64_t t_elapsed_us() const { return ggml_time_us() - t_start; }
+
     double t_prompt_ms() const {
         if (t_prompt_last == 0) {
-            return 0.0; // the prompt is not processed yet
+            return 0.0;  // the prompt is not processed yet
         }
         return (t_prompt_last - t_start) / 1000.0;
     }
+
     int64_t t_gen_us() const {
         if (t_gen_last == 0) {
-            return 0; // the generation is not started yet
+            return 0;  // the generation is not started yet
         }
         // clamp to 1 us, the first token can land in the same us as t_prompt_last
         return std::max<int64_t>(1, t_gen_last - t_prompt_last);
     }
-    double t_gen_ms() const {
-        return t_gen_us() / 1000.0;
-    }
+
+    double t_gen_ms() const { return t_gen_us() / 1000.0; }
 
     // number of decode steps spent on generation
     // the first token is free, it comes from the logits of the last prompt batch
-    uint64_t n_gen_steps() const {
-        return n_gen > 0 ? n_gen - 1 : 0;
-    }
+    uint64_t n_gen_steps() const { return n_gen > 0 ? n_gen - 1 : 0; }
 
     // other derived metrics
     // note: all of them return 0.0 if the divisor is not known yet
-    double t_prompt_per_token_ms() const {
-        return n_prompt_processed > 0 ? t_prompt_ms() / n_prompt_processed : 0.0;
-    }
-    double t_gen_per_token_ms() const {
-        return n_gen_steps() > 0 ? t_gen_ms() / n_gen_steps() : 0.0;
-    }
+    double t_prompt_per_token_ms() const { return n_prompt_processed > 0 ? t_prompt_ms() / n_prompt_processed : 0.0; }
+
+    double t_gen_per_token_ms() const { return n_gen_steps() > 0 ? t_gen_ms() / n_gen_steps() : 0.0; }
+
     double n_prompt_tps() const {
         const double t_ms = t_prompt_ms();
         return t_ms > 0.0 ? 1e3 / t_ms * n_prompt_processed : 0.0;
     }
+
     double n_gen_tps() const {
         const double t_ms = t_gen_ms();
         return t_ms > 0.0 ? 1e3 / t_ms * n_gen_steps() : 0.0;
     }
 
     // false if the slot never started, i.e. the task result carries no stats
-    bool is_set() const {
-        return t_start > 0;
-    }
+    bool is_set() const { return t_start > 0; }
 
     json to_json() const;
 };
@@ -441,20 +437,18 @@ struct server_metrics {
     int64_t t_start = 0;
 
     struct bucket {
-        uint64_t count = 0; // number of tokens
-        uint64_t steps = 0; // number of decode steps,
-                            // this excludes first generated token (logits from prompt batch)
-        uint64_t time  = 0; // in microseconds
+        uint64_t count = 0;  // number of tokens
+        uint64_t steps = 0;  // number of decode steps,
+                             // this excludes first generated token (logits from prompt batch)
+        uint64_t time  = 0;  // in microseconds
 
         // the rate uses the decode steps, so that "free" tokens do not inflate it
-        double n_per_second() const {
-            return time > 0 ? (double) steps / (double) time * 1e6 : 0.0;
-        }
+        double n_per_second() const { return time > 0 ? (double) steps / (double) time * 1e6 : 0.0; }
 
         void add(uint64_t n, uint64_t n_steps, uint64_t t_us) {
             count += n;
             steps += n_steps;
-            time  += t_us;
+            time += t_us;
         }
     };
 
@@ -463,11 +457,19 @@ struct server_metrics {
     bucket predict_bucket;
 
     // metrics below are cumulative since the server started
-    bucket prompt; // only processed tokens, cached ones are counted separately below
+    bucket prompt;  // only processed tokens, cached ones are counted separately below
     bucket predict;
 
     // tokens reused from the cache need no decode, so they only have a count
     uint64_t n_prompt_cached = 0;
+
+    // live (non-blocking /metrics) snapshot fields, computed on read from the
+    // active slots and the unflushed prompt queue; 0 when idle.
+    int      live_processing_slots = 0;
+    uint64_t live_prompt_tokens    = 0;
+    double   live_prompt_seconds   = 0.0;
+    double   live_prompt_tps       = 0.0;
+    double   live_decode_tps       = 0.0;
 
     uint64_t n_tokens_max = 0;
 
@@ -501,10 +503,10 @@ struct server_metrics {
     uint64_t n_kv_cache_evicted         = 0;
     uint64_t n_kv_cache_bytes           = 0;
 
-    uint64_t n_draft_tokens      = 0; // Total draft tokens generated
-    uint64_t n_draft_accepted    = 0; // Draft tokens actually accepted
-    uint64_t n_draft_verif_steps = 0; // Total draft token verification steps by the target model
-    std::vector<uint64_t> n_accepted_per_pos; // Accepted tokens per draft position
+    uint64_t              n_draft_tokens      = 0;  // Total draft tokens generated
+    uint64_t              n_draft_accepted    = 0;  // Draft tokens actually accepted
+    uint64_t              n_draft_verif_steps = 0;  // Total draft token verification steps by the target model
+    std::vector<uint64_t> n_accepted_per_pos;       // Accepted tokens per draft position
     // denominator for n_accepted_per_pos: times a draft token was offered at
     // position i (draft generated, then verified). acceptance rate per pos
     // = n_accepted_per_pos[i] / n_offered_per_pos[i] (vLLM SpecDecodingStats
@@ -519,70 +521,82 @@ struct server_metrics {
     // PROVENANCE: inspiration - vLLM (Apache-2.0) v1 metrics (TTFT/ITL/
     // queue-time histograms, cache hit ratio); re-derived, not copied.
 
-    static constexpr int N_LAT_BUCKETS = 8;
+    static constexpr int      N_LAT_BUCKETS                = 8;
     // upper bounds in us; the last bucket is implicit "+Inf"
-    static constexpr int64_t lat_bounds_us[N_LAT_BUCKETS] = {
-        10'000, 25'000, 50'000, 100'000, 250'000, 500'000, 1'000'000, 2'000'000
-    };
+    static constexpr int64_t  lat_bounds_us[N_LAT_BUCKETS] = { 10'000,  25'000,  50'000,    100'000,
+                                                               250'000, 500'000, 1'000'000, 2'000'000 };
     // TTFT: task post -> first token out (per request)
-    uint64_t ttft_bucket[N_LAT_BUCKETS] = {};
-    uint64_t ttft_count  = 0;
-    uint64_t ttft_sum_us = 0;
+    uint64_t                  ttft_bucket[N_LAT_BUCKETS]   = {};
+    uint64_t                  ttft_count                   = 0;
+    uint64_t                  ttft_sum_us                  = 0;
     // ITL: one sample per decode step that emitted >= 1 token; with
     // speculative decoding this is the inter-verify interval
-    uint64_t itl_bucket[N_LAT_BUCKETS] = {};
-    uint64_t itl_count  = 0;
-    uint64_t itl_sum_us = 0;
+    uint64_t                  itl_bucket[N_LAT_BUCKETS]    = {};
+    uint64_t                  itl_count                    = 0;
+    uint64_t                  itl_sum_us                   = 0;
     // queue time: first post -> slot launch
-    uint64_t queue_bucket[N_LAT_BUCKETS] = {};
-    uint64_t queue_count  = 0;
-    uint64_t queue_sum_us = 0;
+    uint64_t                  queue_bucket[N_LAT_BUCKETS]  = {};
+    uint64_t                  queue_count                  = 0;
+    uint64_t                  queue_sum_us                 = 0;
     // prefix reuse depth in tokens at slot launch (0 = full prefill)
-    static constexpr int N_LCP_BUCKETS = 7;
-    static constexpr uint64_t lcp_bounds[N_LCP_BUCKETS] = {
-        1, 64, 256, 1024, 4096, 16384, 65536
-    };
-    uint64_t lcp_bucket[N_LCP_BUCKETS] = {};
-    uint64_t lcp_zero = 0;
-    uint64_t lcp_inf  = 0; // reuse deeper than lcp_bounds[N-1]
+    static constexpr int      N_LCP_BUCKETS                = 7;
+    static constexpr uint64_t lcp_bounds[N_LCP_BUCKETS]    = { 1, 64, 256, 1024, 4096, 16384, 65536 };
+    uint64_t                  lcp_bucket[N_LCP_BUCKETS]    = {};
+    uint64_t                  lcp_zero                     = 0;
+    uint64_t                  lcp_inf                      = 0;  // reuse deeper than lcp_bounds[N-1]
     // host-side sampling time (grammar + samplers, excludes GPU wait)
-    uint64_t n_sampling_us    = 0;
-    uint64_t n_sampling_calls = 0;
+    uint64_t                  n_sampling_us                = 0;
+    uint64_t                  n_sampling_calls             = 0;
     // CUDA-graph capture accounting (aggregated over all devices)
-    uint64_t graph_captures = 0;
-    uint64_t graph_reuse    = 0;
-    uint64_t graph_updates  = 0;
-    uint64_t graph_evicts   = 0;
+    uint64_t                  graph_captures               = 0;
+    uint64_t                  graph_reuse                  = 0;
+    uint64_t                  graph_updates                = 0;
+    uint64_t                  graph_evicts                 = 0;
 
     void add_ttft(int64_t t_us) {
-        if (t_us < 0) { return; }
+        if (t_us < 0) {
+            return;
+        }
         ttft_count++;
         ttft_sum_us += (uint64_t) t_us;
         uint32_t b = N_LAT_BUCKETS;
         for (int i = 0; i < N_LAT_BUCKETS; i++) {
-            if (t_us <= lat_bounds_us[i]) { b = i; break; }
+            if (t_us <= lat_bounds_us[i]) {
+                b = i;
+                break;
+            }
         }
         ttft_bucket[b]++;
     }
 
     void add_itl(int64_t t_us) {
-        if (t_us <= 0) { return; }
+        if (t_us <= 0) {
+            return;
+        }
         itl_count++;
         itl_sum_us += (uint64_t) t_us;
         uint32_t b = N_LAT_BUCKETS;
         for (int i = 0; i < N_LAT_BUCKETS; i++) {
-            if (t_us <= lat_bounds_us[i]) { b = i; break; }
+            if (t_us <= lat_bounds_us[i]) {
+                b = i;
+                break;
+            }
         }
         itl_bucket[b]++;
     }
 
     void add_queue_time(int64_t t_us) {
-        if (t_us < 0) { return; }
+        if (t_us < 0) {
+            return;
+        }
         queue_count++;
         queue_sum_us += (uint64_t) t_us;
         uint32_t b = N_LAT_BUCKETS;
         for (int i = 0; i < N_LAT_BUCKETS; i++) {
-            if (t_us <= lat_bounds_us[i]) { b = i; break; }
+            if (t_us <= lat_bounds_us[i]) {
+                b = i;
+                break;
+            }
         }
         queue_bucket[b]++;
     }
@@ -601,9 +615,7 @@ struct server_metrics {
         lcp_inf++;
     }
 
-    void init() {
-        t_start = ggml_time_us();
-    }
+    void init() { t_start = ggml_time_us(); }
 
     void reset_bucket() {
         prompt_bucket  = {};
@@ -611,7 +623,7 @@ struct server_metrics {
     }
 
     void add_prompt(uint64_t n_tokens, uint64_t t_us) {
-        prompt       .add(n_tokens, n_tokens, t_us);
+        prompt.add(n_tokens, n_tokens, t_us);
         prompt_bucket.add(n_tokens, n_tokens, t_us);
     }
 
@@ -651,35 +663,32 @@ bool is_valid_utf8(const std::string & str);
 // TODO: move these to server-task.cpp
 //
 
-llama_tokens format_prompt_infill(
-        const llama_vocab * vocab,
-        const json & input_prefix,
-        const json & input_suffix,
-        const json & input_extra,
-        const int n_batch,
-        const int n_predict,
-        const int n_ctx,
-        const bool spm_infill,
-        const llama_tokens & tokens_prompt);
+llama_tokens format_prompt_infill(const llama_vocab *  vocab,
+                                  const json &         input_prefix,
+                                  const json &         input_suffix,
+                                  const json &         input_extra,
+                                  const int            n_batch,
+                                  const int            n_predict,
+                                  const int            n_ctx,
+                                  const bool           spm_infill,
+                                  const llama_tokens & tokens_prompt);
 
 // format rerank task: [BOS]query[EOS][SEP]doc[EOS].
-server_tokens format_prompt_rerank(
-        const struct llama_model * model,
-        const struct llama_vocab * vocab,
-        mtmd_context * mctx,
-        const std::string & query,
-        const std::string & doc,
-        const mtmd_helper_init_opt & init_opt);
+server_tokens format_prompt_rerank(const struct llama_model *   model,
+                                   const struct llama_vocab *   vocab,
+                                   mtmd_context *               mctx,
+                                   const std::string &          query,
+                                   const std::string &          doc,
+                                   const mtmd_helper_init_opt & init_opt);
 
 // simple implementation of a pipe
 // used for streaming data between threads
-template<typename T>
-struct server_pipe {
-    std::mutex mutex;
+template <typename T> struct server_pipe {
+    std::mutex              mutex;
     std::condition_variable cv;
-    std::queue<T> queue;
-    std::atomic<bool> writer_closed{false};
-    std::atomic<bool> reader_closed{false};
+    std::queue<T>           queue;
+    std::atomic<bool>       writer_closed{ false };
+    std::atomic<bool>       reader_closed{ false };
 
     // 0 = unbounded (default)
     // > 0, write() drops the oldest item once the queue is full
@@ -699,7 +708,7 @@ struct server_pipe {
     // close_on_stop = false: should_stop is a per-read deadline and further reads still come, so the pipe stays usable.
     bool read(T & output, const std::function<bool()> & should_stop, bool close_on_stop = true) {
         std::unique_lock<std::mutex> lk(mutex);
-        constexpr auto poll_interval = std::chrono::milliseconds(500);
+        constexpr auto               poll_interval = std::chrono::milliseconds(500);
         while (true) {
             if (!queue.empty()) {
                 output = std::move(queue.front());
@@ -707,13 +716,13 @@ struct server_pipe {
                 return true;
             }
             if (writer_closed.load()) {
-                return false; // clean EOF
+                return false;                    // clean EOF
             }
-            if (should_stop && should_stop()) { // a null should_stop means "never stop"
+            if (should_stop && should_stop()) {  // a null should_stop means "never stop"
                 if (close_on_stop) {
-                    close_read(); // signal broken pipe to writer
+                    close_read();                // signal broken pipe to writer
                 }
-                return false; // cancelled / deadline reached
+                return false;                    // cancelled / deadline reached
             }
             cv.wait_for(lk, poll_interval);
         }
@@ -722,11 +731,11 @@ struct server_pipe {
     bool write(T && data) {
         std::lock_guard<std::mutex> lk(mutex);
         if (reader_closed.load()) {
-            return false; // broken pipe
+            return false;  // broken pipe
         }
         if (max_size > 0) {
             while (queue.size() >= max_size) {
-                queue.pop(); // drop oldest to stay bounded
+                queue.pop();  // drop oldest to stay bounded
             }
         }
         queue.push(std::move(data));

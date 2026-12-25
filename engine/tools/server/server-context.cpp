@@ -815,7 +815,7 @@ struct server_slot {
     }
 
     void print_timings_tg() {
-        if (stats.n_gen < 100) {
+        if (stats.n_gen < 1) {
             return;
         }
 
@@ -928,8 +928,11 @@ struct server_slot {
         if (ptask) {
             res["id_task"]                   = ptask->id;
             res["n_prompt_tokens"]           = (int32_t) prompt.tokens.size();
+            res["n_prompt_tokens_total"]     = (int32_t) ptask->n_tokens();
             res["n_prompt_tokens_processed"] = stats.n_prompt_processed;
             res["n_prompt_tokens_cache"]     = stats.n_prompt_cached;
+            res["prompt_tps"]                = stats.n_prompt_tps();
+            res["decode_tps"]                = stats.n_gen_tps();
             res["params"]                    = ptask->params.to_json(only_metrics);
             res["next_token"]                = json::array({
                 {
@@ -1088,8 +1091,34 @@ struct server_context_impl {
     // routes layer to refresh the cached /metrics copy without a queue wait
     std::function<void()> callback_post_update_slots = nullptr;
 
+    // Fill the live /metrics snapshot from active slots + unflushed prompt queue
+    // without touching the GPU or waiting on any task.
+    void fill_live_metrics(server_metrics & m) const {
+        int    n_proc     = 0;
+        double decode_tps = 0.0;
+        for (const auto & slot : slots) {
+            if (!slot.is_processing()) {
+                continue;
+            }
+            ++n_proc;
+            if (slot.stats.n_gen > 0) {
+                decode_tps += slot.stats.n_gen_tps();
+            }
+        }
+        m.live_processing_slots = n_proc;
+        m.live_decode_tps       = decode_tps;
+
+        m.live_prompt_tokens = metrics.prompt.count + n_prompt_queued;
+        const int64_t now    = ggml_time_us();
+        const double  queued_s =
+            (n_prompt_queued > 0 && t_prompt_start > 0) ? (double) (now - t_prompt_start) / 1e6 : 0.0;
+        m.live_prompt_seconds = (double) metrics.prompt.time / 1e6 + queued_s;
+        m.live_prompt_tps     = queued_s > 0.0 ? (double) n_prompt_queued / queued_s : 0.0;
+    }
+
     server_metrics get_metrics() const {
-        auto m         = metrics;
+        auto m = metrics;
+        fill_live_metrics(m);
         m.n_kv_ejected = ctx_tgt ? llama_kv_vitriol_evicted(ctx_tgt) : 0;
 #ifdef VITRIOL_HAS_GRAPH_STATS
         if (ggml_cuda_graph_stats) {
@@ -3021,7 +3050,7 @@ struct server_context_impl {
                     res->id                 = task.id;
                     res->n_processing_slots = n_processing_slots;
                     res->n_tasks_deferred   = queue_tasks.queue_tasks_deferred_size();
-                    res->metrics            = metrics;
+                    res->metrics            = get_metrics();
 
                     if (task.metrics_reset_bucket) {
                         metrics.reset_bucket();
@@ -5629,10 +5658,11 @@ void server_routes::init_routes() {
             std::unique_lock<std::mutex> lock(mutex_cache);
             res->headers["Process-Start-Time-Unix"] = std::to_string(cached_metrics.t_start);
             server_task_result_metrics tmp;
-            tmp.metrics       = cached_metrics;
-            res->content_type = "text/plain; version=0.0.4";
-            res->status       = 200;
-            res->data         = tmp.to_metrics();
+            tmp.n_processing_slots = cached_metrics.live_processing_slots;
+            tmp.metrics            = cached_metrics;
+            res->content_type      = "text/plain; version=0.0.4";
+            res->status            = 200;
+            res->data              = tmp.to_metrics();
             // the gauges are averaged over the window between two scrapes
             cached_metrics.reset_bucket();
             should_reset_buckets = true;

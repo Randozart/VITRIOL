@@ -444,9 +444,16 @@ fn slot_row_line(
     };
     let rate = situation::slot_rate(slot);
     let history = app
-        .slot_rates
-        .get(&key)
-        .map(|h| h.iter().copied().collect::<Vec<_>>())
+        .history
+        .slot(&key)
+        .map(|h| {
+            if phase == situation::SlotPhase::Prefill {
+                h.prefill_tps.snapshot()
+            } else {
+                h.decode_tps.snapshot()
+            }
+        })
+        .filter(|h| !h.is_empty())
         .unwrap_or_else(|| vec![rate]);
     let (spark_w, bar_w) = if width >= 110 {
         (18, 12)
@@ -1282,7 +1289,6 @@ mod tests {
     };
     use ratatui::{backend::TestBackend, Terminal};
     use serde_json::json;
-    use std::collections::VecDeque;
 
     fn engine(
         name: &str,
@@ -1447,14 +1453,14 @@ mod tests {
     fn prepared_app(snapshot: Snapshot) -> App {
         let mut app = App::new(Config::from_env());
         app.apply_snapshot(snapshot);
-        app.slot_rates.insert(
-            ("gpu1".into(), 1),
-            VecDeque::from(vec![10.0, 40.0, 120.0, 260.0, 336.0]),
-        );
-        app.slot_rates.insert(
-            ("gpu0".into(), 0),
-            VecDeque::from(vec![5.0, 9.0, 12.0, 14.0, 15.0]),
-        );
+        let prefill = app.history.slots.entry(("gpu1".into(), 1)).or_default();
+        for value in [10.0, 40.0, 120.0, 260.0, 336.0] {
+            prefill.prefill_tps.push(value);
+        }
+        let decode = app.history.slots.entry(("gpu0".into(), 0)).or_default();
+        for value in [5.0, 9.0, 12.0, 14.0, 15.0] {
+            decode.decode_tps.push(value);
+        }
         app
     }
 

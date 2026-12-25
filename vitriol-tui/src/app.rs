@@ -1,16 +1,16 @@
 //! UI state for the Dashboard and Logs.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::Sender;
 
 use ratatui::layout::{Position, Rect};
 
 use crate::config::Config;
 use crate::control::{self, Action, Event};
+use crate::history::{GaugeStore, SlotKey};
 use crate::model::{EngineSnapshot, SlotSnapshot, Snapshot};
 use crate::profile::Profile;
-use crate::situation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -91,17 +91,13 @@ impl CaduceusMenu {
     }
 }
 
-pub type SlotKey = (String, u64);
-
-const SLOT_HISTORY_CAP: usize = 60;
-
 pub struct App {
     pub cfg: Config,
     pub snapshot: Snapshot,
     pub tab: Tab,
     pub tab_hits: Vec<(Rect, Tab)>,
     pub caduceus_hit: Rect,
-    pub slot_rates: BTreeMap<SlotKey, VecDeque<f64>>,
+    pub history: GaugeStore,
     pub focus_slot: Option<SlotKey>,
     pub log_source: LogSource,
     pub log_sidebar: bool,
@@ -128,7 +124,7 @@ impl App {
             tab: Tab::Dashboard,
             tab_hits: Vec::new(),
             caduceus_hit: Rect::default(),
-            slot_rates: BTreeMap::new(),
+            history: GaugeStore::default(),
             focus_slot: None,
             log_source: LogSource::Engine,
             log_sidebar: false,
@@ -429,20 +425,10 @@ impl App {
             .map(|engine| engine.upstream.as_str())
             .collect::<BTreeSet<_>>();
         let keys = snapshot_slot_keys(&snapshot);
-        self.reset_changed_histories(&snapshot);
-        self.slot_rates.retain(|key, _| keys.contains(key));
+        self.history.observe(&self.snapshot, &snapshot);
         self.prev_slots
             .retain(|(upstream, _), _| names.contains(upstream.as_str()));
         for engine in &snapshot.engines {
-            if !engine.gen.up {
-                self.slot_rates.retain(|key, _| key.0 != engine.upstream);
-            }
-            for slot in &engine.gen.slots {
-                let key = (engine.upstream.clone(), slot.id);
-                if engine.gen.up {
-                    push_slot_rate(&mut self.slot_rates, key, situation::slot_rate(slot));
-                }
-            }
             self.observe_slots(&engine.upstream, &engine.gen.slots);
         }
         self.focus_slot = self
@@ -481,22 +467,6 @@ impl App {
             .find(|engine| &engine.upstream == upstream)?;
         let slot = engine.gen.slots.iter().find(|slot| slot.id == *slot_id)?;
         Some((engine, slot))
-    }
-
-    fn reset_changed_histories(&mut self, snapshot: &Snapshot) {
-        for engine in &snapshot.engines {
-            let prior = self
-                .snapshot
-                .engines
-                .iter()
-                .find(|prior| prior.upstream == engine.upstream);
-            let Some(prior) = prior else { continue };
-            let changed = prior.gen.model_pid != engine.gen.model_pid
-                || (prior.gen.model_pid.is_some() && !engine.gen.up);
-            if changed {
-                self.slot_rates.retain(|key, _| key.0 != engine.upstream);
-            }
-        }
     }
 
     fn observe_slots(&mut self, upstream: &str, slots: &[SlotSnapshot]) {
@@ -596,18 +566,6 @@ fn default_focus(snapshot: &Snapshot) -> Option<SlotKey> {
     first
 }
 
-fn push_slot_rate(rates: &mut BTreeMap<SlotKey, VecDeque<f64>>, key: SlotKey, rate: f64) {
-    let history = rates.entry(key).or_default();
-    history.push_back(if rate.is_finite() && rate >= 0.0 {
-        rate
-    } else {
-        0.0
-    });
-    if history.len() > SLOT_HISTORY_CAP {
-        history.pop_front();
-    }
-}
-
 fn time_hm() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -692,21 +650,21 @@ mod tests {
     #[test]
     fn slot_rate_history_caps_and_resets_on_identity_or_disappearance() {
         let mut app = App::new(Config::from_env());
-        for _ in 0..70 {
+        for _ in 0..(crate::history::HISTORY_CAP + 10) {
             app.apply_snapshot(slot_snapshot(Some(10), 20.0, true));
         }
         let key = ("gpu1".to_string(), 0);
-        let history = &app.slot_rates[&key];
-        assert_eq!(history.len(), 60);
-        assert_eq!(history.back().copied(), Some(20.0));
+        let history = &app.history.slots[&key];
+        assert_eq!(history.prefill_tps.len(), crate::history::HISTORY_CAP);
+        assert_eq!(history.prefill_tps.values.back().copied(), Some(20.0));
         app.apply_snapshot(slot_snapshot(Some(11), 5.0, true));
-        let history = &app.slot_rates[&key];
-        assert_eq!(history.len(), 1);
-        assert_eq!(history.back().copied(), Some(5.0));
+        let history = &app.history.slots[&key];
+        assert_eq!(history.prefill_tps.len(), 1);
+        assert_eq!(history.prefill_tps.values.back().copied(), Some(5.0));
         let mut down = slot_snapshot(Some(11), 5.0, true);
         down.engines[0].gen.up = false;
         app.apply_snapshot(down);
-        assert!(!app.slot_rates.contains_key(&key));
+        assert!(!app.history.slots.contains_key(&key));
     }
 
     #[test]

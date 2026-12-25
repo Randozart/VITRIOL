@@ -49,6 +49,15 @@ pub struct SlotBar {
     pub label: &'static str,
 }
 
+/// Context-fill fraction (0..1) for a slot, using the slot window when present.
+pub fn slot_context_ratio(engine: &EngineSnapshot, slot: &SlotSnapshot) -> Option<f64> {
+    if let Some(ratio) = slot.context_percent() {
+        return Some(ratio);
+    }
+    let window = slot.n_ctx.or(engine.gen.n_ctx).filter(|w| *w > 0)?;
+    Some((slot.filled? as f64 / window as f64).clamp(0.0, 1.0))
+}
+
 /// Return the one progress bar shown on an active slot row.
 pub fn slot_bar(engine: &EngineSnapshot, slot: &SlotSnapshot) -> Option<SlotBar> {
     match slot_phase(slot) {
@@ -62,13 +71,7 @@ pub fn slot_bar(engine: &EngineSnapshot, slot: &SlotSnapshot) -> Option<SlotBar>
             })
         }
         SlotPhase::Decode => {
-            let ratio = slot
-                .context_percent()
-                .or_else(|| {
-                    let window = slot.n_ctx.or(engine.gen.n_ctx).filter(|w| *w > 0)?;
-                    Some((slot.filled? as f64 / window as f64).clamp(0.0, 1.0))
-                })
-                .unwrap_or(0.0);
+            let ratio = slot_context_ratio(engine, slot).unwrap_or(0.0);
             Some(SlotBar {
                 ratio,
                 percent: ratio * 100.0,

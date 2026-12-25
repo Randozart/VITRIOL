@@ -1,6 +1,10 @@
 # Post-split hardening, prefill speed, GPU utilization and telemetry accuracy — plan
 
 Date: 2026-12-25 15:50 CET. Mode: PLAN (research-first; only Markdown changed).
+Status: **DONE (2026-12-25 17:10)** — report:
+`.opencode/plans/2026-12-25-1710-prefill-telemetry-gpu-utilization-report.md`.
+Stages 1/2/4/5/6 implemented + verified; Stage 3 ubatch sweep kept 256 (shared
+table replication deferred), Stage 7 deferred decisions documented.
 Related: `.opencode/plans/2026-12-25-1520-cross-gpu-split-report.md` (split cutover),
 `.opencode/plans/2026-12-25-1450-cross-gpu-single-server-plan.md` (split plan),
 `.opencode/plans/2026-12-25-1350-deep-decode-regression-plan.md` (banded decode),

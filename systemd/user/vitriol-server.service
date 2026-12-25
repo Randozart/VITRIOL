@@ -1,5 +1,5 @@
 [Unit]
-Description=VITRIOL server (vitriol-server, Lapis Occultus, single-slot)
+Description=VITRIOL server (Lapis Occultus, split-aware)
 # bring the persistence sidecar up/down with us
 Wants=vitriol-autosave.service
 

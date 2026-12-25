@@ -111,9 +111,9 @@ Inkling 2 decode (`n_tokens ≤ 32`) uses the banded attention op (1–32-row ke
 
 ---
 
-## Cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: off for looped archs)
+## Cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: on; `=0` disables)
 
-Layer-split servers use `--tensor-split` / `[gpu] tensor_split`. For looped architectures (Inkling 2: `n_layer_phys() < n_layer_all`) the scheduler's pipeline-parallel mode is disabled by default because it inflated compute buffers to ~5.6 GiB CUDA0 + ~15 GiB host pinned on a split graph; set `VITRIOL_PIPELINE_PARALLEL=1` to opt back in. Non-looped architectures keep the engine default. Per-device SM caps for split servers: `sm_cap = 0.65,1.0` (see the SM cap section above). Cross-GPU `-ts 12,13` puts physical layers 0–11 (4,151.4 MB) on device 0 and 12–23 + output head (4,643.5 MB) on device 1 (24/24 layer visits, 4/4 full-attn KV slots each).
+Layer-split servers use `--tensor-split` / `[gpu] tensor_split`. Scheduler pipeline-parallel async overlap is enabled by default; the split Inkling 2 4-slot/ubatch 256 reserve fits (585 MiB CUDA0 + 1,471 MiB CUDA1 compute, 30 MiB host pinned in the 2026-12-25 gate) and improved decode ~9% and concurrent 2-slot prefill ~9%. Set `VITRIOL_PIPELINE_PARALLEL=0` to restore the serial scheduler path. Per-device SM caps for split servers: `sm_cap = 0.65,1.0` (see the SM cap section above). Cross-GPU `-ts 12,13` puts physical layers 0–11 (4,151.4 MB) on device 0 and 12–23 + output head (4,643.5 MB) on device 1 (24/24 layer visits, 4/4 full-attn KV slots each).
 
 ---
 
@@ -413,4 +413,38 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
 
 ---
 
-*Last updated: 2026-05-17*
+## Post-split runtime knobs and telemetry (2026-12-25)
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `VITRIOL_CKPT_RING_MAX_MIB` | `512` | Per-slot checkpoint-ring sidecar budget (`slot*.bin.ckptring`); oldest entries dropped; 0 disables |
+| `VITRIOL_CKPT_RING_PERSIST` | `1` | Set `0` to disable writing/reading checkpoint-ring sidecars |
+| `VITRIOL_TEST_UBATCH` | — | Test-only ubatch override used by `scripts/test-split-gpu.sh` |
+
+- **Checkpoint ring persistence:** `POST /slots/:id?action=save` writes
+  `<slot>.bin.ckptring` next to the state file (bounded, atomic) and restore
+  rehydrates the ring; periodic mid-prompt checkpoints are retained so prefix
+  divergence can roll back to a persisted checkpoint instead of re-prefilling
+  from token 0. Old `.bin` files without sidecars still load.
+- **Live telemetry:** `/slots` adds `n_prompt_tokens_total`, `prompt_tps`,
+  `decode_tps` (`n_prompt_tokens` remains the currently filled prefix). `/metrics`
+  adds gauges `llamacpp:prompt_tokens_inflight`,
+  `llamacpp:prompt_live_tokens_per_second`,
+  `llamacpp:decode_live_tokens_per_second` (mirrored under `vitriol:`), and
+  `requests_processing` now reflects active processing slots in the cached
+  non-blocking scrape.
+- **Split-aware `vitriol serve --plan`:** calls `scripts/vitriol_split_plan.py` to
+  read GGUF loop/sliding-window/tensor geometry and report per-card physical
+  layers, visits, full-attn KV visits, weights, KV estimate and output head
+  (falls back to the legacy heuristic for non-GGUF fixtures).
+- **Split + SM-cap observability:** engine startup log emits `split topology:` and
+  per-device `split device N ... SM cap X applied/not applied`; `/props.split`
+  exposes the same data plus weights and applied SM-cap target/total SMs.
+- **Profile switching:** `vitriol <profile>` writes `~/.vitriol/active-profile`
+  and restarts `vitriol-server.service` then `vitriol-autosave.service` as two
+  single-unit calls (polkit-safe). Aliases: `split`/`inkling2-split` →
+  `kintsugi-inkling2-split`.
+
+---
+
+*Last updated: 2026-12-25*

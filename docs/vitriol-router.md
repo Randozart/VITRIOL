@@ -2,6 +2,21 @@
 
 Date: 2026-12-24. Plan: `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
 
+**Live since 2026-12-25 15:12 CET — single-upstream (split) mode.** The router
+listens on `127.0.0.1:8279` and forwards to one upstream:
+
+```toml
+[[upstream]]
+name = "split"
+url = "http://127.0.0.1:8281"
+priority = 0
+```
+
+That engine is the single `-ts 12,13` split server with 4 × 184,320 slots;
+`priority`, `spill_max_tokens` and the two-upstream spread policy below are
+inert with one upstream (kept for rollback and the 36 router tests). Session
+affinity/TTL still injects `id_slot` for cache reuse.
+
 `scripts/vitriol-router.py` (stdlib Python 3.11+) is a loopback HTTP front for
 the VITRIOL engines. It listens on the port clients already use
 (`127.0.0.1:8279`) and routes completion requests across the upstream engines'

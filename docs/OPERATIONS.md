@@ -6,7 +6,17 @@
 
 ## Unit topology
 
+**Current production topology (2026-12-25):** one `vitriol-server.service` on the
+`kintsugi-inkling2-split` profile: `-ts 12,13` across GPU0+GPU1, 4 × 184,320
+all-VRAM KV slots on :8281, GPU0 SM-capped `0.65,1.0`. The front-door router
+(`vitriol-router.service`, user unit) listens on :8279 with a single `split`
+upstream. `vitriol-autosave.service` owns `slot{N}.bin` **and their
+`slot{N}.bin.ckptring` checkpoint-ring sidecars** under
+`/scratch/kvtier-inkling2`. The old two-lane GPU0 engine/autosave units are
+disabled and kept for rollback until 2026-12-27 15:12 CET.
+
 ```
+
 vitriol-server.service          vitriol-autosave.service
   Restart=always (5 s)            Restart=always (10 s)
   Wants= ──────────────────────▶ started with server

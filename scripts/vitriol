@@ -316,6 +316,7 @@ config_blessed() {
 HEADER_FILE="${PROJECT_DIR}/assets/vitriol-header.txt"
 CONFIG_DIR="${HOME}/.vitriol"
 CONFIG_FILE="${CONFIG_DIR}/config"
+ACTIVE_PROFILE_FILE="${CONFIG_DIR}/active-profile"
 # 2026-12-24: per-HOME engine log. The main lane keeps the historical
 # /tmp/opencode/vitriol_gen.log (vitriol-tui / Officina readers); a lane with an
 # isolated HOME (e.g. vitriol-gpu0) writes its own file under its config dir so
@@ -1019,6 +1020,7 @@ profile_alias() {
     case "$1" in
         inkling|ink) echo "inkling2-mini-200k-upstream" ;;
         kintsugi|kt) echo "kintsugi-reference-gpu1" ;;
+        split|inkling2-split) echo "kintsugi-inkling2-split" ;;
         *) echo "$1" ;;
     esac
 }
@@ -1079,8 +1081,9 @@ profiles_load() {
     # Back up current config
     local bak="${CONFIG_FILE}.bak"
     [[ -f "$CONFIG_FILE" ]] && cp "$CONFIG_FILE" "$bak"
-    # Copy profile to main config
+    # Copy profile to main config and record the active selection for the TUI/status
     cp "${profile_dir}/config" "$CONFIG_FILE"
+    printf '%s\n' "$name" > "$ACTIVE_PROFILE_FILE"
     # Reload config into CFG_ vars
     CFG_SERVER_LAUNCHER=""
     parse_config
@@ -1100,7 +1103,7 @@ vitriol_profile_switch() {
     case "${1:-}" in
         --no-restart|--load-only) restart=false ;;
         --dry-run)
-            echo "Would load profile '${name}' and restart vitriol-server.service"
+            echo "Would load profile '${name}' and restart vitriol-server.service then vitriol-autosave.service"
             return 0 ;;
         "") ;;
         *) echo "usage: vitriol <profile> [--no-restart|--dry-run]" >&2; return 2 ;;
@@ -1113,7 +1116,10 @@ vitriol_profile_switch() {
         return 0
     fi
     echo "→ Restarting vitriol-server.service ($scope scope); the warm slot will be replaced."
-    systemctl restart vitriol-server.service vitriol-autosave.service
+    # One systemctl unit per invocation: the host polkit rule scopes manage-units
+    # to a single unit detail; a multi-unit restart is denied.
+    systemctl restart vitriol-server.service
+    systemctl restart vitriol-autosave.service
 }
 
 profiles_list() {
@@ -3025,13 +3031,14 @@ ${CFG_HEAD2:+LLAMA_HEAD2=$CFG_HEAD2} \
             # --plan-pp-kb KiB/kv-position: the O(ctx) pp floor is model-specific
             # (Inkling's 4 full-attention layers + 8x256 MiB KV views measured
             # 35 KB/pos; a flash-attentioned model's is ~0). Default 0 = honest.
-            python3 - "$MODEL" "$CTX" "${UBATCH:-32}" "${TENSOR_SPLIT:-}" "${KV_QUANT:-f16}" "$KVPT" "${CLI_PLAN_PP_KB:-0}" "$MOE_EXPERTS" "${CFG_N_CPU_MOE:-0}" <<'PLANPY' || exit 2
-import os, sys, subprocess
+            python3 - "$MODEL" "$CTX" "${UBATCH:-32}" "${TENSOR_SPLIT:-}" "${KV_QUANT:-f16}" "$KVPT" "${CLI_PLAN_PP_KB:-0}" "$MOE_EXPERTS" "${CFG_N_CPU_MOE:-0}" "$PROJECT_DIR" <<'PLANPY' || exit 2
+import os, sys, subprocess, json
 model, ctx, ub, ts, kvq = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
 kvpt_kib = float(sys.argv[6])
 pp_kib_per_pos = float(sys.argv[7])
 moe_experts    = int(sys.argv[8])
 n_cpu_moe      = int(sys.argv[9])
+project_dir    = sys.argv[10]
 try:
     free = [int(l.split()[0]) for l in subprocess.run(
         ["nvidia-smi","--query-gpu=memory.free","--format=csv,noheader,nounits"],
@@ -3040,23 +3047,51 @@ except Exception:
     print("PLAN  (no nvidia-smi data: skipping per-card check)"); sys.exit(0)
 weights_mib = os.path.getsize(model)/1048576
 n_cards = len(free)
-if ts:
-    parts = [int(x) for x in ts.replace(" ","").split(",")]
-    if len(parts) == 1: parts = [parts[0]]*n_cards
-    tot = sum(parts) or 1
-else:
-    parts = [1]*n_cards; tot = n_cards
-q = 2.0 if kvq in ("f16","f32") else (1.0 if kvq == "q8_0" else 0.5)
-# Per-card KV = (KiB/token x ctx x quant_factor) on the layers that card owns.
-kvtok_mib = kvpt_kib * int(ctx) * q / 1024.0
 pp0 = pp_kib_per_pos*int(ctx)/1024.0 + 32*ub/1024.0  # O(ctx) floor + ub term
-worst = 0
-for i in range(n_cards):
-    share = (parts[i]/tot) if i < len(parts) else 0
-    w, k, pp = weights_mib*share, kvtok_mib*share, (pp0 if i==0 else pp0*0.38)
-    need = w + k + pp + 256
-    print(f"PLAN  card {i}: free {free[i]} MiB, needs ~{need:.0f} MiB (w {w:.0f} + kv {k:.0f} + pp {pp:.0f} + 256 margin)")
-    worst = max(worst, need - free[i])
+
+split_plan = None
+try:
+    sys.path.insert(0, os.path.join(project_dir, "scripts"))
+    import vitriol_split_plan
+    split_plan = vitriol_split_plan.load_plan(model, ts, ctx, kvq, n_cards)
+except Exception as exc:
+    split_plan = None
+
+cards = []
+if split_plan and len(split_plan.get("cards", [])) == n_cards:
+    total_full = sum(c.get("full_attn_visits", 0) for c in split_plan["cards"]) or 1
+    total_visits = split_plan.get("n_visits", 0) or 1
+    print(f"PLAN  split: {split_plan['architecture']} {split_plan['n_phys_layers']} phys layers, "
+          f"{split_plan['n_visits']} visits, {split_plan['hops']} hops, output device {split_plan['output_device']}")
+    for c in split_plan["cards"]:
+        i = int(c["device"])
+        kv_mib = c.get("kv_full_mib", 0.0)
+        pp_share = (c.get("full_attn_visits", 0) / total_full
+                    if c.get("full_attn_visits", 0) > 0 else c.get("visits", 0) / total_visits)
+        pp = pp0 * max(0.0, pp_share)
+        w = c["weights_mib"]
+        need = w + kv_mib + pp + 256
+        cards.append((i, free[i], need, w, kv_mib, pp))
+        print(f"PLAN  card {i}: free {free[i]} MiB, needs ~{need:.0f} MiB "
+              f"({c['physical_layers']}L/{c['visits']}v/{c['full_attn_visits']}f; "
+              f"w {w:.0f} + kv {kv_mib:.0f} + pp {pp:.0f} + 256 margin)")
+else:
+    if ts:
+        parts = [int(x) for x in ts.replace(" ","").split(",")]
+        if len(parts) == 1: parts = [parts[0]]*n_cards
+        tot = sum(parts) or 1
+    else:
+        parts = [1]*n_cards; tot = n_cards
+    q = 2.0 if kvq in ("f16","f32") else (1.0 if kvq == "q8_0" else 0.5)
+    kvtok_mib = kvpt_kib * int(ctx) * q / 1024.0
+    for i in range(n_cards):
+        share = (parts[i]/tot) if i < len(parts) else 0
+        w, k, pp = weights_mib*share, kvtok_mib*share, (pp0 if i==0 else pp0*0.38)
+        need = w + k + pp + 256
+        cards.append((i, free[i], need, w, k, pp))
+        print(f"PLAN  card {i}: free {free[i]} MiB, needs ~{need:.0f} MiB (w {w:.0f} + kv {k:.0f} + pp {pp:.0f} + 256 margin)")
+
+worst = max((need - free_i) for (_, free_i, need, _, _, _) in cards)
 if worst > 0:
     print(f"PLAN!  SHORT by {worst:.0f} MiB on the worst card")
     if kvq in ("f16","f32"): print("PLAN!  try --kv-quant q4_0 (KV term ~halves)")

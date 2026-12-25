@@ -22,13 +22,19 @@
   1. **One kernel target.** Both cards are sm_86; there is no Pascal/fp32-pipe fallback to
      design for. A capability check still exists so another machine cannot silently select
      an mma path.
-  2. **Never pool the two cards for one token stream.** `PHB` is ~16 GB/s theoretical
-     (≈4 % of on-card bandwidth), so tensor parallelism is not viable and a batch-1 layer
-     split buys capacity at the price of a sequential hop. The 2026-11 Kintsugi trial
-     measured exactly that: the 2-GPU layer split deadlocked, while a single card reached
-     14.1 t/s no-draft and 37.7 t/s with DFlash2.
-  3. **One card holds the model; the other runs parallel work** — the draft/speculative
-     model with its own weights and KV, embeddings, vision/voice, or a second session.
+  2. **Layer split is viable when it crosses residual-block boundaries cheaply.** `PHB`
+     is ~16 GB/s theoretical (≈4 % of on-card bandwidth), so tensor parallelism is
+     not viable. But the looped Inkling 2 split (`-ts 12,13`) crosses only 5 tiny
+     residual hops/token (≈4.6 KB each) and is the live production topology since
+     2026-12-25: one `vitriol-server` across both cards, 4 × 184,320 all-VRAM KV
+     slots, 12 physical layers/card, GPU0 display-safe SM cap `0.65,1.0` (fingerprint
+     `smcap=0.65,1.0`). Measured ~35 t/s shallow and ~28 t/s at 4.95k depth. The 2026-11
+     Kintsugi-27B 2-GPU trial deadlock was the reference engine, not this tree.
+  3. **Duplicate models are legacy.** "One card holds the model; the other runs parallel
+     work" applied to the pre-split two-lane setup (GPU1 lane + GPU0 capped lane), which
+     is retired for Inkling 2 (configs kept for rollback until 2026-12-27 15:12 CET).
+     Draft/speculative, embeddings, vision/voice or a second lane guidance only applies
+     to a non-split profile.
   4. **Verify GPU 0's link under load.** It reports Gen1 while idle with `gen.max = 3`
      (likely PCIe ASPM down-clocking). A card that stays at Gen1 while working is a 4×
      link penalty and must not host weight streaming.

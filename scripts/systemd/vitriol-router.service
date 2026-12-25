@@ -1,5 +1,5 @@
 [Unit]
-Description=VITRIOL 4-slot front-door router (127.0.0.1:8279 -> gpu1:8281, gpu0:8280)
+Description=VITRIOL front-door router (127.0.0.1:8279 -> split engine :8281)
 After=network.target
 StartLimitIntervalSec=300
 StartLimitBurst=5

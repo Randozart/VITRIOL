@@ -1,31 +1,35 @@
-# VITRIOL 4-slot front-door router configuration (example).
-# Copy to ~/.vitriol/router.toml — see docs/vitriol-router.md and
-# .opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md.
+# VITRIOL front-door router configuration (example).
+# Copy to ~/.vitriol/router.toml — see docs/vitriol-router.md.
 #
-# Topology: the router listens on the loopback port clients expect (8279).
-# The fast GPU1 engine runs one port higher (8281, priority 0); the SM-capped
-# GPU0 engine stays on 8280 (priority 1).
+# LIVE topology (2026-12-25): one split engine across GPU0+GPU1 on 8281
+# (4 x 184,320 slots, all-VRAM KV). The two-upstream GPU1/GPU0 spread below is
+# legacy mode kept for rollback (priority/spill fields are inert with one
+# upstream).
 
 [router]
 host = "127.0.0.1"
 port = 8279
 probe_ms = 500            # upstream /slots poll cadence
-session_ttl_s = 1800      # active-reservation window used for spreading
+session_ttl_s = 1800      # active-reservation window
 affinity_ttl_s = 86400    # session -> (upstream, slot) stickiness (0 = session_ttl_s)
 affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
 max_sessions = 256
-spill_max_tokens = 16384  # big prompts stay on the fast card while it is fully idle;
-                          # once it has an active session or is full, GPU0 is eligible
+spill_max_tokens = 16384  # legacy two-upstream: big prompts stay on the fast card while idle
 
 [[upstream]]
-name = "gpu1"
+name = "split"
 url = "http://127.0.0.1:8281"
-priority = 0              # fast (RTX 3060 full SM count)
+priority = 0
 
-[[upstream]]
-name = "gpu0"
-url = "http://127.0.0.1:8280"
-priority = 1              # display-safe capped tier (VITRIOL_GPU_SM_CAP=0.65)
+# Legacy two-lane topology (kept disabled until rollback window closes):
+# [[upstream]]
+# name = "gpu1"
+# url = "http://127.0.0.1:8281"
+# priority = 0
+# [[upstream]]
+# name = "gpu0"
+# url = "http://127.0.0.1:8280"
+# priority = 1
 
 [log]
 file = "/home/randozart/.vitriol/router.log"

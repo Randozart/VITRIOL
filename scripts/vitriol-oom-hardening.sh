@@ -66,7 +66,7 @@ user_sysctl daemon-reload 2>/dev/null || true
 echo "==> [C] system-scope units"
 cat > /etc/systemd/system/$UNIT <<EOF
 [Unit]
-Description=VITRIOL server (vitriol-server, Lapis Occultus) — SYSTEM scope
+Description=VITRIOL server (vitriol-server, Lapis Occultus, split/legacy) — SYSTEM scope
 Wants=$AUTO
 
 [Service]

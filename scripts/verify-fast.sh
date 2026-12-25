@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Local fast hardening verifier (no production restarts / no GPU required).
+# Usage: scripts/verify-fast.sh [--no-engine]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUN_ENGINE=1
+if [[ "${1:-}" == "--no-engine" ]]; then
+    RUN_ENGINE=0
+fi
+
+echo "== shell syntax =="
+bash -n "$ROOT"/scripts/*.sh
+
+echo "== python syntax + unit tests =="
+python3 -m compileall -q "$ROOT/scripts" "$ROOT/tests" "$ROOT/libvitriol"
+python3 -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py
+
+echo "== vitriol-tui fmt + tests =="
+(cd "$ROOT/vitriol-tui" && cargo fmt --check && cargo test --quiet)
+
+if [[ "$RUN_ENGINE" == "1" ]]; then
+    echo "== engine CPU tests =="
+    "$ROOT/scripts/verify-engine-cpu.sh"
+fi
+
+echo "== verify-fast PASS =="

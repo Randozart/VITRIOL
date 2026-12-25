@@ -76,6 +76,38 @@ jobs:
         run: ruff check --select E9,F63,F7,F82 scripts tests libvitriol
       - name: compileall
         run: python -m compileall -q scripts tests libvitriol
+      - name: router + split-plan unit tests
+        run: python -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py
+
+  engine-cpu:
+    name: engine (CPU tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: CMake CPU configure + selected tests
+        env:
+          VITRIOL_ENGINE_CPU_BUILD: ${{ runner.temp }}/engine-cpu
+        run: bash scripts/verify-engine-cpu.sh
+
+  engine-sanitize:
+    name: engine (ASAN/UBSAN selected tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: CMake sanitizer build + fast tests
+        env:
+          BUILD: ${{ runner.temp }}/engine-asan
+        run: |
+          cmake -S engine -B "$BUILD" -G Ninja \
+            -DGGML_CUDA=OFF -DGGML_NATIVE=OFF \
+            -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+            -DVITRIOL_CACHE_STORE=OFF \
+            -DLLAMA_SANITIZE_ADDRESS=ON -DLLAMA_SANITIZE_UNDEFINED=ON
+          cmake --build "$BUILD" --target test-batch-alloc test-alloc test-slot-log test-sm-cap test-ckpt-ring --parallel 4
+          ctest --test-dir "$BUILD" -R '^(test-batch-alloc|test-alloc|test-slot-log|test-sm-cap|test-ckpt-ring)$' --output-on-failure --timeout 120
 
   shell:
     name: shellcheck

@@ -1410,7 +1410,8 @@ struct llama_model::impl {
 
     layer_dev              dev_input  = {};
     layer_dev              dev_output = {};
-    std::vector<layer_dev> dev_layer;
+    std::vector<layer_dev> dev_layer;       // indexed by execution/KV visit slot (0..n_layer_all-1)
+    std::vector<layer_dev> dev_layer_phys;  // indexed by physical weight layer (0..n_layer_phys-1)
 
     bool has_tensor_overrides;
 
@@ -1760,6 +1761,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     pimpl->dev_input = { cpu_dev, &pimpl->cpu_buft_list };
 
     // assign the execution/KV slots to the device of their physical layer
+    pimpl->dev_layer_phys.resize(n_phys);
+    for (int ip = 0; ip < n_phys; ++ip) {
+        pimpl->dev_layer_phys[ip] = get_layer_buft_list(ip, ip);
+    }
     pimpl->dev_layer.resize(n_layer_all);
     for (int il = 0; il < n_layer_all; ++il) {
         const int slot       = llama_layer_split_visit_slot(il, n_layer_all, n_phys, (int) hparams.loop_n_pass,
@@ -2368,7 +2373,17 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader &              
                                               const LLM_TN_IMPL &                    tn,
                                               const std::initializer_list<int64_t> & ne,
                                               int                                    flags) {
-    const buft_list_t * buft_list_layer = tn.bid == -1 ? nullptr : pimpl->dev_layer.at(tn.bid).buft_list;
+    const buft_list_t * buft_list_layer = nullptr;
+    if (tn.bid != -1) {
+        // Weight tensors carry the physical layer id (blk.<ip>); KV/recurrent /
+        // execution lookups use dev_layer[visit]. Looped archs map visits back
+        // to physical layers, so the two device tables are distinct.
+        if (tn.bid >= 0 && tn.bid < (int) pimpl->dev_layer_phys.size()) {
+            buft_list_layer = pimpl->dev_layer_phys.at(tn.bid).buft_list;
+        } else {
+            buft_list_layer = pimpl->dev_layer.at(tn.bid).buft_list;
+        }
+    }
     return ml.create_tensor(hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list,
                             buft_list_layer, tn, ne, flags);
 }

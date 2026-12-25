@@ -5824,11 +5824,23 @@ static bool ggml_backend_cuda_device_supports_op_inner(ggml_backend_dev_t dev, c
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
     // check if all the sources are allocated on this device
-    for (int i = 0; i < GGML_MAX_SRC; i++) {
-        if (op->src[i] && op->src[i]->buffer && ggml_backend_buft_is_cuda(op->src[i]->buffer->buft)) {
-            ggml_backend_cuda_buffer_type_context * buft_ctx = (ggml_backend_cuda_buffer_type_context *)op->src[i]->buffer->buft->context;
-            if (buft_ctx->device != dev_ctx->device) {
-                return false;
+    //
+    // 2026-12-25 (plan 1450 R2): Inkling2 looped layers share tiny per-model
+    // tables (Escha lut/dep on the output device, loop res queries) consumed by
+    // layers on every CUDA device. The scheduler copies such cross-device
+    // inputs; rejecting them here made all Escha MoE of the other card fall to
+    // the CPU backend (hang at ~400% CPU). Keep the strict check for everything
+    // else.
+    const bool vitriol_shared_table_op = op->op == GGML_OP_ESCHA_MOE || op->op == GGML_OP_ESCHA_MUL_MAT ||
+                                         op->op == GGML_OP_INKLING_MIX;
+    if (!vitriol_shared_table_op) {
+        for (int i = 0; i < GGML_MAX_SRC; i++) {
+            if (op->src[i] && op->src[i]->buffer && ggml_backend_buft_is_cuda(op->src[i]->buffer->buft)) {
+                ggml_backend_cuda_buffer_type_context * buft_ctx =
+                    (ggml_backend_cuda_buffer_type_context *) op->src[i]->buffer->buft->context;
+                if (buft_ctx->device != dev_ctx->device) {
+                    return false;
+                }
             }
         }
     }

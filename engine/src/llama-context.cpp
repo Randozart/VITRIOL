@@ -445,9 +445,20 @@ llama_context::llama_context(const llama_model & model, llama_context_params par
 
         // TODO: move these checks to ggml_backend_sched
         // enabling pipeline parallelism in the scheduler increases memory usage, so it is only done when necessary
-        bool pipeline_parallel = model.n_devices() > 1 && model.n_gpu_layers() > model.hparams.n_layer_all &&
-                                 model.split_mode() == LLAMA_SPLIT_MODE_LAYER && cparams.offload_kqv &&
-                                 !model.has_tensor_overrides();
+        // 2026-12-25 (plan 1450 R2): looped archs (Inkling 2: physical weight layers
+        // < execution slots) exploded the per-scheduler pipeline buffers on a
+        // layer split (5.6 GiB CUDA0 compute + 15 GiB host pinned for one
+        // reserve chain); default it off for looped archs, opt in with
+        // VITRIOL_PIPELINE_PARALLEL=1. Non-looped archs keep the old default.
+        static const int pipeline_env = [] {
+            const char * e = getenv("VITRIOL_PIPELINE_PARALLEL");
+            return e != nullptr && e[0] != '\0' ? atoi(e) : -1;
+        }();
+        const bool loop_arch_off    = model.hparams.loop_n_pass > 1;
+        const bool pipeline_allowed = pipeline_env >= 0 ? pipeline_env != 0 : !loop_arch_off;
+        bool       pipeline_parallel =
+            pipeline_allowed && model.n_devices() > 1 && model.n_gpu_layers() > model.hparams.n_layer_all &&
+            model.split_mode() == LLAMA_SPLIT_MODE_LAYER && cparams.offload_kqv && !model.has_tensor_overrides();
 
         // pipeline parallelism requires support for async compute and events in all devices
         if (pipeline_parallel) {

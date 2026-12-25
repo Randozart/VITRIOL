@@ -137,8 +137,6 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let snapshot = &app.snapshot;
     let header = header_lines(app, area.width);
     let table = engine_table_lines(app, area.width);
-    let focus_limit = if area.height < 16 { 2 } else { 4 };
-    let focus = focus_lines(app, area.width, focus_limit);
     let status = if app.action_running {
         Some((true, "Working…"))
     } else {
@@ -146,27 +144,60 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             .as_ref()
             .map(|(ok, text)| (*ok, text.as_str()))
     };
+    let max_focus = if area.width < 90 { 3 } else { 4 };
+    let fixed = header.len() + 1 + table.len() + 2 + usize::from(status.is_some());
+    let gpu_reserve = if area.height >= 18 { 5 } else { 2 };
+    let available = (area.height as usize).saturating_sub(fixed + 1);
+    let focus_limit = available.saturating_sub(gpu_reserve).clamp(1, max_focus);
+    let focus = focus_block_lines(app, area.width, focus_limit);
     let rows = Layout::vertical([
         Constraint::Length(header.len() as u16),
+        Constraint::Length(1),
         Constraint::Length(table.len() as u16),
         Constraint::Length(focus.len() as u16),
+        Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(u16::from(status.is_some())),
     ])
     .split(area);
     render_lines(frame, rows[0], header);
-    render_lines(frame, rows[1], table);
-    render_lines(frame, rows[2], focus);
-    render_gpu_section(frame, rows[3], app);
+    render_lines(frame, rows[1], vec![section_rule("ENGINES", area.width)]);
+    render_lines(frame, rows[2], table);
+    render_lines(frame, rows[3], focus);
+    render_lines(frame, rows[4], vec![section_rule("GPU / HOST", area.width)]);
+    render_gpu_section(frame, rows[5], app);
     if let Some((ok, text)) = status {
         let prefix = if ok { "" } else { "Action failed · " };
         let style = if ok { theme::info() } else { theme::warn() };
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {prefix}{text}"), style))
                 .style(Style::new().bg(theme::BG())),
-            rows[4],
+            rows[6],
         );
     }
+}
+
+/// One-row horizontal section rule with a gold-muted title.
+fn section_rule(title: &str, width: u16) -> Line<'static> {
+    let max = width as usize;
+    if max == 0 {
+        return Line::default();
+    }
+    let label = format!(" {title} ");
+    let label_chars = label.chars().count();
+    if max <= 1 + label_chars {
+        let truncated = label
+            .chars()
+            .take(max.saturating_sub(1))
+            .collect::<String>();
+        return Line::from(Span::styled(format!("─{truncated}"), theme::gold_muted()));
+    }
+    let fill = max - 1 - label_chars;
+    Line::from(vec![
+        Span::styled("─", Style::new().fg(theme::BORDER_DIM())),
+        Span::styled(label, theme::gold_muted()),
+        Span::styled("─".repeat(fill), Style::new().fg(theme::BORDER_DIM())),
+    ])
 }
 
 fn render_lines(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
@@ -489,38 +520,26 @@ fn braille_inline_spans(ratio: f64, cells: usize, ramp: theme::BrailleRamp) -> V
         .collect()
 }
 
-fn focus_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> {
+fn focus_block_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> {
     let Some((engine, slot)) = app.focused() else {
-        return vec![Line::from(Span::styled(
-            " FOCUS  no slot selected · ↑↓ select a slot",
-            theme::muted(),
-        ))];
+        return vec![
+            section_rule("FOCUS", width),
+            Line::from(Span::styled(
+                " no slot selected · ↑↓ select a slot",
+                theme::muted(),
+            )),
+        ];
     };
+    let title = format!("FOCUS {} · s{}", engine.upstream, slot.id);
+    let mut lines = vec![section_rule(&title, width)];
     let details = situation::focus_lines(engine, slot, &app.snapshot);
-    let max = match width {
-        0..=89 => 3,
-        90..=119 => 4,
-        _ => 4,
-    }
-    .min(limit)
-    .max(1);
-    let mut lines = Vec::new();
-    for (index, detail) in details.into_iter().take(max).enumerate() {
-        let line = if index == 0 {
-            Line::from(vec![
-                Span::styled(
-                    format!(" FOCUS {} s{}  ", engine.upstream, slot.id),
-                    theme::gold_muted(),
-                ),
-                Span::styled(detail, theme::text()),
-            ])
+    for (index, detail) in details.into_iter().take(limit.max(1)).enumerate() {
+        let style = if index == 0 {
+            theme::text()
         } else {
-            Line::from(vec![
-                Span::styled("   ", theme::muted()),
-                Span::styled(detail, theme::muted()),
-            ])
+            theme::muted()
         };
-        lines.push(line);
+        lines.push(Line::from(Span::styled(format!(" {detail}"), style)));
     }
     lines
 }
@@ -1458,6 +1477,8 @@ mod tests {
         let text = render_dashboard_text(&mut app, 132, 42);
         for expected in [
             "2/2 engines · 2/4 slots · 1pre 1dec",
+            "─ ENGINES",
+            "─ GPU / HOST",
             "profile kintsugi-inkling2-mini",
             "model Kintsugi-27B-12G.gguf",
             "alias Lapis Occultus",
@@ -1480,7 +1501,7 @@ mod tests {
             "15.0 t/s",
             "59% ctx",
             "task 4235",
-            "FOCUS gpu1 s1",
+            "FOCUS gpu1 · s1",
             "prompt 121639 · 66081 new + 0 cached",
             "done 33 new + 0 cached prompt · 12 generated",
             "pid 812",
@@ -1513,7 +1534,7 @@ mod tests {
             "gpu0 :8280",
             "D 33/0/12 0%",
             "D 565/36.8k/324 98%",
-            "FOCUS gpu1 s1",
+            "FOCUS gpu1 · s1",
             "prompt 121639 · 66081 new + 0 cached",
             "HOST 24.0 GiB available",
         ] {
@@ -1533,7 +1554,9 @@ mod tests {
             "66081/121639",
             "1362 gen",
             "profile/model mismatch",
-            "FOCUS gpu1 s1",
+            "─ ENGINES",
+            "FOCUS gpu1 · s1",
+            "─ GPU / HOST",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
@@ -1569,7 +1592,7 @@ mod tests {
             "s3",
             "task 11",
             "router mode off",
-            "FOCUS split s1",
+            "FOCUS split · s1",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
@@ -1622,6 +1645,27 @@ mod tests {
             .iter()
             .all(|cell| { cell.bg == theme::AETHERSHIP.bg || cell.bg == theme::AETHERSHIP.panel }));
         theme::set(previous).unwrap();
+    }
+
+    #[test]
+    fn section_rule_is_exactly_width_and_bit_short() {
+        for width in [1u16, 5, 20, 80, 132] {
+            let line = section_rule("ENGINES", width);
+            let len: usize = line
+                .spans
+                .iter()
+                .map(|span| span.content.chars().count())
+                .sum();
+            assert_eq!(len, width as usize, "width={width} line={line:?}");
+        }
+        let narrow = section_rule("FOCUS gpu1 · s1", 12);
+        let text: String = narrow
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(text.starts_with("─ "));
+        assert_eq!(text.chars().count(), 12);
     }
 
     #[test]

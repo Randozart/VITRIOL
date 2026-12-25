@@ -132,6 +132,9 @@ The Dashboard uses one visual encoding per fact instead of prose cards:
   power/clocks/PCIe/processes, plus host MemAvailable. On short terminals the
   GPU section collapses to one/two-line per-GPU bar rows plus the host line so
   engine rows, active tokens, warnings and focus remain visible.
+- **Section rules**: one-row dim `─` rules with gold-muted titles separate
+  `ENGINES`, `FOCUS <upstream> · s<slot>`, and `GPU / HOST`; the FOCUS title
+  replaces the old inline prefix so exact details use the full width.
 - **Navigation**: `↑`/`↓` (or `k`/`j`) select the focused engine/slot row;
   `l` toggles the log sidebar (its Up/Down scroll is unchanged); `c` opens
   Caduceus; `a` actions/profiles; `Tab` switches to Logs; `r` refresh; `T`

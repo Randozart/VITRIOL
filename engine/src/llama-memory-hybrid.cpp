@@ -88,9 +88,10 @@ llama_memory_context_ptr llama_memory_hybrid::init_batch(llama_batch_allocr & ba
                 //   so that the rollback snapshots remain valid
                 const uint32_t n_rs_seq = mem_recr->n_rs_seq;
 
-                // decode-sized batches fit the dense bias easily; keep multi-seq
-                // packing so two concurrently decoding slots share one forward pass
-                const bool per_seq = per_seq_ubatch && balloc.get_n_tokens() > 8;
+                // Inkling2 banded decode requires single-sequence ubatches even
+                // for decode-sized batches; a multi-slot decode batch would
+                // otherwise fall through to the dense pool-wide bias path.
+                const bool per_seq = per_seq_ubatch;
                 ubatch             = balloc.split_equal(n_ubatch, !unified, n_rs_seq > 0 ? n_rs_seq + 1 : 0, per_seq);
             }
 

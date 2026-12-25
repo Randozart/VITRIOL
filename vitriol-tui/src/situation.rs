@@ -354,13 +354,18 @@ pub fn detail_line(engine: &EngineSnapshot) -> Option<String> {
     (!parts.is_empty()).then(|| format!("Detail {}", parts.join(" · ")))
 }
 
-/// Exact focus-pane lines for a selected engine/slot.
+/// Exact focus-pane lines (slot, prompt, done, placement/restore) for a
+/// selected engine/slot. Short enough to wrap into four compact lines.
 pub fn focus_lines(
     engine: &EngineSnapshot,
     slot: &SlotSnapshot,
     snapshot: &Snapshot,
 ) -> Vec<String> {
-    let mut lines = vec![focus_slot_line(engine, slot), focus_done_line(engine)];
+    let mut lines = vec![
+        focus_slot_line(engine, slot),
+        focus_slot_prompt_line(engine, slot),
+        focus_done_line(engine),
+    ];
     if let Some(extra) = focus_extra_line(engine, snapshot) {
         lines.push(extra);
     }
@@ -377,25 +382,35 @@ fn focus_slot_line(engine: &EngineSnapshot, slot: &SlotSnapshot) -> String {
     match slot_phase(slot) {
         SlotPhase::Idle => format!("idle · task {task} · filled {filled}/{window}"),
         SlotPhase::Prefill => {
-            let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
             let pct = slot.prefill_percent().map_or(0.0, |p| 100.0 * p);
             format!(
-                "prefill {pct:.0}% · {} new + {} cached of {total} · {:.1} t/s · task {task}",
-                slot.prompt_processed.unwrap_or(0),
-                slot.prompt_cached.unwrap_or(0),
+                "prefill {pct:.0}% · {:.1} t/s · task {task}",
                 slot.prompt_tps.unwrap_or(0.0)
             )
         }
         SlotPhase::Decode => {
             let ctx = slot.context_percent().map_or(0.0, |p| 100.0 * p);
-            let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
             format!(
-                "decode {} gen · {:.1} t/s · ctx {filled}/{window} ({ctx:.0}%) · prompt {total} · task {task}",
+                "decode {} gen · {:.1} t/s · ctx {ctx:.0}% · task {task}",
                 slot.n_decoded,
                 slot.decode_tps.unwrap_or(0.0)
             )
         }
     }
+}
+
+fn focus_slot_prompt_line(engine: &EngineSnapshot, slot: &SlotSnapshot) -> String {
+    let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
+    let window = slot
+        .n_ctx
+        .or(engine.gen.n_ctx)
+        .map_or_else(|| "—".into(), |v| v.to_string());
+    let filled = slot.filled.map_or_else(|| "—".into(), |v| v.to_string());
+    format!(
+        "prompt {total} · {} new + {} cached · filled {filled}/{window}",
+        slot.prompt_processed.unwrap_or(0),
+        slot.prompt_cached.unwrap_or(0)
+    )
 }
 
 fn focus_done_line(engine: &EngineSnapshot) -> String {
@@ -412,6 +427,9 @@ fn focus_done_line(engine: &EngineSnapshot) -> String {
     }
     if let Some(ttft) = done.ttft_mean_s {
         line.push_str(&format!(" · TTFT mean {ttft:.2}s"));
+    }
+    if let Some(acceptance) = engine.gen.draft.and_then(|draft| draft.acceptance_rate()) {
+        line.push_str(&format!(" · Draft acc. {:.0}%", 100.0 * acceptance));
     }
     line
 }
@@ -478,6 +496,17 @@ pub fn engine_heading(engine: &EngineSnapshot, processes: &[GpuProcess]) -> Stri
     head
 }
 
+/// Short physical GPU tag (`GPU1`, `GPU0+GPU1`) for engine headers.
+pub fn engine_gpu_tag(engine: &EngineSnapshot, processes: &[GpuProcess]) -> Option<String> {
+    let pid = engine.gen.model_pid?;
+    let gpus = processes
+        .iter()
+        .filter(|p| p.pid == pid)
+        .filter_map(|p| Some(format!("GPU{}", p.gpu_index?)))
+        .collect::<Vec<_>>();
+    (!gpus.is_empty()).then(|| gpus.join("+"))
+}
+
 fn engine_placement(engine: &EngineSnapshot, processes: &[GpuProcess]) -> Option<String> {
     let pid = engine.gen.model_pid?;
     let gpus = processes
@@ -494,7 +523,7 @@ fn engine_placement(engine: &EngineSnapshot, processes: &[GpuProcess]) -> Option
     (!gpus.is_empty()).then(|| gpus.join("+"))
 }
 
-fn engine_cap_label(engine: &EngineSnapshot) -> Option<String> {
+pub fn engine_cap_label(engine: &EngineSnapshot) -> Option<String> {
     let split = engine.gen.split.as_ref()?;
     let device = split.devices.first()?;
     if device.sm_cap_applied {
@@ -932,8 +961,10 @@ mod tests {
 
         let focus = focus_lines(prefill_engine, prefill_slot, &snap);
         assert!(focus[0].contains("prefill 50%"));
-        assert!(focus[0].contains("400 new + 100 cached of 1000"));
-        assert!(focus[1].contains("done 33 new + 0 cached prompt"));
+        assert!(focus[0].contains("task 7"));
+        assert!(focus[1].contains("prompt 1000"));
+        assert!(focus[1].contains("400 new + 100 cached"));
+        assert!(focus[2].contains("done 33 new + 0 cached prompt"));
         let idle = SlotSnapshot {
             id: 0,
             id_task: Some(9),

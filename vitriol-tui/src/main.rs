@@ -130,6 +130,12 @@ fn handle_key(
         KeyCode::Char('a') if app.tab == Tab::Dashboard && !app.action_running => {
             app.menu = Some(Menu::Actions(0));
         }
+        KeyCode::Up | KeyCode::Char('k') if app.tab == Tab::Dashboard && !app.logs_visible() => {
+            app.cycle_focus(-1);
+        }
+        KeyCode::Down | KeyCode::Char('j') if app.tab == Tab::Dashboard && !app.logs_visible() => {
+            app.cycle_focus(1);
+        }
         _ if app.logs_visible() => log_key(app, key.code),
         _ => {}
     }

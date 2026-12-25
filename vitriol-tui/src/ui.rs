@@ -16,7 +16,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG())), area);
     let rows = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(1),
     ])
@@ -109,7 +109,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         Tab::Dashboard if app.log_sidebar => {
             "[l] close logs  [1–6] source  [ ] slot  [/] search  [Space] pause"
         }
-        Tab::Dashboard => "[a] actions  [l] log sidebar  [Tab] logs  [r] refresh  [q] quit",
+        Tab::Dashboard => "[↑↓] focus  [a] actions  [l] logs  [Tab] log tab  [r] refresh  [q] quit",
         Tab::Logs => "[1–6] source  [ ] slot  [Space] pause  [/] search  [v] detail",
     };
     frame.render_widget(
@@ -135,19 +135,10 @@ fn panel(title: &str) -> Block<'_> {
 
 fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let snapshot = &app.snapshot;
-    let compact = area.width < 96;
-    let situation_lines = situation_lines(snapshot, area.width);
-    let side_by_side = snapshot.engines.len() > 1 && !compact;
-    let bodies = snapshot
-        .engines
-        .iter()
-        .map(|engine| engine_card_lines(engine, snapshot, compact))
-        .collect::<Vec<_>>();
-    let engine_height = if side_by_side {
-        bodies.iter().map(|b| b.len() as u16 + 2).max().unwrap_or(0)
-    } else {
-        bodies.iter().map(|b| b.len() as u16 + 2).sum()
-    };
+    let header = header_lines(app, area.width);
+    let table = engine_table_lines(app, area.width);
+    let focus_limit = if area.height < 16 { 2 } else { 4 };
+    let focus = focus_lines(app, area.width, focus_limit);
     let status = if app.action_running {
         Some((true, "Working…"))
     } else {
@@ -155,176 +146,525 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             .as_ref()
             .map(|(ok, text)| (*ok, text.as_str()))
     };
-    let status_height = u16::from(status.is_some());
     let rows = Layout::vertical([
-        Constraint::Length(situation_lines.len() as u16),
-        Constraint::Length(engine_height),
+        Constraint::Length(header.len() as u16),
+        Constraint::Length(table.len() as u16),
+        Constraint::Length(focus.len() as u16),
         Constraint::Min(0),
-        Constraint::Length(status_height),
+        Constraint::Length(u16::from(status.is_some())),
     ])
     .split(area);
-    render_situation(frame, rows[0], situation_lines);
-    render_engines(frame, rows[1], snapshot, &bodies, side_by_side);
-    render_gpu(frame, rows[2], app);
+    render_lines(frame, rows[0], header);
+    render_lines(frame, rows[1], table);
+    render_lines(frame, rows[2], focus);
+    render_gpu_section(frame, rows[3], app);
     if let Some((ok, text)) = status {
         let prefix = if ok { "" } else { "Action failed · " };
         let style = if ok { theme::info() } else { theme::warn() };
         frame.render_widget(
-            Paragraph::new(Span::styled(format!(" {prefix}{text}"), style)),
-            rows[3],
+            Paragraph::new(Span::styled(format!(" {prefix}{text}"), style))
+                .style(Style::new().bg(theme::BG())),
+            rows[4],
         );
     }
 }
 
-fn situation_lines(snapshot: &crate::model::Snapshot, width: u16) -> Vec<Line<'static>> {
-    let warnings = situation::warnings(snapshot);
-    let mut lines = vec![Line::from(Span::styled(
-        if width >= 110 {
-            situation::summary_line(snapshot)
-        } else {
-            situation::compact_summary_line(snapshot)
-        },
-        theme::title(),
-    ))];
+fn render_lines(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::new().bg(theme::BG())),
+        area,
+    );
+}
+
+fn header_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let snapshot = &app.snapshot;
+    let mut lines = vec![visual_status_line(snapshot)];
+    if let Some(line) = shared_model_line(snapshot, width) {
+        lines.push(line);
+    }
+    if let Some(line) = router_visual_line(snapshot) {
+        lines.push(line);
+    }
+    if let Some(line) = last_route_visual_line(snapshot, width) {
+        lines.push(line);
+    }
     let max_warn = if width >= 110 { 3 } else { 2 };
-    for warning in warnings.into_iter().take(max_warn) {
+    for warning in situation::warnings(snapshot).into_iter().take(max_warn) {
         lines.push(Line::from(Span::styled(
             format!(" ! {warning}"),
             theme::warn(),
         )));
     }
-    let router = if width >= 110 {
-        situation::router_line(snapshot)
-    } else {
-        situation::router_line_compact(snapshot)
-    };
-    if let Some(router) = router {
-        lines.push(Line::from(Span::styled(router, theme::gold_muted())));
-    }
-    if let Some(last) = situation::last_route_line(snapshot) {
-        lines.push(Line::from(Span::styled(last, theme::muted())));
-    }
-    lines.push(Line::from(Span::styled(
-        host_line(snapshot),
-        theme::muted(),
-    )));
     lines
 }
 
-fn host_line(snapshot: &crate::model::Snapshot) -> String {
+fn visual_status_line(snapshot: &crate::model::Snapshot) -> Line<'static> {
+    let pool = situation::PoolNow::from_snapshot(snapshot);
+    let router = match &snapshot.router {
+        Some(r) => format!(
+            "router {}/{}",
+            r.upstreams.iter().filter(|u| u.up).count(),
+            r.upstreams.len()
+        ),
+        None => "router off".into(),
+    };
+    let warn = situation::warnings(snapshot).len();
+    let text = format!(
+        "{}/{} engines · {}/{} slots · {}pre {}dec · pool {:.0} pre / {:.1} dec t/s · {router} · {warn}w",
+        pool.engines_up,
+        pool.engines_total,
+        pool.active_slots,
+        pool.total_slots,
+        pool.prefill_slots,
+        pool.decode_slots,
+        pool.prefill_tps,
+        pool.decode_tps
+    );
+    Line::from(Span::styled(
+        format!(" {text}"),
+        if warn > 0 {
+            theme::warn()
+        } else {
+            theme::title()
+        },
+    ))
+}
+
+fn shared_model_line(snapshot: &crate::model::Snapshot, width: u16) -> Option<Line<'static>> {
+    let first = snapshot.engines.first()?;
+    let model = first
+        .gen
+        .model_path
+        .as_deref()
+        .or(first.gen.model.as_deref());
+    let profile = snapshot.configured_profile.as_deref();
+    if model.is_none() && profile.is_none() {
+        return None;
+    }
+    let mut text = String::new();
+    if let Some(profile) = profile {
+        text.push_str(&format!(" profile {profile}"));
+    }
+    if let Some(model) = model {
+        text.push_str(&format!(" · model {model}"));
+    }
+    let alias = first
+        .gen
+        .model
+        .as_deref()
+        .filter(|alias| Some(*alias) != first.gen.model_path.as_deref());
+    if width >= 100 {
+        if let Some(alias) = alias {
+            text.push_str(&format!(" · alias {alias}"));
+        }
+    }
+    let max = width.saturating_sub(1) as usize;
+    if text.chars().count() > max {
+        text = text.chars().take(max).collect();
+    }
+    Some(Line::from(Span::styled(text, theme::muted())))
+}
+
+fn router_visual_line(snapshot: &crate::model::Snapshot) -> Option<Line<'static>> {
+    let router = snapshot.router.as_ref()?;
+    let base = router.base_url.trim_start_matches("http://");
+    let mut spans = vec![
+        Span::styled(" Router ", theme::gold_muted()),
+        Span::styled(format!("{base} "), theme::muted()),
+    ];
+    for up in &router.upstreams {
+        let (dot, style) = if up.up {
+            ("●", theme::info())
+        } else {
+            ("○", theme::warn())
+        };
+        spans.push(Span::styled(dot, style));
+        spans.push(Span::styled(
+            format!(" {} ", up.name),
+            if up.up { theme::text() } else { theme::warn() },
+        ));
+        spans.push(Span::styled(format!("{}r ", up.reserved), theme::muted()));
+    }
+    spans.push(Span::styled(
+        format!(
+            "· {} sess · {} spills · {} fail",
+            router.sessions_count, router.spills, router.failovers
+        ),
+        theme::muted(),
+    ));
+    Some(Line::from(spans))
+}
+
+fn last_route_visual_line(snapshot: &crate::model::Snapshot, width: u16) -> Option<Line<'static>> {
+    let decision = snapshot.router.as_ref()?.last_decision.as_ref()?;
+    if width < 100 && decision.reason == "affinity" {
+        return None;
+    }
+    let session = decision
+        .session
+        .chars()
+        .rev()
+        .take(8)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    Some(Line::from(Span::styled(
+        format!(
+            " last → {} s{} · {} · {}",
+            decision.upstream, decision.slot, decision.reason, session
+        ),
+        theme::muted(),
+    )))
+}
+
+fn engine_table_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let snapshot = &app.snapshot;
+    if snapshot.engines.is_empty() {
+        return vec![Line::from(Span::styled(
+            " No engine telemetry (router unavailable and direct endpoint down)",
+            theme::muted(),
+        ))];
+    }
+    let mut lines = Vec::new();
+    for engine in &snapshot.engines {
+        lines.push(engine_header_line(engine, snapshot, width));
+        for slot in &engine.gen.slots {
+            lines.push(slot_row_line(app, engine, slot, width));
+        }
+    }
+    lines
+}
+
+fn engine_header_line(
+    engine: &EngineSnapshot,
+    snapshot: &crate::model::Snapshot,
+    width: u16,
+) -> Line<'static> {
+    let short_done = width < 120;
+    let port = engine
+        .gen
+        .effective_port
+        .or_else(|| {
+            engine
+                .base_url
+                .rsplit_once(':')
+                .and_then(|(_, p)| p.parse().ok())
+        })
+        .map_or_else(|| "—".into(), |p| p.to_string());
+    let state = if engine.gen.up { "ready" } else { "down" };
+    let gpu = situation::engine_gpu_tag(engine, &snapshot.gpu_processes);
+    let cap = situation::engine_cap_label(engine);
+    let done = situation::compact_done_label(engine, short_done);
+    let mut spans = vec![
+        Span::styled(format!(" {} ", engine.upstream), theme::title()),
+        Span::styled(format!(":{port} "), theme::muted()),
+        Span::styled(
+            format!("{state:<5} "),
+            if engine.gen.up {
+                theme::info()
+            } else {
+                theme::warn()
+            },
+        ),
+    ];
+    if let Some(gpu) = gpu {
+        spans.push(Span::styled(format!("{gpu:<4} "), theme::gold_muted()));
+    }
+    if let Some(cap) = cap {
+        spans.push(Span::styled(format!("{cap}  "), theme::muted()));
+    }
+    if width >= 80 {
+        spans.push(Span::styled(done, theme::text()));
+    }
+    Line::from(spans)
+}
+
+fn slot_row_line(
+    app: &App,
+    engine: &EngineSnapshot,
+    slot: &crate::model::SlotSnapshot,
+    width: u16,
+) -> Line<'static> {
+    let key = (engine.upstream.clone(), slot.id);
+    let selected = app.focus_slot.as_ref() == Some(&key);
+    let marker = if selected { "▸" } else { " " };
+    let marker_style = if selected {
+        theme::gold_muted()
+    } else {
+        theme::muted()
+    };
+    let phase = situation::slot_phase(slot);
+    let window = slot
+        .n_ctx
+        .or(engine.gen.n_ctx)
+        .map_or_else(|| "—".into(), |v| v.to_string());
+    let filled = slot.filled.map_or_else(|| "—".into(), |v| v.to_string());
+    if phase == situation::SlotPhase::Idle {
+        return Line::from(vec![
+            Span::styled(format!(" {marker} s{:<2} ", slot.id), marker_style),
+            Span::styled(format!("○ idle · {filled}/{window}"), theme::muted()),
+        ]);
+    }
+    let (glyph, word, phase_style) = match phase {
+        situation::SlotPhase::Prefill => ("▲", "pre", theme::info()),
+        situation::SlotPhase::Decode => ("▼", "dec", theme::live()),
+        situation::SlotPhase::Idle => unreachable!(),
+    };
+    let rate = situation::slot_rate(slot);
+    let history = app
+        .slot_rates
+        .get(&key)
+        .map(|h| h.iter().copied().collect::<Vec<_>>())
+        .unwrap_or_else(|| vec![rate]);
+    let (spark_w, bar_w) = if width >= 110 {
+        (18, 12)
+    } else if width >= 90 {
+        (14, 10)
+    } else {
+        (10, 8)
+    };
+    let mut spans = vec![
+        Span::styled(format!(" {marker} s{:<2} ", slot.id), marker_style),
+        Span::styled(
+            format!("{glyph} {word} "),
+            phase_style.add_modifier(Modifier::BOLD),
+        ),
+    ];
+    spans.extend(sparkline_spans(&history, spark_w));
+    spans.push(Span::styled(format!(" {:>5.1} t/s ", rate), theme::text()));
+    if let Some(bar) = situation::slot_bar(engine, slot) {
+        let ramp = if phase == situation::SlotPhase::Prefill {
+            theme::BrailleRamp::Activity
+        } else {
+            theme::BrailleRamp::Capacity
+        };
+        spans.extend(braille_inline_spans(bar.ratio, bar_w, ramp));
+        spans.push(Span::styled(
+            format!(" {:>3.0}% {:<3} ", bar.percent, bar.label),
+            theme::muted(),
+        ));
+    }
+    let count = match phase {
+        situation::SlotPhase::Prefill => {
+            let total = slot.prompt_total.or(slot.filled).unwrap_or(0);
+            format!("{}/{}", slot.prompt_processed.unwrap_or(0), total)
+        }
+        situation::SlotPhase::Decode => format!("{} gen", slot.n_decoded),
+        situation::SlotPhase::Idle => unreachable!(),
+    };
+    spans.push(Span::styled(format!(" {count}"), theme::text()));
+    if let Some(task) = slot.id_task {
+        spans.push(Span::styled(format!("  task {task}"), theme::muted()));
+    }
+    Line::from(spans)
+}
+
+fn sparkline_spans(values: &[f64], width: usize) -> Vec<Span<'static>> {
+    let ramp = theme::BrailleRamp::Activity;
+    crate::graph::sparkline(values, width)
+        .into_iter()
+        .map(|cell| {
+            let style = if cell.active {
+                Style::new().fg(ramp.color(cell.level))
+            } else {
+                Style::new().fg(theme::current().faint)
+            };
+            Span::styled(cell.ch.to_string(), style)
+        })
+        .collect()
+}
+
+fn braille_inline_spans(ratio: f64, cells: usize, ramp: theme::BrailleRamp) -> Vec<Span<'static>> {
+    braille::bar(ratio, cells)
+        .into_iter()
+        .map(|cell| {
+            let style = if cell.lit {
+                Style::new().fg(ramp.color(cell.t))
+            } else {
+                Style::new().fg(theme::current().faint)
+            };
+            Span::styled(cell.ch.to_string(), style)
+        })
+        .collect()
+}
+
+fn focus_lines(app: &App, width: u16, limit: usize) -> Vec<Line<'static>> {
+    let Some((engine, slot)) = app.focused() else {
+        return vec![Line::from(Span::styled(
+            " FOCUS  no slot selected · ↑↓ select a slot",
+            theme::muted(),
+        ))];
+    };
+    let details = situation::focus_lines(engine, slot, &app.snapshot);
+    let max = match width {
+        0..=89 => 3,
+        90..=119 => 4,
+        _ => 4,
+    }
+    .min(limit)
+    .max(1);
+    let mut lines = Vec::new();
+    for (index, detail) in details.into_iter().take(max).enumerate() {
+        let line = if index == 0 {
+            Line::from(vec![
+                Span::styled(
+                    format!(" FOCUS {} s{}  ", engine.upstream, slot.id),
+                    theme::gold_muted(),
+                ),
+                Span::styled(detail, theme::text()),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("   ", theme::muted()),
+                Span::styled(detail, theme::muted()),
+            ])
+        };
+        lines.push(line);
+    }
+    lines
+}
+
+fn render_gpu_section(frame: &mut Frame, area: Rect, app: &App) {
+    if area.height >= 12 {
+        let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+        render_host_line(frame, rows[0], &app.snapshot);
+        render_gpu(frame, rows[1], app);
+        return;
+    }
+    let rows_per_gpu = if area.height >= 6 { 2 } else { 1 };
+    let lines = compact_gpu_lines(&app.snapshot, area.width, rows_per_gpu);
+    render_lines(frame, area, lines);
+}
+
+fn render_host_line(frame: &mut Frame, area: Rect, snapshot: &crate::model::Snapshot) {
     let free = snapshot
         .gpus
         .iter()
         .filter(|gpu| gpu.vram_total_mib > 0)
         .map(|gpu| {
             format!(
-                "GPU{} {:.1} GiB free",
+                "GPU{} {:.1}G free",
                 gpu.index,
                 gpu.vram_total_mib.saturating_sub(gpu.vram_used_mib) as f64 / 1024.0
             )
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    if free.is_empty() {
-        format!(
-            "Host {} GiB available",
-            snapshot.host.mem_available_mib as f64 / 1024.0
-        )
-    } else {
-        format!(
-            "Host {:.1} GiB available · {free}",
-            snapshot.host.mem_available_mib as f64 / 1024.0
-        )
-    }
-}
-
-fn render_situation(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    let text = format!(
+        " HOST {:.1} GiB available{}",
+        snapshot.host.mem_available_mib as f64 / 1024.0,
+        if free.is_empty() {
+            String::new()
+        } else {
+            format!(" · {free}")
+        }
+    );
     frame.render_widget(
-        Paragraph::new(lines).style(Style::new().bg(theme::PANEL())),
+        Paragraph::new(Span::styled(text, theme::muted())).style(Style::new().bg(theme::BG())),
         area,
     );
 }
 
-fn engine_card_lines(
-    engine: &EngineSnapshot,
+fn compact_gpu_lines(
     snapshot: &crate::model::Snapshot,
-    compact: bool,
-) -> Vec<String> {
-    let mut lines = situation::engine_body_lines(engine, snapshot);
-    if compact {
-        lines.retain(|line| !line.starts_with("Detail "));
+    width: u16,
+    rows_per_gpu: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let free = snapshot
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.vram_total_mib > 0)
+        .map(|gpu| {
+            format!(
+                "GPU{} {:.1}G free",
+                gpu.index,
+                gpu.vram_total_mib.saturating_sub(gpu.vram_used_mib) as f64 / 1024.0
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    lines.push(Line::from(Span::styled(
+        format!(
+            " HOST {:.1} GiB available{}",
+            snapshot.host.mem_available_mib as f64 / 1024.0,
+            if free.is_empty() {
+                String::new()
+            } else {
+                format!(" · {free}")
+            }
+        ),
+        theme::muted(),
+    )));
+    if snapshot.gpus.is_empty() {
+        lines.push(Line::from(Span::styled(
+            " GPU telemetry unavailable",
+            theme::muted(),
+        )));
+        return lines;
+    }
+    let bar_cells = if width >= 110 { 10 } else { 6 };
+    for gpu in &snapshot.gpus {
+        let name = gpu
+            .name
+            .trim_start_matches("NVIDIA GeForce ")
+            .trim_start_matches("NVIDIA ");
+        let total = gpu.vram_total_mib as f64;
+        let used = gpu.vram_used_mib as f64;
+        let mut first = vec![
+            Span::styled(format!(" GPU{} {} ", gpu.index, name), theme::gold_muted()),
+            Span::styled("VRAM ", theme::muted()),
+        ];
+        first.extend(braille_inline_spans(
+            if total > 0.0 { used / total } else { 0.0 },
+            bar_cells,
+            theme::BrailleRamp::Capacity,
+        ));
+        first.push(Span::styled(
+            format!(" {:.1}/{:.1}G ", used / 1024.0, total / 1024.0),
+            theme::text(),
+        ));
+        first.push(Span::styled("Util ", theme::muted()));
+        first.extend(braille_inline_spans(
+            gpu.util_pct as f64 / 100.0,
+            bar_cells,
+            theme::BrailleRamp::Activity,
+        ));
+        let temp = if gpu.temp_c > 0 {
+            format!(" · {}C", gpu.temp_c)
+        } else {
+            String::new()
+        };
+        first.push(Span::styled(
+            format!(" {}%{}", gpu.util_pct, temp),
+            theme::text(),
+        ));
+        lines.push(Line::from(first));
+        if rows_per_gpu >= 2 {
+            let procs = snapshot
+                .gpu_processes
+                .iter()
+                .filter(|p| p.gpu_index == Some(gpu.index))
+                .count();
+            let pcie = if gpu.pcie_gen_max > 0 {
+                format!(
+                    " · PCIe G{}x{}",
+                    gpu.pcie_gen_current, gpu.pcie_width_current
+                )
+            } else {
+                String::new()
+            };
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "    Power {:.0}/{:.0}W · Clk {}/{}{pcie} · {} proc",
+                    gpu.power_w, gpu.power_limit_w, gpu.sm_clock_mhz, gpu.mem_clock_mhz, procs
+                ),
+                theme::muted(),
+            )));
+        }
     }
     lines
-}
-
-fn render_engines(
-    frame: &mut Frame,
-    area: Rect,
-    snapshot: &crate::model::Snapshot,
-    bodies: &[Vec<String>],
-    side_by_side: bool,
-) {
-    if snapshot.engines.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                " No engine telemetry (router unavailable and direct endpoint down)",
-                theme::muted(),
-            )),
-            area,
-        );
-        return;
-    }
-    if side_by_side {
-        let constraints =
-            vec![Constraint::Ratio(1, snapshot.engines.len() as u32); snapshot.engines.len()];
-        let cols = Layout::horizontal(constraints).spacing(1).split(area);
-        for (index, (engine, body)) in snapshot.engines.iter().zip(bodies).enumerate() {
-            render_engine_card(frame, cols[index], engine, body);
-        }
-        return;
-    }
-    let constraints = bodies
-        .iter()
-        .map(|body| Constraint::Length(body.len() as u16 + 2))
-        .collect::<Vec<_>>();
-    let rows = Layout::vertical(constraints).split(area);
-    for (index, (engine, body)) in snapshot.engines.iter().zip(bodies).enumerate() {
-        render_engine_card(frame, rows[index], engine, body);
-    }
-}
-
-fn render_engine_card(frame: &mut Frame, area: Rect, engine: &EngineSnapshot, body: &[String]) {
-    let alias = engine
-        .gen
-        .model
-        .as_deref()
-        .filter(|alias| Some(*alias) != engine.gen.model_path.as_deref());
-    let title = alias.map_or_else(
-        || format!(" Engine {} ", engine.upstream),
-        |alias| format!(" Engine {} · {alias} ", engine.upstream),
-    );
-    let block = panel(&title);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let lines = body
-        .iter()
-        .map(|line| {
-            let style = if line.starts_with("Now ") {
-                theme::info()
-            } else if line.starts_with("Done ") {
-                theme::text()
-            } else if line.starts_with("Detail ") {
-                theme::muted()
-            } else {
-                theme::text()
-            };
-            Line::from(Span::styled(line.clone(), style))
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().bg(theme::PANEL())),
-        inner,
-    );
 }
 
 fn split_line_for_gpu(snapshot: &crate::model::Snapshot, gpu_index: u8) -> String {
@@ -919,10 +1259,11 @@ mod tests {
     use crate::config::Config;
     use crate::model::{
         DraftSnapshot, EngineSnapshot, GenSnapshot, GpuProcess, GpuSnapshot, HostSnapshot,
-        MetricsTotals, SlotSnapshot, Snapshot,
+        MetricsTotals, SlotSnapshot, Snapshot, SplitDeviceSnapshot, SplitSnapshot,
     };
     use ratatui::{backend::TestBackend, Terminal};
     use serde_json::json;
+    use std::collections::VecDeque;
 
     fn engine(
         name: &str,
@@ -930,6 +1271,7 @@ mod tests {
         slots: Vec<SlotSnapshot>,
         totals: MetricsTotals,
     ) -> EngineSnapshot {
+        let cap = if name == "gpu1" { 1.0 } else { 0.65 };
         EngineSnapshot {
             upstream: name.into(),
             base_url: url.into(),
@@ -943,13 +1285,33 @@ mod tests {
                 n_parallel: Some(slots.len() as u64),
                 slots,
                 totals,
+                split: Some(SplitSnapshot {
+                    n_phys_layers: 24,
+                    n_visits: 48,
+                    hops: 0,
+                    output_device: Some(0),
+                    devices: vec![SplitDeviceSnapshot {
+                        device: 0,
+                        name: "CUDA0".into(),
+                        physical_layers: 24,
+                        visits: 48,
+                        full_attn_visits: 8,
+                        weights_mib: 8387.7,
+                        sm_cap_requested: cap,
+                        sm_cap_effective: cap,
+                        sm_cap_applied: cap < 1.0,
+                        sm_cap_target_sms: if cap < 1.0 { 18 } else { 0 },
+                        sm_cap_total_sms: if cap < 1.0 { 28 } else { 0 },
+                        ..Default::default()
+                    }],
+                }),
                 ..Default::default()
             },
         }
     }
 
     fn two_engine_snapshot() -> Snapshot {
-        let mut prefill = SlotSnapshot {
+        let prefill = SlotSnapshot {
             id: 1,
             id_task: Some(3783),
             is_processing: true,
@@ -984,7 +1346,6 @@ mod tests {
             n_ctx: Some(184_320),
             ..Default::default()
         };
-        prefill.filled = Some(66_337);
         let gpu1 = engine(
             "gpu1",
             "http://127.0.0.1:8281",
@@ -1025,7 +1386,7 @@ mod tests {
             }),
         );
         Snapshot {
-            engines: vec![gpu1.clone(), gpu0],
+            engines: vec![gpu1, gpu0],
             router,
             host: HostSnapshot {
                 mem_available_mib: 24_576,
@@ -1064,6 +1425,20 @@ mod tests {
         }
     }
 
+    fn prepared_app(snapshot: Snapshot) -> App {
+        let mut app = App::new(Config::from_env());
+        app.apply_snapshot(snapshot);
+        app.slot_rates.insert(
+            ("gpu1".into(), 1),
+            VecDeque::from(vec![10.0, 40.0, 120.0, 260.0, 336.0]),
+        );
+        app.slot_rates.insert(
+            ("gpu0".into(), 0),
+            VecDeque::from(vec![5.0, 9.0, 12.0, 14.0, 15.0]),
+        );
+        app
+    }
+
     fn render_dashboard_text(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
@@ -1078,60 +1453,95 @@ mod tests {
     }
 
     #[test]
-    fn two_engine_dashboard_shows_both_cards_now_done_and_router() {
-        let mut app = App::new(Config::from_env());
-        app.snapshot = two_engine_snapshot();
-        let text = render_dashboard_text(&mut app, 132, 40);
+    fn two_engine_dashboard_shows_visual_rows_sparklines_and_focus() {
+        let mut app = prepared_app(two_engine_snapshot());
+        let text = render_dashboard_text(&mut app, 132, 42);
         for expected in [
-            "gpu1",
-            "gpu0",
-            "Kintsugi-27B-12G.gguf",
-            "Lapis Occultus",
-            "kintsugi-inkling2-mini",
-            "GPU1 · 10.70 GiB",
-            "GPU0 · 10.64 GiB",
+            "2/2 engines · 2/4 slots · 1pre 1dec",
+            "profile kintsugi-inkling2-mini",
+            "model Kintsugi-27B-12G.gguf",
+            "alias Lapis Occultus",
+            "● gpu1 1r",
+            "● gpu0 1r",
+            "2 sess",
+            "1 spills",
+            "last → gpu0 s0 · affinity",
+            "gpu1 :8281 ready GPU1 uncapped",
+            "gpu0 :8280 ready GPU0 cap 0.65 (18/28 SM)",
+            "done 33 new · 0 cache · 12 gen",
+            "done 565 new · 36.8k cache · 324 gen",
+            "▲ pre",
+            "66081/121639",
+            "336.0 t/s",
+            "54% pre",
             "task 3783",
-            "prefill 54%",
-            "66081/121639",
+            "▼ dec",
+            "1362 gen",
+            "15.0 t/s",
+            "59% ctx",
             "task 4235",
-            "decode 1362 gen",
-            "Now    prefill 66081 new",
-            "Done   33 new + 0 cached",
-            "Done   565 new + 36770 cached",
-            "Router http://127.0.0.1:8279",
-            "sessions 2",
-            "spills 1",
-            "Last route",
-            "Host 24.0 GiB available",
-            "GPU1 1.6 GiB free",
+            "FOCUS gpu1 s1",
+            "prompt 121639 · 66081 new + 0 cached",
+            "done 33 new + 0 cached prompt · 12 generated",
+            "pid 812",
+            "GPU1 · 10.70 GiB",
+            "uncapped",
+            "HOST 24.0 GiB available",
+            "GPU1 1.6G free",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
-        assert!(text.contains("pool prefill 336 t/s · decode 15.0 t/s"));
+        assert_eq!(text.matches("profile kintsugi").count(), 1);
+        assert_eq!(text.matches("model Kintsugi").count(), 1);
+        assert!(
+            text.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
+            "expected sparkline glyphs in:\n{text}"
+        );
+        assert!(
+            text.contains('⠿'),
+            "expected braille progress bars in:\n{text}"
+        );
     }
 
     #[test]
-    fn narrow_dashboard_keeps_engine_tokens_and_warnings_visible() {
-        let mut app = App::new(Config::from_env());
+    fn medium_100_dashboard_keeps_compact_done_and_focus() {
+        let mut app = prepared_app(two_engine_snapshot());
+        let text = render_dashboard_text(&mut app, 100, 30);
+        for expected in [
+            "2/2 engines",
+            "gpu1 :8281",
+            "gpu0 :8280",
+            "D 33/0/12 0%",
+            "D 565/36.8k/324 98%",
+            "FOCUS gpu1 s1",
+            "prompt 121639 · 66081 new + 0 cached",
+            "HOST 24.0 GiB available",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn narrow_80x24_keeps_both_engines_tokens_and_warnings() {
         let mut snapshot = two_engine_snapshot();
-        snapshot.engines[1].gen.up = false;
         snapshot.mismatch = true;
-        app.snapshot = snapshot;
-        let text = render_dashboard_text(&mut app, 80, 30);
+        let mut app = prepared_app(snapshot);
+        let text = render_dashboard_text(&mut app, 80, 24);
         for expected in [
             "gpu1",
             "gpu0",
             "66081/121639",
-            "task 4235",
+            "1362 gen",
             "profile/model mismatch",
+            "FOCUS gpu1 s1",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
+        assert_eq!(text.lines().count(), 24);
     }
 
     #[test]
-    fn split_fallback_shows_one_engine_with_four_slots() {
-        let mut app = App::new(Config::from_env());
+    fn split_fallback_shows_one_engine_with_four_slot_rows() {
         let mut snapshot = two_engine_snapshot();
         let mut split_engine = snapshot.engines.remove(0);
         split_engine.upstream = "split".into();
@@ -1148,15 +1558,18 @@ mod tests {
             .collect();
         snapshot.engines = vec![split_engine];
         snapshot.router = None;
-        app.snapshot = snapshot;
+        let mut app = prepared_app(snapshot);
         let text = render_dashboard_text(&mut app, 110, 40);
         for expected in [
-            "Engine split",
-            "slot0 task 10",
-            "slot1 task 11",
-            "slot2 task 12",
-            "slot3 task 13",
+            "split :8281 ready",
+            "1/4 slots",
+            "s0",
+            "s1",
+            "s2",
+            "s3",
+            "task 11",
             "router mode off",
+            "FOCUS split s1",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
@@ -1177,7 +1590,6 @@ mod tests {
     fn aether_paints_panel_and_keeps_identity_text() {
         let previous = theme::current().name;
         theme::set("aether").unwrap();
-        let mut app = App::new(Config::from_env());
         let mut snapshot = two_engine_snapshot();
         snapshot.configured_profile = Some("kintsugi-gpu1".into());
         snapshot.engines[0].gen.draft = Some(DraftSnapshot {
@@ -1191,14 +1603,15 @@ mod tests {
         }];
         snapshot.engines[0].gen.model_path = Some("Kintsugi-27B-12G.gguf".into());
         snapshot.engines[0].gen.model = Some("Lapis Occultus".into());
-        app.snapshot = snapshot;
+        let mut app = prepared_app(snapshot);
+        app.focus_slot = Some(("gpu1".into(), 0));
         let text = render_dashboard_text(&mut app, 132, 42);
         assert!(text.contains("Kintsugi-27B-12G.gguf"));
         assert!(text.contains("Lapis Occultus"));
         assert!(text.contains("kintsugi-gpu1"));
-        assert!(text.contains("GPU1 · 10.70 GiB"));
         assert!(text.contains("4118/65536"));
         assert!(text.contains("Draft acc. 80%"));
+        assert!(text.contains("GPU1 · 10.70 GiB"));
         let buffer = {
             let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
             terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -1209,6 +1622,22 @@ mod tests {
             .iter()
             .all(|cell| { cell.bg == theme::AETHERSHIP.bg || cell.bg == theme::AETHERSHIP.panel }));
         theme::set(previous).unwrap();
+    }
+
+    #[test]
+    fn log_sidebar_keeps_composite_slot_title_while_dashboard_shrinks() {
+        let mut app = prepared_app(two_engine_snapshot());
+        app.toggle_log_sidebar();
+        app.set_log_source(LogSource::Slots);
+        app.snapshot.logs.slot_tails.insert(
+            "gpu1:0".into(),
+            vec!["I slot release: id 0 | task 1 | done".into()],
+        );
+        app.cycle_log_slot(1);
+        let text = render_dashboard_text(&mut app, 100, 30);
+        assert!(text.contains("gpu0 slot 0"), "{text}");
+        assert!(text.contains("gpu1"), "{text}");
+        assert!(text.contains("gpu0"), "{text}");
     }
 
     #[test]

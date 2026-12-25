@@ -6,14 +6,19 @@
 
 ## Unit topology
 
-**Current production topology (2026-12-25):** one `vitriol-server.service` on the
-`kintsugi-inkling2-split` profile: `-ts 12,13` across GPU0+GPU1, 4 × 184,320
-all-VRAM KV slots on :8281, GPU0 SM-capped `0.65,1.0`. The front-door router
-(`vitriol-router.service`, user unit) listens on :8279 with a single `split`
-upstream. `vitriol-autosave.service` owns `slot{N}.bin` **and their
-`slot{N}.bin.ckptring` checkpoint-ring sidecars** under
-`/scratch/kvtier-inkling2`. The old two-lane GPU0 engine/autosave units are
-disabled and kept for rollback until 2026-12-27 15:12 CET.
+**Current production topology (2026-12-25 evening):** two per-card full-model
+servers, each with 2 × 184,320 slots and host-tier KV (`vram_cells=196608`):
+`vitriol-server.service` on GPU1 (:8281, uncapped, profile
+`kintsugi-inkling2-mini`) and `vitriol-server-gpu0.service` on GPU0 (:8280,
+SM-capped `0.65`). Each has its own autosave sidecar
+(`vitriol-autosave.service` → `/scratch/kvtier-inkling2`; direct port 8281;
+`vitriol-autosave-gpu0.service` → `/scratch/kvtier-inkling2-gpu0`, port 8280)
+and both own `slot{N}.bin` plus `slot{N}.bin.ckptring` ring sidecars. The
+front-door router (`vitriol-router.service`, user unit, :8279) uses two
+upstreams: `gpu1` (:8281, priority 0) and `gpu0` (:8280, priority 1), spreading
+sessions 2+2. The single split server (`kintsugi-inkling2-split`, `-ts 12,13`,
+4 × 184,320 all-VRAM KV, GPU0 cap `0.65,1.0`) is kept as an offline fallback
+with its config/router/affinity backups under `/scratch/*.split-*`.
 
 ```
 

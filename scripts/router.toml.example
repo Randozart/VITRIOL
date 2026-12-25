@@ -1,35 +1,38 @@
 # VITRIOL front-door router configuration (example).
 # Copy to ~/.vitriol/router.toml — see docs/vitriol-router.md.
 #
-# LIVE topology (2026-12-25): one split engine across GPU0+GPU1 on 8281
-# (4 x 184,320 slots, all-VRAM KV). The two-upstream GPU1/GPU0 spread below is
-# legacy mode kept for rollback (priority/spill fields are inert with one
-# upstream).
+# LIVE topology (2026-12-25 evening): one full-model server per card with
+# 2 x 184,320 slots each — GPU1 :8281 (uncapped, priority 0) and GPU0 :8280
+# (SM-capped 0.65, priority 1). Spill spreads large sessions 2+2 once GPU1 is
+# busy; single-upstream split mode is kept as a fallback below.
 
 [router]
 host = "127.0.0.1"
 port = 8279
 probe_ms = 500            # upstream /slots poll cadence
 session_ttl_s = 1800      # active-reservation window
-affinity_ttl_s = 86400    # session -> (upstream, slot) stickiness (0 = session_ttl_s)
-affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
+spill_max_tokens = 16384  # large prompts spread to GPU0 once GPU1 is busy
 max_sessions = 256
-spill_max_tokens = 16384  # legacy two-upstream: big prompts stay on the fast card while idle
+# Session -> (upstream, slot) persistence (defaults to session_ttl_s when 0)
+affinity_ttl_s = 86400
+# affinity_state_file = "/home/randozart/.vitriol/router-affinity.json"
 
 [[upstream]]
-name = "split"
+name = "gpu1"
 url = "http://127.0.0.1:8281"
 priority = 0
 
-# Legacy two-lane topology (kept disabled until rollback window closes):
+[[upstream]]
+name = "gpu0"
+url = "http://127.0.0.1:8280"
+priority = 1
+
+# Fallback single split server (optional; priority/spill fields are inert with
+# one upstream):
 # [[upstream]]
-# name = "gpu1"
+# name = "split"
 # url = "http://127.0.0.1:8281"
 # priority = 0
-# [[upstream]]
-# name = "gpu0"
-# url = "http://127.0.0.1:8280"
-# priority = 1
 
 [log]
 file = "/home/randozart/.vitriol/router.log"

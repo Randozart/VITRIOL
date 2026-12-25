@@ -22,19 +22,8 @@
   1. **One kernel target.** Both cards are sm_86; there is no Pascal/fp32-pipe fallback to
      design for. A capability check still exists so another machine cannot silently select
      an mma path.
-  2. **Layer split is viable when it crosses residual-block boundaries cheaply.** `PHB`
-     is ~16 GB/s theoretical (≈4 % of on-card bandwidth), so tensor parallelism is
-     not viable. But the looped Inkling 2 split (`-ts 12,13`) crosses only 5 tiny
-     residual hops/token (≈4.6 KB each) and is the live production topology since
-     2026-12-25: one `vitriol-server` across both cards, 4 × 184,320 all-VRAM KV
-     slots, 12 physical layers/card, GPU0 display-safe SM cap `0.65,1.0` (fingerprint
-     `smcap=0.65,1.0`). Measured ~35 t/s shallow and ~28 t/s at 4.95k depth. The 2026-11
-     Kintsugi-27B 2-GPU trial deadlock was the reference engine, not this tree.
-  3. **Duplicate models are legacy.** "One card holds the model; the other runs parallel
-     work" applied to the pre-split two-lane setup (GPU1 lane + GPU0 capped lane), which
-     is retired for Inkling 2 (configs kept for rollback until 2026-12-27 15:12 CET).
-     Draft/speculative, embeddings, vision/voice or a second lane guidance only applies
-     to a non-split profile.
+  2. **Per-card dual servers are the live topology (2026-12-25 evening); layer split is an optional all-VRAM fallback.** Each card runs a full model server with 2 × 184,320 slots (`vitriol-server.service` on GPU1 :8281 uncapped, profile `kintsugi-inkling2-mini`; `vitriol-server-gpu0.service` on GPU0 :8280 SM-capped `0.65`; `vram_cells=196608` host-tier KV on both). Router :8279 spreads sessions 2+2 across the two upstreams. The single split server (`kintsugi-inkling2-split`, `-ts 12,13`, 4 × 184,320 all-VRAM KV, 5 tiny residual hops/token, GPU0 SM cap `0.65,1.0`) remains available for all-VRAM high-concurrency use; PHB still rules out tensor parallelism. The 2026-11 Kintsugi-27B 2-GPU trial deadlock was the reference engine, not this tree.
+  3. **Duplicate models are live again for per-session speed.** Each per-card server holds a full weight copy (~8.4 GiB) so sessions run at their card's native speed instead of sharing a 5-hop chain; host-tier KV covers the 2 × 184,320 pool. Keep per-card profiles and the split profile distinct; draft/speculative or background-lane guidance applies to the per-card engines.
   4. **Verify GPU 0's link under load.** It reports Gen1 while idle with `gen.max = 3`
      (likely PCIe ASPM down-clocking). A card that stays at Gen1 while working is a 4×
      link penalty and must not host weight streaming.

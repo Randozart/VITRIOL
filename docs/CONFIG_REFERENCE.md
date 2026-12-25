@@ -111,8 +111,10 @@ Inkling 2 decode (`n_tokens ≤ 32`) uses the banded attention op (1–32-row ke
 
 ---
 
-## Cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: on; `=0` disables)
+## Optional cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: on; `=0` disables)
 
+**Live 2026-12-25 evening is per-card dual servers (2 × 184,320 slots each,
+`vram_cells=196608`); the split server below is the retained all-VRAM fallback.**
 Layer-split servers use `--tensor-split` / `[gpu] tensor_split`. Scheduler pipeline-parallel async overlap is enabled by default; the split Inkling 2 4-slot/ubatch 256 reserve fits (585 MiB CUDA0 + 1,471 MiB CUDA1 compute, 30 MiB host pinned in the 2026-12-25 gate) and improved decode ~9% and concurrent 2-slot prefill ~9%. Set `VITRIOL_PIPELINE_PARALLEL=0` to restore the serial scheduler path. Per-device SM caps for split servers: `sm_cap = 0.65,1.0` (see the SM cap section above). Cross-GPU `-ts 12,13` puts physical layers 0–11 (4,151.4 MB) on device 0 and 12–23 + output head (4,643.5 MB) on device 1 (24/24 layer visits, 4/4 full-attn KV slots each).
 
 ---
@@ -142,23 +144,29 @@ Accessed via `vitriol config` at the terminal. All settings are persisted to `~/
 
 ---
 
-## Kintsugi on GPU1
+## Kintsugi per-card dual servers (live 2026-12-25 evening)
 
-The daily driver since 2026-12-23 is the in-tree profile
-`kintsugi-inkling2-mini`. `vitriol config load kintsugi-inkling2-mini`
-selects the 204,800-token Inkling 2 Mini profile (EXL3/Escha, q4_0 KV,
-host-tiered KV at `vram_cells=131072`, `ubatch=256`). It serves **Lapis
-Occultus** on GPU1 via the in-tree `engine/build/bin/vitriol-server` (no
-`launcher =` key).
+The live daily driver is two full-model servers, one per card, each with
+`parallel = 2`, `slot_context = 184320` (pool 368,640) and host-tier KV
+(`vram_cells = 196608`):
 
-```bash
-vitriol config load kintsugi-inkling2-mini
-vitriol service restart   # or systemd stop + start; TERM the live MainPID
-```
+- **GPU1** `vitriol-server.service` on :8281 uncapped, profile
+  `kintsugi-inkling2-mini` (`device=1`, `exclude_secondary=true`,
+  `slot_save_path=/scratch/kvtier-inkling2`). `vitriol config load
+  kintsugi-inkling2-mini` selects it.
+- **GPU0** `vitriol-server-gpu0.service` on :8280, SM-capped `0.65`, isolated
+  HOME `/home/randozart/vitriol-gpu0` (config has `device=0`, `port=8280`,
+  `sm_cap=0.65`, `vram_cells=196608`,
+  `slot_save_path=/scratch/kvtier-inkling2-gpu0`).
+- Router :8279 two upstreams (`gpu1` priority 0, `gpu0` priority 1) spreads
+  sessions 2+2; autosave sidecars follow each engine directly (8281 and 8280).
 
-The sidecar follows the running server, using
-`/scratch/kvtier-inkling2` for slot state. The in-tree profile is a user
-profile (not bundled); legacy rollback: `~/.vitriol/config.bak-pre-band256-20261223`.
+Each server carries a full ~8.4 GiB weight copy (~10.5–10.8 GiB used/card);
+one deep session (≤196k KV cells) fits entirely in the 196,608-cell VRAM head,
+while the 2-slot host tail (~1.48 GiB/card) sits in the 39 GiB host RAM. The
+previous single split server (`kintsugi-inkling2-split`, `-ts 12,13`, 4 ×
+184,320 all-VRAM KV) is retained as an offline fallback with config/router/
+affinity backups under `/scratch/*.split-*`.
 
 ## Kintsugi on GPU1 (superseded; rollback profiles)
 
@@ -257,12 +265,13 @@ window:
   `n_parallel * n_ctx_capped > llama_n_ctx()` (kv_unified + per-slot cap set),
   so an over-subscribed pool can no longer start silently
 
-Daily-lane settings (2026-12-24): `context = 184320`, `slot_context = 184320`,
-`parallel = 2`, `vram_cells = 65536` (GPU1; the host tier holds the rest).
-`ctx_checkpoints = 8` on both lanes (GPU1 and the GPU0 SM-capped lane; one
-checkpoint ≈ 48.7 MiB host; 8 × 8,192 = 65,536 tokens of in-session overshoot
-cover — Inkling2's hybrid/SWA memory needs a checkpoint older than
-`pos_next − n_swa`, so a 1-entry ring forced a full re-prefill every GPU0 turn).
+Daily-lane settings (2026-12-25 evening, per-card): `context = 368640` pool from
+`slot_context = 184320`, `parallel = 2`, `vram_cells = 196608` on both GPU1 and
+GPU0 (one active deep session ≤196k cells stays all-VRAM; the second slot spills
+its tail to host RAM). `ctx_checkpoints = 8` on both lanes (one checkpoint ≈
+48.7 MiB host; 8 × 8,192 = 65,536 tokens of in-session overshoot cover —
+Inkling2's hybrid/SWA memory needs a checkpoint older than `pos_next − n_swa`,
+so a 1-entry ring forced a full re-prefill every GPU0 turn).
 
 Related hardening shipped 2026-12-24:
 - `ggml_gallocr_reserve_n` failure now fails closed (no SEGV on a NULL buffer
@@ -425,7 +434,9 @@ For detailed test methodology and measured numbers, see `TEST_REPORT_2026-05-17.
   `<slot>.bin.ckptring` next to the state file (bounded, atomic) and restore
   rehydrates the ring; periodic mid-prompt checkpoints are retained so prefix
   divergence can roll back to a persisted checkpoint instead of re-prefilling
-  from token 0. Old `.bin` files without sidecars still load.
+  from token 0. Old `.bin` files without sidecars still load. Note: automatic
+  prompt-cache disk mirrors (`cache-*.bin`) do **not** yet carry a checkpoint
+  ring; only slot save/restore sidecars do (separate follow-up).
 - **Live telemetry:** `/slots` adds `n_prompt_tokens_total`, `prompt_tps`,
   `decode_tps` (`n_prompt_tokens` remains the currently filled prefix). `/metrics`
   adds gauges `llamacpp:prompt_tokens_inflight`,

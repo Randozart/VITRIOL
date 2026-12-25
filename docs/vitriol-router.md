@@ -2,20 +2,28 @@
 
 Date: 2026-12-24. Plan: `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
 
-**Live since 2026-12-25 15:12 CET — single-upstream (split) mode.** The router
-listens on `127.0.0.1:8279` and forwards to one upstream:
+**Live since 2026-12-25 evening — two per-card servers (2 slots each).** The
+router listens on `127.0.0.1:8279` with two upstreams:
 
 ```toml
 [[upstream]]
-name = "split"
+name = "gpu1"
 url = "http://127.0.0.1:8281"
 priority = 0
+
+[[upstream]]
+name = "gpu0"
+url = "http://127.0.0.1:8280"
+priority = 1
 ```
 
-That engine is the single `-ts 12,13` split server with 4 × 184,320 slots;
-`priority`, `spill_max_tokens` and the two-upstream spread policy below are
-inert with one upstream (kept for rollback and the 36 router tests). Session
-affinity/TTL still injects `id_slot` for cache reuse.
+GPU1 is the uncapped full-model `kintsugi-inkling2-mini` server (2 × 184,320 =
+368,640-cell pool, `vram_cells=196608`); GPU0 is the SM-capped `0.65` full-model
+server (same geometry, own save dir). Large sessions spread 2+2 once GPU1 is
+busy; session affinity/TTL injects `id_slot` for cache reuse. The earlier
+single-upstream split mode (`name = "split"`, one `-ts 12,13` server on :8281
+with 4 × 184,320 all-VRAM slots) is kept as a tested fallback: with one upstream
+`priority`, `spill_max_tokens` and the spread policy are inert.
 
 `scripts/vitriol-router.py` (stdlib Python 3.11+) is a loopback HTTP front for
 the VITRIOL engines. It listens on the port clients already use
@@ -116,7 +124,7 @@ priority = 1
 file = "/home/randozart/.vitriol/router.log"
 ```
 
-## Deployment (live 2026-12-24)
+## Deployment (live 2026-12-25 evening, per-card)
 
 - GPU1 engine `[server] port = 8281` (`~/.vitriol/config` + profile); GPU0
   engine keeps `8280`.
@@ -148,7 +156,7 @@ systemctl restart vitriol-server.service
 
 ## Tests
 
-- `python3 -m unittest scripts/test_vitriol_router.py -v` — 36 tests: pure
+- `python3 -m unittest scripts/test_vitriol_router.py -v` — 37 tests: pure
   policy (priority, spill, affinity, merge_slots/metrics, prefix hash, body
   session key) and HTTP integration with fake engines (id_slot injection per
   endpoint, SSE streaming, throttling/stickiness, failover, all-down 502, slot

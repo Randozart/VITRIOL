@@ -332,11 +332,15 @@ class PurePolicyTests(unittest.TestCase):
                 {
                     "type": "namespace",
                     "name": "mcp__codex_apps__huge",
-                    "tools": [{"type": "function", "name": "f", "description": "d" * 4000}],
+                    "tools": [
+                        {"type": "function", "name": "f", "description": "d" * 4000}
+                    ],
                 }
             ],
         }
-        self.assertEqual(base, vr.estimate_tokens(apps), "codex-apps namespace is ignored")
+        self.assertEqual(
+            base, vr.estimate_tokens(apps), "codex-apps namespace is ignored"
+        )
         flat = {
             "input": "x" * 400,
             "tools": [{"type": "function", "name": "exec", "description": "d" * 4000}],
@@ -348,7 +352,13 @@ class PurePolicyTests(unittest.TestCase):
                 {
                     "type": "namespace",
                     "name": "mcp__caduceus_dispatch",
-                    "tools": [{"type": "function", "name": "dispatch", "description": "d" * 4000}],
+                    "tools": [
+                        {
+                            "type": "function",
+                            "name": "dispatch",
+                            "description": "d" * 4000,
+                        }
+                    ],
                 }
             ],
         }
@@ -359,11 +369,15 @@ class PurePolicyTests(unittest.TestCase):
                 {
                     "type": "namespace",
                     "name": "big_ns",
-                    "tools": [{"type": "function", "name": "f", "description": "d" * 40000}],
+                    "tools": [
+                        {"type": "function", "name": "f", "description": "d" * 40000}
+                    ],
                 }
             ],
         }
-        self.assertEqual(base, vr.estimate_tokens(over_budget), "over-budget namespace is ignored")
+        self.assertEqual(
+            base, vr.estimate_tokens(over_budget), "over-budget namespace is ignored"
+        )
 
     def test_spill_gate_uses_tool_estimate(self):
         views = self._views(
@@ -502,15 +516,33 @@ class PurePolicyTests(unittest.TestCase):
         d = vr.choose_route("s1", views, {}, {}, 0, 50000, 60, 10000)
         self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "queue"))
 
+    def test_four_large_sessions_spread_2plus2(self):
+        """Four fresh large sessions distribute one per card slot (2+2)."""
+        views = self._views()
+        aff = {}
+        assigned = {}
+        picked = []
+        for i in range(4):
+            now = 100.0 + i
+            d = vr.choose_route(
+                f"large-{i}", views, aff, assigned, now, 50000, 60, 10000
+            )
+            picked.append((d.upstream, d.slot))
+            aff[f"large-{i}"] = (d.upstream, d.slot, now)
+            assigned[(d.upstream, d.slot)] = now
+            view = next(v for v in views if v.name == d.upstream)
+            slot = next(s for s in view.slots if int(s.get("id", 0)) == d.slot)
+            slot["is_processing"] = True
+            slot["n_prompt_tokens"] = 50000
+        self.assertEqual(picked, [("gpu1", 0), ("gpu0", 0), ("gpu1", 1), ("gpu0", 1)])
+
     def test_affinity_outlives_active_reservation(self):
         views = self._views()
         aff = {"s1": ("gpu1", 1, 10.0)}
         # same session sticks within affinity ttl, even though the old entry
         # no longer counts as an active reservation
         d = vr.choose_route("s1", views, aff, {}, 100.0, 100, 3600.0, 10000, 60.0)
-        self.assertEqual(
-            (d.upstream, d.slot, d.reason), ("gpu1", 1, "affinity")
-        )
+        self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 1, "affinity"))
         # a new session sees the stale entry only under the active ttl
         d_new = vr.choose_route("s2", views, aff, {}, 100.0, 100, 3600.0, 10000, 60.0)
         self.assertEqual(d_new.upstream, "gpu1")
@@ -519,6 +551,7 @@ class PurePolicyTests(unittest.TestCase):
 
     def test_affinity_state_persistence(self):
         import json
+
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "affinity.json")
             ups = [

@@ -33,6 +33,8 @@ pub struct GenSnapshot {
     pub slots: Vec<SlotSnapshot>,
     /// Speculative-draft aggregates from `/props`, when reported.
     pub draft: Option<DraftSnapshot>,
+    /// Split topology + SM cap status from `/props` (`split` object).
+    pub split: Option<SplitSnapshot>,
     /// Server-wide counters from `/metrics` (prometheus text), when enabled.
     pub totals: MetricsTotals,
     /// Port the poller actually talks to (differs from config when the port
@@ -299,6 +301,50 @@ pub struct GpuSnapshot {
     pub mem_clock_mhz: u16,
     /// GPU uuid, used to attribute compute processes.
     pub uuid: String,
+    /// PCIe link generation currently negotiated.
+    pub pcie_gen_current: u8,
+    /// Maximum supported PCIe link generation.
+    pub pcie_gen_max: u8,
+    /// PCIe link width currently negotiated.
+    pub pcie_width_current: u8,
+    /// Maximum supported PCIe link width.
+    pub pcie_width_max: u8,
+}
+
+/// One device row from `/props` `split.devices`.
+#[derive(Debug, Clone, Default)]
+pub struct SplitDeviceSnapshot {
+    pub device: u64,
+    pub name: String,
+    pub physical_layers: u64,
+    pub visits: u64,
+    pub full_attn_visits: u64,
+    pub weights_mib: f64,
+    pub output_head: bool,
+    pub sm_cap_requested: f64,
+    pub sm_cap_effective: f64,
+    pub sm_cap_applied: bool,
+    pub sm_cap_target_sms: u64,
+    pub sm_cap_total_sms: u64,
+}
+
+/// Split topology summary reported by the engine (`/props.split`).
+#[derive(Debug, Clone, Default)]
+pub struct SplitSnapshot {
+    pub n_phys_layers: u64,
+    pub n_visits: u64,
+    pub hops: u64,
+    pub output_device: Option<u64>,
+    pub devices: Vec<SplitDeviceSnapshot>,
+}
+
+impl SplitSnapshot {
+    /// Look up the split row for GPU telemetry index `gpu_index`.
+    pub fn device_for(&self, gpu_index: u8) -> Option<&SplitDeviceSnapshot> {
+        self.devices
+            .iter()
+            .find(|device| device.device == gpu_index as u64)
+    }
 }
 
 /// Bounded log views. Journal access errors are displayed in the corresponding source.

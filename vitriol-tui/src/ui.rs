@@ -232,6 +232,20 @@ fn render_engine(frame: &mut Frame, area: Rect, app: &App) {
     if !gpu.is_empty() {
         lines.push(datum("Placement", gpu.join(" / ")));
     }
+    if let Some(split) = &engine.split {
+        lines.push(datum(
+            "Topology",
+            format!(
+                "{} phys · {} visits · {} hops · out GPU{}",
+                split.n_phys_layers,
+                split.n_visits,
+                split.hops,
+                split
+                    .output_device
+                    .map_or_else(|| "—".into(), |v| v.to_string())
+            ),
+        ));
+    }
     if let Some(acceptance) = engine.draft.and_then(|draft| draft.acceptance_rate()) {
         lines.push(datum("Draft acc.", format!("{:.0}%", 100.0 * acceptance)));
     }
@@ -265,7 +279,11 @@ fn render_engine(frame: &mut Frame, area: Rect, app: &App) {
                 let ctx = slot
                     .context_percent()
                     .map_or_else(String::new, |p| format!(" · {:.0}% ctx", 100.0 * p));
-                format!("decode {} gen{ctx}", slot.n_decoded)
+                let rate = slot
+                    .decode_tps
+                    .filter(|rate| *rate > 0.0)
+                    .map_or_else(String::new, |rate| format!(" · {rate:.1} t/s"));
+                format!("decode {} gen{ctx}{rate}", slot.n_decoded)
             };
             lines.push(datum(&format!("Slot {}", slot.id), detail));
         }
@@ -283,12 +301,12 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let split = if area.width >= 72 && (1..=2).contains(&gpus.len()) {
-        let cards = Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).split(area);
+        let cards = Layout::vertical([Constraint::Length(10), Constraint::Min(0)]).split(area);
         Layout::horizontal(vec![Constraint::Ratio(1, gpus.len() as u32); gpus.len()])
             .spacing(1)
             .split(cards[0])
     } else {
-        Layout::vertical(vec![Constraint::Length(8); gpus.len()]).split(area)
+        Layout::vertical(vec![Constraint::Length(10); gpus.len()]).split(area)
     };
     for (gpu, bounds) in gpus.iter().zip(split.iter().copied()) {
         let name = gpu
@@ -299,7 +317,7 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
         let block = panel(&title);
         let inner = block.inner(bounds);
         frame.render_widget(block, bounds);
-        let rows = Layout::vertical([Constraint::Length(1); 6]).split(inner);
+        let rows = Layout::vertical([Constraint::Length(1); 8]).split(inner);
         let used = gpu.vram_used_mib as f64;
         let total = gpu.vram_total_mib as f64;
         if total > 0.0 {
@@ -360,6 +378,44 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
                 },
             );
         }
+        let pcie = if gpu.pcie_gen_max > 0 {
+            format!(
+                "PCIe Gen{} x{} / max Gen{} x{}",
+                gpu.pcie_gen_current, gpu.pcie_width_current, gpu.pcie_gen_max, gpu.pcie_width_max
+            )
+        } else {
+            String::new()
+        };
+        frame.render_widget(Paragraph::new(Span::styled(pcie, theme::muted())), rows[5]);
+        let split_line = app
+            .snapshot
+            .gen
+            .split
+            .as_ref()
+            .and_then(|split| split.device_for(gpu.index))
+            .map_or_else(String::new, |device| {
+                let cap = if device.sm_cap_applied {
+                    format!(
+                        "cap {:.2} ({} / {} SM)",
+                        device.sm_cap_requested, device.sm_cap_target_sms, device.sm_cap_total_sms
+                    )
+                } else if device.sm_cap_requested < 1.0 {
+                    format!("cap {:.2} NOT applied", device.sm_cap_requested)
+                } else {
+                    "uncapped".into()
+                };
+                format!(
+                    "{}L · {} visits · {} full-attn KV · {:.2} GiB · {cap}",
+                    device.physical_layers,
+                    device.visits,
+                    device.full_attn_visits,
+                    device.weights_mib / 1024.0
+                )
+            });
+        frame.render_widget(
+            Paragraph::new(Span::styled(split_line, theme::gold_muted())),
+            rows[6],
+        );
         let processes = app
             .snapshot
             .gpu_processes
@@ -377,7 +433,7 @@ fn render_gpu(frame: &mut Frame, area: Rect, app: &App) {
             .join(" · ");
         frame.render_widget(
             Paragraph::new(Span::styled(processes, theme::muted())),
-            rows[5],
+            rows[7],
         );
     }
 }

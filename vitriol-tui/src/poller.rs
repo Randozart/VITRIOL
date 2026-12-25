@@ -25,6 +25,7 @@ use crate::control::{AUTOSAVE_UNIT, ENGINE_UNIT};
 use crate::intel;
 use crate::model::{
     DraftSnapshot, GenSnapshot, LogsSnapshot, MetricsTotals, PerfSnapshot, SlotSnapshot, Snapshot,
+    SplitDeviceSnapshot, SplitSnapshot,
 };
 use crate::{caduceus, nvidia, profile};
 
@@ -114,8 +115,9 @@ impl Poller {
             && selected_model
                 .zip(gen.model_path.as_deref())
                 .is_some_and(|(selected, live)| selected != live);
-        let configured_profile = profile::active_name(&config, &profile::discover(&self.cfg))
-            .or_else(|| (!config.is_empty()).then(|| "Custom config".into()));
+        let configured_profile =
+            profile::active_name_with_marker(&self.cfg, &config, &profile::discover(&self.cfg))
+                .or_else(|| (!config.is_empty()).then(|| "Custom config".into()));
         tx.send(Snapshot {
             gen,
             service_state,
@@ -176,6 +178,7 @@ impl Poller {
             .and_then(|body| body["data"].as_array()?.first());
         let props = get_json(agent, &format!("{base}/props"));
         let model_path = props.as_ref().and_then(model_filename);
+        let split = props.as_ref().and_then(parse_split);
         let slots = poll_slots(agent, &base);
         self.gen_tail.requests.observe_slots(&slots);
         let totals = poll_metrics_totals(agent, &base);
@@ -226,6 +229,7 @@ impl Poller {
             perf: parse_perf(&log_path),
             slots,
             draft,
+            split,
             totals,
             effective_port: Some(port),
         }
@@ -473,6 +477,70 @@ fn parse_draft(props: Value) -> Option<DraftSnapshot> {
             .get("n_accepted")
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
+    })
+}
+
+/// Parse the `/props` split object into per-GPU topology/cap rows.
+fn parse_split(props: &Value) -> Option<SplitSnapshot> {
+    let split = props.get("split")?;
+    let devices = split
+        .get("devices")?
+        .as_array()?
+        .iter()
+        .filter_map(|d| {
+            Some(SplitDeviceSnapshot {
+                device: d.get("device")?.as_u64()?,
+                name: d
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                physical_layers: d.get("physical_layers")?.as_u64()?,
+                visits: d.get("visits")?.as_u64()?,
+                full_attn_visits: d
+                    .get("full_attn_visits")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                weights_mib: d.get("weights_mib").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                output_head: d
+                    .get("output_head")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                sm_cap_requested: d
+                    .get("sm_cap_requested")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0),
+                sm_cap_effective: d
+                    .get("sm_cap_effective")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0),
+                sm_cap_applied: d
+                    .get("sm_cap_applied")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                sm_cap_target_sms: d
+                    .get("sm_cap_target_sms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                sm_cap_total_sms: d
+                    .get("sm_cap_total_sms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+            })
+        })
+        .collect::<Vec<_>>();
+    if devices.is_empty() {
+        return None;
+    }
+    Some(SplitSnapshot {
+        n_phys_layers: split
+            .get("n_phys_layers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        n_visits: split.get("n_visits").and_then(|v| v.as_u64()).unwrap_or(0),
+        hops: split.get("hops").and_then(|v| v.as_u64()).unwrap_or(0),
+        output_device: split.get("output_device").and_then(|v| v.as_u64()),
+        devices,
     })
 }
 
@@ -1069,6 +1137,34 @@ mod tests {
         assert_eq!(t.spec_accepted_total, 2010);
         assert_eq!(t.spec_draft_steps_total, 1000);
         assert_eq!(t.kv_ejected_total, 512000);
+    }
+
+    #[test]
+    fn split_props_parse_topology_and_sm_cap() {
+        let props = serde_json::json!({
+            "split": {
+                "n_phys_layers": 24, "n_visits": 48, "hops": 5, "output_device": 1,
+                "devices": [
+                    {"device": 0, "name": "CUDA0", "physical_layers": 12, "visits": 24,
+                     "full_attn_visits": 4, "weights_mib": 3958.9, "output_head": false,
+                     "sm_cap_requested": 0.65, "sm_cap_effective": 0.65, "sm_cap_applied": true,
+                     "sm_cap_target_sms": 36, "sm_cap_total_sms": 56},
+                    {"device": 1, "name": "CUDA1", "physical_layers": 12, "visits": 24,
+                     "full_attn_visits": 4, "weights_mib": 4428.8, "output_head": true,
+                     "sm_cap_requested": 1.0, "sm_cap_effective": 1.0, "sm_cap_applied": false,
+                     "sm_cap_target_sms": 0, "sm_cap_total_sms": 0}
+                ]
+            }
+        });
+        let s = parse_split(&props).expect("split parsed");
+        assert_eq!(s.n_phys_layers, 24);
+        assert_eq!(s.hops, 5);
+        assert_eq!(s.output_device, Some(1));
+        assert_eq!(s.device_for(0).unwrap().physical_layers, 12);
+        assert!(s.device_for(0).unwrap().sm_cap_applied);
+        assert!((s.device_for(0).unwrap().sm_cap_effective - 0.65).abs() < 1e-6);
+        assert!(!s.device_for(1).unwrap().sm_cap_applied);
+        assert!(parse_split(&serde_json::json!({})).is_none());
     }
 
     #[test]

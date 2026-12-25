@@ -54,6 +54,22 @@ pub fn active_name(config_text: &str, profiles: &[Profile]) -> Option<String> {
     }
 }
 
+/// Prefer the launcher-written active-profile marker, fall back to exact match.
+pub fn active_name_with_marker(
+    cfg: &Config,
+    config_text: &str,
+    profiles: &[Profile],
+) -> Option<String> {
+    let marker = cfg.home_dir.join(".vitriol/active-profile");
+    if let Ok(text) = fs::read_to_string(marker) {
+        let name = text.trim();
+        if !name.is_empty() && profiles.iter().any(|profile| profile.name == name) {
+            return Some(name.to_string());
+        }
+    }
+    active_name(config_text, profiles)
+}
+
 /// Load profiles from every subdirectory of `dir` that has a `config` file.
 fn read_dir_profiles(dir: &Path) -> Vec<Profile> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -152,5 +168,29 @@ mod tests {
             meta_value(m, "description").as_deref(),
             Some("The mellum2 profile")
         );
+    }
+
+    #[test]
+    fn active_marker_wins_over_exact_match() {
+        let home = std::env::temp_dir().join(format!("vitriol-tui-marker-{}", std::process::id()));
+        let _ = fs::create_dir_all(home.join(".vitriol"));
+        fs::write(home.join(".vitriol/active-profile"), "split-profile\n").unwrap();
+        let cfg = Config {
+            gen_port: None,
+            log_dir: home.clone(),
+            repo_root: home.clone(),
+            home_dir: home.clone(),
+        };
+        let profiles = vec![Profile {
+            name: "split-profile".into(),
+            description: String::new(),
+            config_text: "[server]\nport = 8281\n".into(),
+        }];
+        let text = "[server]\nport = 8281\n";
+        assert_eq!(
+            active_name_with_marker(&cfg, text, &profiles).as_deref(),
+            Some("split-profile")
+        );
+        let _ = fs::remove_dir_all(home);
     }
 }

@@ -145,6 +145,7 @@ fn query_intel_sysfs() -> Vec<GpuSnapshot> {
         power_w: 0.0,
         power_limit_w: 0.0,
         uuid: String::new(),
+        ..Default::default()
     })
     .into_iter()
     .collect()
@@ -200,6 +201,7 @@ fn query_intel_gpu_top() -> Option<GpuSnapshot> {
         power_w: 0.0,
         power_limit_w: 0.0,
         uuid: String::new(),
+        ..Default::default()
     })
 }
 
@@ -330,6 +332,7 @@ fn query_gputop() -> Option<GpuSnapshot> {
         power_w: 0.0,
         power_limit_w: 0.0,
         uuid: String::new(),
+        ..Default::default()
     })
 }
 

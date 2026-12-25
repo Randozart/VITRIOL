@@ -22,7 +22,7 @@ pub fn query_gpus() -> Vec<GpuSnapshot> {
 fn query_gpu_summary() -> Vec<GpuSnapshot> {
     let out = match Command::new("nvidia-smi")
         .args([
-            "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem",
+            "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max",
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -75,6 +75,22 @@ fn parse_gpu_line(line: &str) -> Option<GpuSnapshot> {
         .next()
         .and_then(|f| f.parse::<u16>().ok())
         .unwrap_or(0);
+    let pcie_gen_current = fields
+        .next()
+        .and_then(|f| f.parse::<u8>().ok())
+        .unwrap_or(0);
+    let pcie_gen_max = fields
+        .next()
+        .and_then(|f| f.parse::<u8>().ok())
+        .unwrap_or(0);
+    let pcie_width_current = fields
+        .next()
+        .and_then(|f| f.parse::<u8>().ok())
+        .unwrap_or(0);
+    let pcie_width_max = fields
+        .next()
+        .and_then(|f| f.parse::<u8>().ok())
+        .unwrap_or(0);
 
     Some(GpuSnapshot {
         index,
@@ -88,6 +104,10 @@ fn parse_gpu_line(line: &str) -> Option<GpuSnapshot> {
         power_limit_w,
         sm_clock_mhz,
         mem_clock_mhz,
+        pcie_gen_current,
+        pcie_gen_max,
+        pcie_width_current,
+        pcie_width_max,
     })
 }
 
@@ -134,7 +154,7 @@ mod tests {
 
     #[test]
     fn gpu_line_parses_all_fields() {
-        let line = "0, GPU-aaaa-bbbb, NVIDIA GeForce RTX 3060, 1024, 12288, 35, 51, 22.15, 170, 1867, 7501";
+        let line = "0, GPU-aaaa-bbbb, NVIDIA GeForce RTX 3060, 1024, 12288, 35, 51, 22.15, 170, 1867, 7501, 3, 3, 16, 16";
         let g = parse_gpu_line(line).expect("parses");
         assert_eq!(g.index, 0);
         assert_eq!(g.uuid, "GPU-aaaa-bbbb");
@@ -147,6 +167,10 @@ mod tests {
         assert_eq!(g.power_limit_w, 170.0);
         assert_eq!(g.sm_clock_mhz, 1867);
         assert_eq!(g.mem_clock_mhz, 7501);
+        assert_eq!(g.pcie_gen_current, 3);
+        assert_eq!(g.pcie_gen_max, 3);
+        assert_eq!(g.pcie_width_current, 16);
+        assert_eq!(g.pcie_width_max, 16);
     }
 
     #[test]

@@ -329,7 +329,9 @@ matching `/runtime` identities/dirs; failed migration rolls back to the old
 slot; `promote_cooldown_s` hysteresis). Aggregates `/health`,
 `/slots` (global ids 0..3 + `upstream`/`upstream_slot`), `/metrics`,
 `/metrics/per-upstream`, `/props`, `/v1/models`; diagnostics at
-`GET /router/status` and `~/.vitriol/router.log`.
+`GET /router/status` and `~/.vitriol/router.log`; additive read-only
+`POST /route/preview` returns local capacity/affinity metadata for the
+Caduceus local-first overflow proxy without mutating router state.
 
 Deployment: GPU1 `[server] port = 8281`; `vitriol-autosave.service.d/router-port.conf`
 sets `VITRIOL_PORT=8281` (sidecar stays direct); Civilis gets

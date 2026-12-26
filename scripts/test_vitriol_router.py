@@ -1004,6 +1004,106 @@ class RouterStatePolicyTests(unittest.TestCase):
         state.release_lease(route2[3])
         state.release_lease(route2[4])
 
+    def test_route_preview_reports_local_free_slot_without_mutation(self):
+        state = self._state()
+        before = (
+            dict(state.affinity),
+            dict(state.placements),
+            dict(state.leases),
+            dict(state.slot_owner),
+            list(state.decisions),
+            dict(state.routed),
+        )
+        res = state.preview_route("brand-new", 100, None)
+        self.assertEqual(res["route"], "local")
+        self.assertEqual(res["reason"], "free_slot")
+        self.assertEqual(res["free_slots"], 4)
+        self.assertEqual(res["total_slots"], 4)
+        self.assertFalse(res["affinity"])
+        self.assertFalse(res["local_down"])
+        self.assertEqual(len(res["session_ref"]), 16)
+        after = (
+            dict(state.affinity),
+            dict(state.placements),
+            dict(state.leases),
+            dict(state.slot_owner),
+            list(state.decisions),
+            dict(state.routed),
+        )
+        self.assertEqual(before, after)
+
+    def test_route_preview_keeps_affinity_when_all_busy(self):
+        state = self._state()
+        now = time.time()
+        state.affinity["s1"] = ("gpu1", 0, now)
+        for slots in state.slots.values():
+            for slot in slots:
+                slot["is_processing"] = True
+        local = state.preview_route("s1", 50000, None)
+        self.assertEqual((local["route"], local["reason"]), ("local", "affinity"))
+        self.assertTrue(local["affinity"])
+        self.assertEqual(local["free_slots"], 0)
+        other = state.preview_route("new-session", 50000, None)
+        self.assertEqual((other["route"], other["reason"]), ("overflow", "all_slots_busy"))
+        self.assertEqual(other["free_slots"], 0)
+
+    def test_route_preview_respects_leases(self):
+        state = self._state()
+        first = state.route_completion("leased", 100, None)
+        self.assertIsNotNone(first)
+        lease = first[3]
+        # Three free slots become processing; the fourth is held by a lease.
+        state.slots["gpu1"][1]["is_processing"] = True
+        state.slots["gpu0"][0]["is_processing"] = True
+        state.slots["gpu0"][1]["is_processing"] = True
+        res = state.preview_route("new-session", 100, None)
+        self.assertEqual((res["route"], res["reason"]), ("overflow", "all_slots_busy"))
+        self.assertEqual(res["free_slots"], 0)
+        state.release_lease(lease)
+
+    def test_route_preview_explicit_and_local_down(self):
+        state = self._state()
+        for slots in state.slots.values():
+            for slot in slots:
+                slot["is_processing"] = True
+        explicit = state.preview_route("new-session", 100, 2)
+        self.assertEqual((explicit["route"], explicit["reason"]), ("local", "explicit"))
+        state.up = {"gpu1": False, "gpu0": False}
+        down = state.preview_route("new-session", 100, None)
+        self.assertEqual((down["route"], down["reason"]), ("overflow", "local_down"))
+        self.assertTrue(down["local_down"])
+        self.assertEqual(down["free_slots"], 0)
+
+    def test_route_preview_does_not_write_affinity_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "affinity.json")
+            ups = [
+                vr.UpstreamConfig("gpu1", "http://127.0.0.1:1", 0),
+                vr.UpstreamConfig("gpu0", "http://127.0.0.1:2", 1),
+            ]
+            cfg = vr.RouterConfig(
+                host="127.0.0.1",
+                port=0,
+                probe_ms=60000,
+                affinity_state_file=path,
+                upstreams=ups,
+            )
+            state = vr.RouterState(cfg)
+            state.up = {"gpu1": True, "gpu0": True}
+            state.slots = {
+                "gpu1": [
+                    {"id": 0, "is_processing": True},
+                    {"id": 1, "is_processing": True},
+                ],
+                "gpu0": [
+                    {"id": 0, "is_processing": True},
+                    {"id": 1, "is_processing": True},
+                ],
+            }
+            res = state.preview_route("brand-new", 100, None)
+            self.assertEqual(res["route"], "overflow")
+            self.assertFalse(os.path.exists(path))
+
     def test_rapid_affinity_writes_and_placements_roundtrip(self):
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "affinity.json")
@@ -1295,6 +1395,50 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"ok from", raw)
         self.assertGreaterEqual(time.time() - t0, 3.4)
+
+    def test_route_preview_http_reports_capacity_without_side_effects(self):
+        server, base = self._router([self.fast, self.slow])
+        st, raw = http_post(
+            base + "/route/preview",
+            chat_req("preview"),
+            headers={"x-session-id": "preview-session"},
+        )
+        self.assertEqual(st, 200)
+        doc = json.loads(raw)
+        self.assertEqual((doc["route"], doc["reason"]), ("local", "free_slot"))
+        self.assertEqual(doc["free_slots"], 4)
+        self.assertEqual(doc["total_slots"], 4)
+        self.assertEqual(server.router_state.leases, {})
+        self.assertEqual(server.router_state.placements, {})
+        self.assertFalse(self.fast.requests)
+        self.assertFalse(self.slow.requests)
+        # All four slots busy + new session => overflow, still no mutations.
+        for eng in (self.fast, self.slow):
+            for slot in eng.slots:
+                slot["is_processing"] = True
+        server.router_state.probe_once()
+        st, raw = http_post(
+            base + "/route/preview",
+            chat_req("preview2"),
+            headers={"x-session-id": "another-session"},
+        )
+        self.assertEqual(st, 200)
+        doc = json.loads(raw)
+        self.assertEqual((doc["route"], doc["reason"]), ("overflow", "all_slots_busy"))
+        self.assertEqual(doc["free_slots"], 0)
+        self.assertEqual(server.router_state.leases, {})
+        # malformed JSON is rejected with 400
+        req = urllib.request.Request(
+            base + "/route/preview",
+            data=b"{not-json",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("expected 400")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 400)
 
     def test_two_new_sessions_spread_through_http(self):
         server, base = self._router([self.fast, self.slow])

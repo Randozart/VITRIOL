@@ -301,7 +301,9 @@ def _tool_chars(body: dict) -> int:
                 total += _serialized_chars(tool)
             elif ttype == "namespace":
                 name = tool.get("name")
-                if isinstance(name, str) and name.startswith(CODEX_APPS_NAMESPACE_PREFIX):
+                if isinstance(name, str) and name.startswith(
+                    CODEX_APPS_NAMESPACE_PREFIX
+                ):
                     continue
                 raw = _serialized_chars(tool)
                 if ns_bytes + raw > budget:
@@ -328,7 +330,15 @@ def estimate_tokens(body: Any) -> int:
             for item in x:
                 collect(item)
         elif isinstance(x, dict):
-            for key in ("content", "text", "input", "instructions", "prompt", "arguments", "output"):
+            for key in (
+                "content",
+                "text",
+                "input",
+                "instructions",
+                "prompt",
+                "arguments",
+                "output",
+            ):
                 if key in x:
                     collect(x[key])
 
@@ -450,7 +460,9 @@ def choose_route(
                 if not view.up:
                     preferred_keep = (name, slot)
                 elif ids is None or slot in ids:
-                    if not (_upstream_full(view) and _has_other_free_upstream(views, name)):
+                    if not (
+                        _upstream_full(view) and _has_other_free_upstream(views, name)
+                    ):
                         return Decision(name, slot, "affinity", True)
                     preferred_keep = (name, slot)
 
@@ -561,6 +573,7 @@ def choose_route(
         overflow=preferred_keep is not None,
         preferred=preferred_keep,
     )
+
 
 def merge_slots(views: list[UpstreamView]) -> list[dict]:
     """Merged /slots: global ids ordered by priority, upstream fields kept."""
@@ -791,14 +804,21 @@ class RouterState:
         except FileNotFoundError:
             return
         except Exception as exc:
-            print(f"vitriol-router: ignoring affinity state {path}: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"vitriol-router: ignoring affinity state {path}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
             return
         if not isinstance(raw, dict):
             return
         schema = raw.get("__schema__")
         if schema is not None and schema != 1:
-            print(f"vitriol-router: ignoring unsupported affinity state schema {schema!r} in {path}",
-                  file=sys.stderr, flush=True)
+            print(
+                f"vitriol-router: ignoring unsupported affinity state schema {schema!r} in {path}",
+                file=sys.stderr,
+                flush=True,
+            )
             return
         names = {u.name for u in self.cfg.upstreams}
         now = time.time()
@@ -809,7 +829,11 @@ class RouterState:
                 return 0
             count = 0
             for key, val in entries.items():
-                if not isinstance(key, str) or not isinstance(val, list) or len(val) != 3:
+                if (
+                    not isinstance(key, str)
+                    or not isinstance(val, list)
+                    or len(val) != 3
+                ):
                     continue
                 name, slot, last_used = val
                 if name not in names:
@@ -828,7 +852,11 @@ class RouterState:
         loaded = _load_map(raw, self.affinity)
         loaded += _load_map(raw.get("__placements__"), self.placements)
         if loaded:
-            print(f"vitriol-router: loaded {loaded} affinity/placement session(s) from {path}", file=sys.stderr, flush=True)
+            print(
+                f"vitriol-router: loaded {loaded} affinity/placement session(s) from {path}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def _save_affinity(self, force: bool = False) -> None:
         """Persist affinity + placements atomically; never debounce/drop writes."""
@@ -849,7 +877,11 @@ class RouterState:
                 json.dump(payload, f, separators=(",", ":"))
             os.replace(tmp, path)
         except Exception as exc:
-            print(f"vitriol-router: failed to save affinity state {path}: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"vitriol-router: failed to save affinity state {path}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     # -- upstream probing ------------------------------------------------
 
@@ -888,7 +920,10 @@ class RouterState:
                     if (
                         not was_up
                         or up.name not in self.runtime_ids
-                        or (self.runtime_ids.get(up.name) is None and now - checked > 5.0)
+                        or (
+                            self.runtime_ids.get(up.name) is None
+                            and now - checked > 5.0
+                        )
                     ):
                         need_runtime = True
                         self._runtime_checked_at[up.name] = now
@@ -1019,11 +1054,11 @@ class RouterState:
         return self._kv_identity(data) if ok else None
 
     def _live_slots(self, up: UpstreamConfig) -> Optional[list[dict]]:
-        return self._fetch_slots(up, timeout=min(2.0, self.cfg.kv_port_timeout_ms / 1000.0))
+        return self._fetch_slots(
+            up, timeout=min(2.0, self.cfg.kv_port_timeout_ms / 1000.0)
+        )
 
-    def _xfer_name(
-        self, src: str, src_slot: int, dst: str, dst_slot: int
-    ) -> str:
+    def _xfer_name(self, src: str, src_slot: int, dst: str, dst_slot: int) -> str:
         safe = lambda value: re.sub(r"[^A-Za-z0-9._-]", "_", value)
         return f"router-xfer-{safe(src)}-s{src_slot}-to-{safe(dst)}-s{dst_slot}.bin"
 
@@ -1066,7 +1101,12 @@ class RouterState:
                 result = "skip:upstream"
                 return result
             src_dir, dst_dir = src_up.slot_save_dir, dst_up.slot_save_dir
-            if not src_dir or not dst_dir or not os.path.isdir(src_dir) or not os.path.isdir(dst_dir):
+            if (
+                not src_dir
+                or not dst_dir
+                or not os.path.isdir(src_dir)
+                or not os.path.isdir(dst_dir)
+            ):
                 result = "skip:dirs"
                 return result
             src_id = self._runtime_identity(src_up)
@@ -1121,7 +1161,11 @@ class RouterState:
             except OSError:
                 result = "fallback:stat"
                 return result
-            if size <= 0 or size > self.cfg.kv_port_max_bytes or free < size + 64 * 1024 * 1024:
+            if (
+                size <= 0
+                or size > self.cfg.kv_port_max_bytes
+                or free < size + 64 * 1024 * 1024
+            ):
                 result = "fallback:budget"
                 return result
             tmp = f"{dst_path}.tmp.{os.getpid()}"
@@ -1146,7 +1190,11 @@ class RouterState:
                 {"filename": name},
                 timeout_s,
             )
-            if not ok or not isinstance(restored, dict) or int(restored.get("n_tokens") or 0) <= 0:
+            if (
+                not ok
+                or not isinstance(restored, dict)
+                or int(restored.get("n_tokens") or 0) <= 0
+            ):
                 result = f"fallback:restore_{restored}"
                 return result
             result = "ok"
@@ -1190,12 +1238,20 @@ class RouterState:
             return None
         candidates: list[tuple[UpstreamView, list[dict]]] = []
         for view in views:
-            if view.name == pref_up.name or not view.up or view.priority >= pref_up.priority:
+            if (
+                view.name == pref_up.name
+                or not view.up
+                or view.priority >= pref_up.priority
+            ):
                 continue
             if reserved.get(view.name, 0) > 0:
                 continue
             dst_up = self._upstream(view.name)
-            if dst_up is None or not dst_up.slot_save_dir or not os.path.isdir(dst_up.slot_save_dir):
+            if (
+                dst_up is None
+                or not dst_up.slot_save_dir
+                or not os.path.isdir(dst_up.slot_save_dir)
+            ):
                 continue
             if self.runtime_ids.get(view.name) != src_id:
                 continue
@@ -1265,7 +1321,16 @@ class RouterState:
 
     def route_completion(
         self, key: str, est_tokens: int, explicit_global: Optional[int]
-    ) -> Optional[tuple[UpstreamConfig, int, Decision, Optional[str], Optional[str], Optional[tuple[str, int]]]]:
+    ) -> Optional[
+        tuple[
+            UpstreamConfig,
+            int,
+            Decision,
+            Optional[str],
+            Optional[str],
+            Optional[tuple[str, int]],
+        ]
+    ]:
         now = time.time()
         with self.lock:
             views = self._leased_views_locked()
@@ -1333,7 +1398,9 @@ class RouterState:
                         kv_source = (pu, ps)
             if prev_placement is not None:
                 pu, ps, _ = prev_placement
-                if (pu, ps) != (chosen.upstream, chosen.slot) and self.slot_owner.get((pu, ps)) == key:
+                if (pu, ps) != (chosen.upstream, chosen.slot) and self.slot_owner.get(
+                    (pu, ps)
+                ) == key:
                     self.slot_owner.pop((pu, ps), None)
 
             if chosen.reason == "explicit":
@@ -1353,9 +1420,7 @@ class RouterState:
                         key, chosen.upstream, chosen.slot
                     )
             else:
-                lease_token = self._new_lease_locked(
-                    key, chosen.upstream, chosen.slot
-                )
+                lease_token = self._new_lease_locked(key, chosen.upstream, chosen.slot)
             source_lease_token: Optional[str] = None
             if kv_source is not None:
                 if kv_source in self.leases:
@@ -1381,7 +1446,9 @@ class RouterState:
             self.affinity.pop(oldest, None)
             self.placements.pop(oldest, None)
         self.slot_owner = {
-            sock: owner for sock, owner in self.slot_owner.items() if owner in self.affinity
+            sock: owner
+            for sock, owner in self.slot_owner.items()
+            if owner in self.affinity
         }
 
     def record_decision(
@@ -1425,6 +1492,49 @@ class RouterState:
         }
         with self.lock:
             self.proxy_recent.append(rec)
+
+    def preview_route(
+        self, key: Optional[str], est_tokens: int, explicit_global: Optional[int]
+    ) -> dict[str, Any]:
+        """Read-only local-capacity/affinity preview for overflow routing."""
+        now = time.time()
+        with self.lock:
+            views = self._leased_views_locked()
+            all_slots = sum(len(v.slots) for v in views)
+            healthy = [v for v in views if v.up]
+            free_slots = sum(
+                1 for v in healthy for s in v.slots if not s.get("is_processing")
+            )
+            local_down = not healthy
+            affinity = False
+            if key:
+                ent = self.affinity.get(key)
+                affinity = ent is not None and (now - ent[2]) <= self.affinity_ttl_s
+            session_ref = (
+                hashlib.sha256((key or "").encode("utf-8")).hexdigest()[:16]
+                if key
+                else ""
+            )
+            if local_down:
+                route, reason = "overflow", "local_down"
+            elif explicit_global is not None:
+                route, reason = "local", "explicit"
+            elif free_slots > 0:
+                route, reason = "local", "free_slot"
+            elif affinity:
+                route, reason = "local", "affinity"
+            else:
+                route, reason = "overflow", "all_slots_busy"
+            return {
+                "route": route,
+                "reason": reason,
+                "affinity": affinity,
+                "free_slots": free_slots,
+                "total_slots": all_slots,
+                "local_down": local_down,
+                "session_ref": session_ref,
+                "est_tokens": est_tokens,
+            }
 
     def status(self) -> dict:
         now = time.time()
@@ -1643,6 +1753,9 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
             if method == "GET" and path == "/router/status":
                 self._send_json(200, self.state.status())
                 return
+            if method == "POST" and path == "/route/preview":
+                self._preview(body)
+                return
             if method == "GET" and path in ("/props", "/v1/models"):
                 up = self.state.first_upstream()
                 if up is None:
@@ -1745,6 +1858,24 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
         self._send_bytes(200, "text/plain; version=0.0.4", merged.encode("utf-8"))
 
     # -- completion routing ------------------------------------------------
+
+    def _preview(self, body: bytes) -> None:
+        """Return local routing metadata without mutating state or forwarding."""
+        try:
+            obj = json.loads(body.decode("utf-8")) if body else {}
+        except (ValueError, UnicodeDecodeError):
+            self._send_error_json(400, "invalid JSON body")
+            return
+        if not isinstance(obj, dict):
+            self._send_error_json(400, "JSON body must be an object")
+            return
+        key = session_key(self.headers.get, obj)
+        est = estimate_tokens(obj)
+        explicit: Optional[int] = None
+        raw_explicit = obj.get("id_slot")
+        if isinstance(raw_explicit, int) and raw_explicit >= 0:
+            explicit = raw_explicit
+        self._send_json(200, self.state.preview_route(key, est, explicit))
 
     def _completion(self, path: str, query: str, body: bytes) -> None:
         try:

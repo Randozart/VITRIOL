@@ -103,7 +103,14 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
     `vitriol_router_*` metrics. Use this endpoint for per-card dashboards or
     Prometheus relabeling; `/metrics` remains the aggregate contract.
   - `GET /props`, `GET /runtime`, `GET /v1/models` — first healthy upstream
-  - `GET /router/status` — upstream health, slot tables, per-upstream
+  - `POST /route/preview` — additive read-only local-capacity preview used by
+  the Caduceus overflow proxy: accepts the same JSON completion body/headers
+  as a routed completion (`session_key` + `estimate_tokens` logic), and returns
+  `{route: "local"|"overflow", reason, affinity, free_slots, total_slots,
+  local_down, session_ref, est_tokens}` without mutating affinity, leases,
+  placements, counters, state files, logs, or forwarding upstream.
+  `session_ref` is an opaque 16-hex hash (never the raw session id/prompt).
+- `GET /router/status` — upstream health, slot tables, per-upstream
     `reserved` (unexpired `session_ttl_s` affinity sessions assigned to that
     upstream, matching the spread reservation accounting), session count,
     counters, last 50 decisions, last 20 proxied non-completion requests.

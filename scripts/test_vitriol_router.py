@@ -1047,6 +1047,18 @@ class RouterStatePolicyTests(unittest.TestCase):
         self.assertEqual((other["route"], other["reason"]), ("overflow", "all_slots_busy"))
         self.assertEqual(other["free_slots"], 0)
 
+    def test_route_preview_reports_overflow_when_all_four_busy_new_session(self):
+        state = self._state()
+        for slots in state.slots.values():
+            for slot in slots:
+                slot["is_processing"] = True
+        res = state.preview_route("brand-new", 100, None)
+        self.assertEqual((res["route"], res["reason"]), ("overflow", "all_slots_busy"))
+        self.assertEqual((res["free_slots"], res["total_slots"]), (0, 4))
+
+    def test_route_preview_no_state_write(self):
+        self.test_route_preview_reports_local_free_slot_without_mutation()
+
     def test_route_preview_respects_leases(self):
         state = self._state()
         first = state.route_completion("leased", 100, None)

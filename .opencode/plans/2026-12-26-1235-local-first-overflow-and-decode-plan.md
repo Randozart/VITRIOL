@@ -7,9 +7,10 @@ changed). Research notes:
 Prior active plan: `.opencode/plans/2026-12-26-1030-slow-decode-plan.md`
 (Stage 1 live, Stage 3 knob committed default-off, GPU scratch gates blocked
 on an idle window).
-Status: **PLAN CONFIRMED (2026-12-26)** — PIPELINE execution in progress
-(Stage 1 router preview, Stage 2 overflow proxy, client privacy/adaptive
-alignment, docs rolled out; GPU gates remain idle-window gated).
+Status: **IMPLEMENTED (2026-12-26 13:00 CET)** — router preview, overflow
+proxy, client privacy/adaptive alignment, docs and non-engine rollout
+complete; Stage 1 slow-decode GPU gates remain idle-window gated. Report:
+`.opencode/plans/2026-12-26-1300-local-first-overflow-report.md`.
 
 ## 0. Goal / operator direction
 

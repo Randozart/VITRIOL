@@ -449,6 +449,89 @@ describe("candidate selection / account scopes", () => {
   });
 });
 
+
+describe("invariant named coverage", () => {
+  it("test_openrouter_free_router_alias_available_but_not_above_explicit_models", () => {
+    const rows = normalizeOpenRouterModels({
+      data: [
+        {
+          id: "a/free:free",
+          pricing: { prompt: "0", completion: "0" },
+          context_length: 1000,
+          supported_parameters: ["tools"],
+        },
+      ],
+    });
+    const iExplicit = rows.findIndex((r) => r.model === "a/free:free");
+    const iMeta = rows.findIndex((r) => r.model === "openrouter/free");
+    expect(iExplicit).toBeGreaterThanOrEqual(0);
+    expect(iMeta).toBeGreaterThan(iExplicit);
+  });
+
+  it("test_discovery_never_writes_credentials", () => {
+    const rows = normalizeGroqModels(
+      { data: [{ id: "openai/gpt-oss-120b" }] },
+      { freeModels: ["openai/gpt-oss-120b"] },
+    );
+    expect(JSON.stringify(rows)).not.toMatch(/credential|api_key|secret/i);
+  });
+
+  it("test_no_paid_model_fallback", () => {
+    const picked = candidatesFromCatalog({
+      catalog: [
+        {
+          provider: "openrouter",
+          model: "paid/model",
+          virtualId: "cloud-free-openrouter/paid/model",
+          toolCapable: true,
+          contextWindow: 100000,
+        },
+      ],
+      providers: {
+        openrouter: {
+          enabled: true,
+          accounts: [{ id: "a", credential_env: "OR", quota_scope: "global" }],
+        },
+      },
+      cooldownState: emptyCooldownState(),
+      nowMs: T0,
+      requestBody: { messages: [] },
+      explicit: { provider: "openrouter", model: "free/not-present:free" },
+    });
+    expect(picked).toEqual([]);
+  });
+
+  it("test_auth_401_403_cooldown_scope", () => {
+    const scope = scopeKeyFor("groq", { id: "a", quota_scope: "org-1" });
+    let state = recordScopeCooldown(
+      emptyCooldownState(),
+      scope,
+      { until: T0 + 3_600_000, reason: "HTTP 401 auth", retryClass: "auth", status: 401 },
+      T0,
+    );
+    expect(isScopeCooling(state, scope, T0 + 1000)).toBe(true);
+    const verdict = classifyFailure({ provider: "groq", status: 403, nowMs: T0 });
+    expect(verdict.retryClass).toBe("auth");
+    expect(verdict.cooldownMs).toBe(3_600_000);
+  });
+
+  it("test_caller_400_not_retried", () => {
+    const verdict = classifyFailure({
+      provider: "openrouter",
+      status: 400,
+      bodyText: "bad request",
+      nowMs: T0,
+    });
+    expect(verdict.retryable).toBe(false);
+    expect(verdict.retryClass).toBe("caller_error");
+  });
+
+  it("test_context_fit_skips_small_lane", () => {
+    expect(contextFits({ contextWindow: 1000 }, 9000)).toBe(false);
+    expect(contextFits({ contextWindow: 100000 }, 9000)).toBe(true);
+  });
+});
+
 describe("redaction", () => {
   it("test_status_redacts_secrets_and_prompts", () => {
     const clean = redactStatus({

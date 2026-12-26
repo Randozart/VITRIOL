@@ -392,7 +392,7 @@ describe("Caduceus overflow proxy", () => {
     expect(ctx.openrouter.chats()).toHaveLength(0);
   });
 
-  it("strips privacy header before local/cloud forwarding", async () => {
+  it("test_local_only_header_stripped_before_forward", async () => {
     const ctx = await makeEnv();
     ctx.local.decision = {
       route: "overflow",
@@ -604,7 +604,7 @@ describe("Caduceus overflow proxy", () => {
     ).toBeTruthy();
   });
 
-  it("test_discovery_stale_cache_retained and no secrets/prompts in logs/status", async () => {
+  it("test_discovery_stale_cache_retained_and_logs_contain_metadata_only", async () => {
     const ctx = await makeEnv();
     const cacheBefore = readFileSync(ctx.proxy.config.cache_file, "utf8");
     expect(cacheBefore).toContain("cloud-free-openrouter/free/model:free");

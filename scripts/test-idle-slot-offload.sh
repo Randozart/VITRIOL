@@ -8,6 +8,8 @@
 # Gates:
 #   test_idle_slot_offload_keeps_active_all_vram
 #   test_idle_slot_offload_restore_pure_append
+#   test_idle_slot_offload_golden_parity (trace tolerance + semantic canary;
+#     same-path restore repeat must be exact)
 #   test_idle_slot_clobber_guard_preserves_sidecar
 #
 # Usage: scripts/test-idle-slot-offload.sh
@@ -103,6 +105,8 @@ root = sys.argv[5]
 cache_ram = int(sys.argv[6])
 vram_cells = int(sys.argv[7])
 content_path = sys.argv[8]
+sys.path.insert(0, os.path.join(root, "scripts"))
+import parity_metrics as pm  # noqa: E402
 base = f"http://127.0.0.1:{port}"
 sentence = (
     "The quick brown fox jumps over the lazy dog while the river flows "
@@ -132,6 +136,7 @@ def ask(slot, prompt, n_predict, cache_prompt=True):
             "n_predict": n_predict,
             "temperature": 0,
             "seed": 777,
+            "n_probs": 5,
             "stream": False,
             "id_slot": slot,
             "cache_prompt": cache_prompt,
@@ -213,6 +218,15 @@ assert pure_after > pure_before or restore_after > restore_before, (
     tc, pure_before, pure_after, restore_before, restore_after
 )
 print("PASS: test_idle_slot_offload_restore_pure_append", tc)
+cached_trace = pm.extract_trace(r_c)
+# Same-path restore repeat: the identical request/path must reproduce exactly.
+r_c_repeat = ask(1, deep_p1 + suffix, 8, cache_prompt=True)
+repeat_trace = pm.extract_trace(r_c_repeat)
+if r_c.get("content") != r_c_repeat.get("content") or cached_trace.get("ids") != repeat_trace.get("ids"):
+    raise AssertionError(
+        f"restore repeat content/token mismatch: first={r_c.get('content')!r} repeat={r_c_repeat.get('content')!r}"
+    )
+print("PASS: test_idle_slot_offload_restore_repeat_content_ids")
 
 # D: clobber guard — slot0 is now idle/cleared by cache-idle-slots; a real
 # sidecar save must not overwrite a rich existing slot0.bin with a stub.
@@ -241,6 +255,7 @@ print("PASS: test_idle_slot_clobber_guard_preserves_sidecar", len(raw), "bytes")
 json.dump(
     {
         "content": r_c.get("content", ""),
+        "trace": cached_trace,
         "cache_ram": cache_ram,
         "vram_cells": vram_cells,
         "active_decode_tps": tb["decode_tps"],
@@ -262,9 +277,11 @@ fi
 # no idle-slot cache state). Mirrors test-pure-append.sh's fresh-reference pass.
 stop_engine
 start_engine "$SAVE_FRESH" "$LOG_FRESH" --no-cache-idle-slots
-python3 - "$PORT" "$CONTENT_FILE" "$OUT_JSON" <<'PY'
-import json, sys, urllib.request
-port = int(sys.argv[1]); content_path = sys.argv[2]; out_path = sys.argv[3]
+python3 - "$ROOT" "$PORT" "$CONTENT_FILE" "$OUT_JSON" <<'PY'
+import json, os, sys, urllib.request
+root = sys.argv[1]; port = int(sys.argv[2]); content_path = sys.argv[3]; out_path = sys.argv[4]
+sys.path.insert(0, os.path.join(root, "scripts"))
+import parity_metrics as pm
 cached = json.load(open(content_path))
 base = f"http://127.0.0.1:{port}"
 sentence = (
@@ -281,16 +298,22 @@ def post(path, body):
         return json.loads(r.read())
 prompt = f"probe 40000. " + sentence * max(1, round(40000 / 25.0)) + suffix
 fresh = post("/completion", {"prompt": prompt, "n_predict": 8, "temperature": 0,
-    "seed": 777, "stream": False, "id_slot": 1, "cache_prompt": False,
+    "seed": 777, "n_probs": 5, "stream": False, "id_slot": 1, "cache_prompt": False,
     "ignore_eos": True})
-if fresh.get("content") != cached["content"]:
+fresh_trace = pm.extract_trace(fresh)
+verdict = pm.compare_traces(cached["trace"], fresh_trace)
+sem_cached = pm.semantic_check("contains", cached["content"], "Paris")
+sem_fresh = pm.semantic_check("contains", fresh["content"], "Paris")
+if not pm.verdict_passes(verdict, [sem_cached, sem_fresh]):
     raise AssertionError(
-        f"cached restore output differs from fresh reference: cached={cached['content']!r} fresh={fresh.get('content')!r} timings={fresh.get('timings')}"
+        f"golden parity failed: verdict={verdict} cached={cached['content']!r} fresh={fresh.get('content')!r}"
     )
 out = dict(cached)
 out["fresh_timings"] = fresh.get("timings") or {}
+out["golden_parity"] = verdict
+out["semantics"] = {"cached_paris": sem_cached, "fresh_paris": sem_fresh}
 json.dump(out, open(out_path, "w"))
-print("PASS: test_idle_slot_offload_golden_parity")
+print("PASS: test_idle_slot_offload_golden_parity", verdict["status"], verdict)
 PY
 if grep -aqE "failed to reserve graph|failed to allocate CUDA|Compute error|forcing full prompt re-processing" "$LOG_FRESH"; then
     echo "FAIL: reserve/alloc/full-reprefill error in fresh log (see $LOG_FRESH)" >&2

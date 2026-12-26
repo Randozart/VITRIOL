@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Scratch prompt-path parity matrix (further optimization plan Stage 1B).
+# Scratch prompt-path parity matrix with numeric-tolerance gate.
 # Compares fresh full prefill, warm idle-slot restore, ubatch 32, banded
-# decode off, and CUDA batch-invariant greedy outputs on a long repetitive
-# prompt with a decisive suffix. Requires an idle window.
+# decode off, CUDA batch-invariant, and repeat arms on a long repetitive
+# prompt. Same-path repeats must be exact; cross-path differences require
+# bounded near-tie logprob traces plus semantic checks. Idle window only.
 #
 # Env:
 #   VITRIOL_PARITY_TOKENS=8000   target approximate prompt tokens
@@ -84,9 +85,11 @@ start_server() {
 }
 
 run_ask() {
-    python3 - "$PORT" "$1" "$2" <<'PY'
-import json, sys, urllib.request
-port = int(sys.argv[1]); mode = sys.argv[2]; tokens = int(sys.argv[3])
+    python3 - "$ROOT" "$PORT" "$1" "$2" <<'PY'
+import json, sys, os, urllib.request, hashlib
+root = sys.argv[1]; port = int(sys.argv[2]); mode = sys.argv[3]; tokens = int(sys.argv[4])
+sys.path.insert(0, os.path.join(root, "scripts"))
+import parity_metrics as pm
 SENT = ("The quick brown fox jumps over the lazy dog while the river flows "
         "quietly past the old stone bridge and the wind moves through the trees. ")
 SUFFIX = " The capital of France is"
@@ -95,7 +98,7 @@ prompt = f"parity {tokens}. " + SENT * reps
 base = f"http://127.0.0.1:{port}"
 def ask(slot, p, n_predict, cache_prompt):
     body = json.dumps({"prompt": p, "n_predict": n_predict, "temperature": 0,
-                       "seed": 777, "stream": False, "id_slot": slot,
+                       "seed": 777, "n_probs": 5, "stream": False, "id_slot": slot,
                        "cache_prompt": cache_prompt, "ignore_eos": True}).encode()
     req = urllib.request.Request(base + "/completion", data=body,
                                  headers={"Content-Type": "application/json"})
@@ -104,21 +107,21 @@ def ask(slot, p, n_predict, cache_prompt):
 if mode == "fresh":
     d = ask(0, prompt + SUFFIX, 8, False)
 elif mode == "warm":
-    # Fill slot1 with the deep prompt, trigger idle-slot save/clear via a
-    # different task on slot0, then restore slot1 with the suffix request.
     ask(1, prompt, 1, False)
     ask(0, "trigger idle save. Say hello.", 4, False)
     d = ask(1, prompt + SUFFIX, 8, True)
 else:
     raise SystemExit("unknown mode " + mode)
 t = d.get("timings") or {}
+trace = pm.extract_trace(d)
 print(json.dumps({
     "content": d.get("content", ""),
-    "sha": __import__("hashlib").sha256((d.get("content") or "").encode()).hexdigest()[:16],
+    "sha": hashlib.sha256((d.get("content") or "").encode()).hexdigest()[:16],
     "prompt_n": t.get("prompt_n"),
     "cache_n": t.get("cache_n"),
     "prompt_tps": round(float(t.get("prompt_per_second") or 0.0), 2),
     "decode_tps": round(float(t.get("predicted_per_second") or 0.0), 2),
+    "trace": trace,
 }))
 PY
 }
@@ -160,32 +163,42 @@ if want_arm fresh_ubatch32; then run_arm fresh_ubatch32 fresh --no-cache-idle-sl
 if want_arm fresh_banded_off; then run_arm fresh_banded_off fresh --no-cache-idle-slots 256 0 ""; fi
 if want_arm fresh_batch_invariant; then run_arm fresh_batch_invariant fresh --no-cache-idle-slots 256 1 1; fi
 
-python3 - "$OUT_JSON" "$TOKENS" <<'PY'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-base = next((r for r in rows if r["arm"] == "fresh_ubatch256"), rows[0])
-print("\narm                   sha               match   prompt_n cache_n prompt_tps decode_tps")
-for r in rows:
-    print(f"{r['arm']:21s} {r['sha']:16s} {'OK' if r['content'] == base['content'] else 'DIFF':7s} "
-          f"{str(r['prompt_n']):8s} {str(r['cache_n']):7s} {r['prompt_tps']:10.2f} {r['decode_tps']:10.2f}")
-warm = next((r for r in rows if r["arm"] == "warm_idle_restore"), None)
-alts = [r for r in rows if r["arm"] not in ("fresh_ubatch256", "fresh_ubatch256_repeat", "fresh_ubatch256_no_trace", "warm_idle_restore")]
-diffs = [r["arm"] for r in alts if r["content"] != base["content"]]
-if warm is not None and warm["content"] != base["content"]:
-    matching_alts = [r["arm"] for r in alts if r["content"] == warm["content"]]
-    if len(matching_alts) >= 2:
-        print("CLASSIFIED: warm restore differs from fresh default, but matches alternative prefill paths:",
-              ", ".join(matching_alts), "(kernel-arithmetic path divergence, not a state restore defect)")
-    else:
-        print("FAIL: warm idle-slot restore output differs from fresh reference with no alternative match")
-        raise SystemExit(1)
-elif warm is not None:
-    print("PASS: warm idle-slot restore matches fresh reference")
-else:
-    print("NOTE: warm arm omitted by filter")
-if diffs:
-    print("NOTE: numeric-path differences recorded for:", ", ".join(diffs))
-else:
-    print("PASS: all recorded arms match fresh reference")
+python3 - "$ROOT" "$OUT_JSON" <<'PY'
+import json, sys, os
+root, path = sys.argv[1:3]
+sys.path.insert(0, os.path.join(root, "scripts"))
+import parity_metrics as pm
+rows = {r["arm"]: r for r in (json.loads(l) for l in open(path) if l.strip())}
+if not rows:
+    raise SystemExit("FAIL: no parity rows")
+base_name = "fresh_ubatch256" if "fresh_ubatch256" in rows else next(iter(rows))
+base = rows[base_name]
+base_sem = pm.semantic_check("contains", base["content"], "Paris")
+if not base_sem:
+    raise SystemExit(f"FAIL: baseline semantic check failed: {base['content']!r}")
+same_groups = [
+    ["fresh_ubatch256", "fresh_ubatch256_repeat", "fresh_ubatch256_no_trace"],
+    ["warm_idle_restore", "warm_idle_restore_no_trace"],
+]
+for group in same_groups:
+    present = [rows[a] for a in group if a in rows]
+    if len(present) > 1:
+        first = present[0]
+        for row in present[1:]:
+            if not pm.same_path_equal(first["trace"], row["trace"]):
+                raise SystemExit(f"FAIL: same-path repeat mismatch {first['arm']} vs {row['arm']}")
+print("same-path repeatability: OK")
+failed = False
+for name, row in rows.items():
+    verdict = pm.compare_traces(base["trace"], row["trace"])
+    sem = pm.semantic_check("contains", row["content"], "Paris")
+    ok = pm.verdict_passes(verdict, [sem])
+    detail = {k: v for k, v in verdict.items() if k != "status"}
+    print(f"{name:28s} {verdict['status']:8s} semantic={sem} ok={ok} detail={detail}")
+    if not ok:
+        failed = True
+if failed:
+    raise SystemExit("FAIL: parity tolerance/semantic gate failed")
+print("PASS: test-prompt-parity tolerance (repeats exact, cross-path exact/near_tie + semantic)")
 PY
 echo "PASS: test-prompt-parity (result: $OUT_JSON)"

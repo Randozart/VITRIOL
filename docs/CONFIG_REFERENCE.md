@@ -111,6 +111,21 @@ Inkling 2 decode (`n_tokens ≤ 32`) uses the banded attention op (1–32-row ke
 
 ---
 
+## Speculative `ngram-simple` trial (opt-in; `[spec] type = ngram-simple`)
+
+The fork supports ngram speculative decoding without a draft model
+(`ngram-simple`, `ngram-mod`, etc.; see
+`docs/reference/reference-speculative.md`). In a VITRIOL profile set
+`[spec] type = ngram-simple` and keep `[lookup] tokens = 0` (the lookup
+option also appends `ngram-simple` to `--spec-type`; using both can duplicate
+the type). The launcher passes `--spec-type ngram-simple` and fingerprints
+`spec=ngram-simple:0`. Performance and correctness are gated by
+`scripts/test-speculative-spike.sh` (tolerance + semantic checks + ≥5% decode
+gain on the repetitive prompt); no compatible separate draft model is
+installed or auto-downloaded.
+
+---
+
 ## Optional decode-priority prefill quantum: `VITRIOL_PREFILL_CHUNK_WHEN_DECODE` (default: `0` / off)
 
 When a prompt-prefill slot shares a card with a slot already generating

@@ -13,7 +13,11 @@ LAUNCHER = ROOT / "scripts" / "vitriol"
 
 
 def write_config(
-    home: pathlib.Path, value: str | None, *, model_name="model.gguf"
+    home: pathlib.Path,
+    value: str | None,
+    *,
+    model_name="model.gguf",
+    spec_type: str | None = None,
 ) -> None:
     cfgdir = home / ".vitriol"
     cfgdir.mkdir(parents=True, exist_ok=True)
@@ -35,6 +39,8 @@ def write_config(
     if value is not None:
         lines.append(f"prefill_chunk_when_decode = {value}")
     lines += ["[kv]", "quant_mode = q4_0", "quant_mode_v = q4_0", "ubatch_size = 256"]
+    if spec_type is not None:
+        lines += ["[spec]", f"type = {spec_type}", "draft_n_max = 0"]
     (cfgdir / "config").write_text("\n".join(lines) + "\n")
 
 
@@ -100,6 +106,12 @@ class LauncherPrefillQuantumConfigTests(unittest.TestCase):
                 proc = dry_run(self.tmp)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("prefill_chunk_when_decode", proc.stderr)
+
+    def test_launcher_ngram_simple_config_dry_run(self):
+        write_config(self.tmp, "0", spec_type="ngram-simple")
+        proc = dry_run(self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("spec=ngram-simple:0", proc.stdout)
 
     def test_launcher_prefill_quantum_env_contract_static(self):
         body = LAUNCHER.read_text()

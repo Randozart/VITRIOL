@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Scratch speculative decoding feasibility spike (further optimization plan
-# Stage 6). Compares baseline vs existing ngram spec types on one card with
-# no model downloads and no profile changes. Requires an idle window.
+# Scratch speculative decoding feasibility spike with tolerance/semantic gate.
+# Compares baseline vs existing ngram spec types on one card with no downloads
+# and no profile changes. Same-path repeats must be exact; cross-path parity
+# uses top-logprob tolerance + semantic check; ngram_simple must gain >=5%
+# decode on the repetitive prompt to pass.
 #
-# Env: VITRIOL_TEST_DEVICE=1, VITRIOL_TEST_PORT=8389, VITRIOL_SPIKE_PROMPT_TOKENS=4000
+# Env: VITRIOL_TEST_DEVICE=1, VITRIOL_TEST_PORT=8389,
+#      VITRIOL_SPIKE_PROMPT_TOKENS=4000, VITRIOL_SPIKE_MIN_GAIN=1.05
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,6 +14,7 @@ MODEL="${MODEL:-$HOME/Models/kintsugi-inkling2-mini/Kintsugi-Inkling-2-Mini-12G.
 PORT="${VITRIOL_TEST_PORT:-8389}"
 DEVICE="${VITRIOL_TEST_DEVICE:-1}"
 TOKENS="${VITRIOL_SPIKE_PROMPT_TOKENS:-4000}"
+MIN_GAIN="${VITRIOL_SPIKE_MIN_GAIN:-1.05}"
 BIN="${VITRIOL_BIN:-$ROOT/engine/build/bin/vitriol-server}"
 SAVE="/scratch/vitriol-test-spec-spike-$$"
 LOGDIR="/scratch/builds/dream-engine-logs"
@@ -67,30 +71,45 @@ run_arm() {
         exit 1
     fi
     local raw
-    raw="$(python3 - "$PORT" "$TOKENS" <<'PY'
-import hashlib, json, sys, urllib.request
-port = int(sys.argv[1]); tokens = int(sys.argv[2])
+    raw="$(python3 - "$ROOT" "$PORT" "$TOKENS" <<'PY'
+import hashlib, json, os, sys, urllib.request
+root = sys.argv[1]; port = int(sys.argv[2]); tokens = int(sys.argv[3])
+sys.path.insert(0, os.path.join(root, "scripts"))
+import parity_metrics as pm
 base = f"http://127.0.0.1:{port}"
 SENT = ("The quick brown fox jumps over the lazy dog while the river flows "
         "quietly past the old stone bridge and the wind moves through the trees. ")
 reps = max(1, round(tokens / 25.0))
 prompt = f"spec spike {tokens}. " + SENT * reps + " Repeat the sentence exactly twice:"
-body = json.dumps({"prompt": prompt, "n_predict": 64, "temperature": 0,
-                   "seed": 777, "stream": False, "id_slot": 0,
-                   "cache_prompt": False, "ignore_eos": True}).encode()
-req = urllib.request.Request(base + "/completion", data=body,
-                             headers={"Content-Type": "application/json"})
-with urllib.request.urlopen(req, timeout=1800) as r:
-    d = json.loads(r.read())
-t = d.get("timings") or {}
-print(json.dumps({
-    "content": d.get("content", ""),
-    "sha": hashlib.sha256((d.get("content") or "").encode()).hexdigest()[:16],
-    "prompt_n": t.get("prompt_n"),
-    "predicted_n": t.get("predicted_n"),
-    "prompt_tps": round(float(t.get("prompt_per_second") or 0.0), 2),
-    "decode_tps": round(float(t.get("predicted_per_second") or 0.0), 2),
-}))
+def ask():
+    body = json.dumps({"prompt": prompt, "n_predict": 64, "temperature": 0,
+                       "seed": 777, "n_probs": 5, "stream": False, "id_slot": 0,
+                       "cache_prompt": False, "ignore_eos": True}).encode()
+    req = urllib.request.Request(base + "/completion", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        return json.loads(r.read())
+repeats = []
+for _ in range(2):
+    d = ask()
+    t = d.get("timings") or {}
+    try:
+        trace = pm.extract_trace(d)
+        trace_error = None
+    except ValueError as exc:
+        trace = None
+        trace_error = str(exc)
+    repeats.append({
+        "content": d.get("content", ""),
+        "sha": hashlib.sha256((d.get("content") or "").encode()).hexdigest()[:16],
+        "prompt_n": int(t.get("prompt_n") or 0),
+        "predicted_n": int(t.get("predicted_n") or 0),
+        "prompt_tps": round(float(t.get("prompt_per_second") or 0.0), 2),
+        "decode_tps": round(float(t.get("predicted_per_second") or 0.0), 2),
+        "trace": trace,
+        "trace_error": trace_error,
+    })
+print(json.dumps(repeats))
 PY
 )"
     kill "$(cat "$PIDFILE")" 2>/dev/null || true
@@ -103,13 +122,15 @@ PY
     python3 - "$OUT_JSON" "$name" "$raw" "$log" <<'PY'
 import json, sys
 out_path, name, raw, log = sys.argv[1:5]
-doc = json.loads(raw)
-doc["arm"] = name
-doc["log"] = log
+repeats = json.loads(raw)
+doc = {"arm": name, "log": log, "repeats": repeats,
+       "prompt_tps": round(sum(r["prompt_tps"] for r in repeats) / len(repeats), 2),
+       "decode_tps": round(sum(r["decode_tps"] for r in repeats) / len(repeats), 2),
+       "content": repeats[0]["content"], "sha": repeats[0]["sha"]}
 with open(out_path, "a") as f:
     f.write(json.dumps(doc) + "\n")
-print(name, doc["sha"], "prompt_n", doc["prompt_n"], "predicted_n", doc["predicted_n"],
-      "prompt_tps", doc["prompt_tps"], "decode_tps", doc["decode_tps"])
+print(name, doc["sha"], "prompt_n", repeats[0]["prompt_n"], "predicted_n", repeats[0]["predicted_n"],
+      "prompt_tps", doc["prompt_tps"], "decode_tps", doc["decode_tps"], flush=True)
 PY
 }
 
@@ -118,18 +139,53 @@ run_arm baseline
 run_arm ngram_simple --spec-type ngram-simple
 run_arm ngram_mod --spec-type ngram-mod
 
-python3 - "$OUT_JSON" <<'PY'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-base = rows[0]
-print("\narm            sha               match   prompt_tps decode_tps")
-for r in rows:
-    same = r["content"] == base["content"]
-    print(f"{r['arm']:14s} {r['sha']:16s} {'OK' if same else 'DIFF':7s} "
-          f"{r['prompt_tps']:10.2f} {r['decode_tps']:10.2f}")
-diffs = [r["arm"] for r in rows[1:] if r["content"] != base["content"]]
-if diffs:
-    raise SystemExit("FAIL: speculative parity differs for: " + ", ".join(diffs))
-print("PASS: test-speculative-spike parity (no downloads/profile changes)")
+python3 - "$ROOT" "$OUT_JSON" "$MIN_GAIN" <<'PY'
+import json, sys, os
+root, path, gain_s = sys.argv[1:4]
+min_gain = float(gain_s)
+sys.path.insert(0, os.path.join(root, "scripts"))
+import parity_metrics as pm
+rows = [json.loads(line) for line in open(path) if line.strip()]
+by_arm = {row["arm"]: row for row in rows}
+base = by_arm["baseline"]
+missing_errors = {arm: row["repeats"][0].get("trace_error") for arm, row in by_arm.items()
+                  if any(r.get("trace_error") or not r.get("trace") for r in row["repeats"])}
+if missing_errors:
+    print("FAIL CLOSED: incomplete logprob traces:")
+    for arm, err in missing_errors.items():
+        print(f"  {arm}: {err}")
+for arm, row in by_arm.items():
+    reps = row["repeats"]
+    if any(r.get("trace_error") or not r.get("trace") for r in reps):
+        continue
+    if len(reps) != 2 or not pm.same_path_equal(reps[0]["trace"], reps[1]["trace"]):
+        raise SystemExit(f"FAIL: same-path repeat mismatch in arm {arm}")
+    if not pm.semantic_check("contains", row["content"], "quick brown fox"):
+        raise SystemExit(f"FAIL: semantic check failed in arm {arm}: {row['content']!r}")
+print("same-path repeatability + semantics: OK for complete-trace arms")
+base_ok = pm.semantic_check("contains", base["content"], "quick brown fox")
+failed = bool(missing_errors)
+for arm in ("ngram_simple", "ngram_mod"):
+    row = by_arm[arm]
+    gain = row["decode_tps"] / base["decode_tps"] if base["decode_tps"] > 0 else 0.0
+    sem = pm.semantic_check("contains", row["content"], "quick brown fox")
+    if any(r.get("trace_error") or not r.get("trace") for r in row["repeats"]):
+        print(f"{arm:14s} trace_error semantic={sem} decode_tps={row['decode_tps']} gain={gain:.3f} "
+              f"content_match={row['content'] == base['content']}")
+        print(f"REJECT: {arm} lacks complete target top-logprob traces (fail closed)")
+        failed = True
+        continue
+    verdict = pm.compare_traces(base["repeats"][0]["trace"], row["repeats"][0]["trace"])
+    ok = pm.verdict_passes(verdict, [base_ok, sem])
+    detail = {k: v for k, v in verdict.items() if k != "status"}
+    print(f"{arm:14s} {verdict['status']:8s} semantic={sem} parity_ok={ok} "
+          f"decode_tps={row['decode_tps']} gain={gain:.3f} detail={detail}")
+    if arm == "ngram_simple":
+        if not ok or gain < min_gain:
+            print(f"REJECT: ngram_simple requires parity_ok and gain >= {min_gain}")
+            failed = True
+if failed:
+    raise SystemExit("FAIL: speculative spike acceptance bar not met")
+print("PASS: test-speculative-spike tolerance/semantic + ngram_simple gain bar")
 PY
 echo "PASS: test-speculative-spike (result: $OUT_JSON)"

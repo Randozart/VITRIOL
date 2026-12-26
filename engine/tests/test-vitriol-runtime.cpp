@@ -9,46 +9,56 @@ using vitriol_runtime::Knobs;
 using vitriol_runtime::ManifestInput;
 
 static int failures = 0;
-#define CHECK(cond) do { if (!(cond)) { std::cerr << "FAIL line " << __LINE__ << ": " #cond "\n"; ++failures; } } while (0)
+#define CHECK(cond)                                                   \
+    do {                                                              \
+        if (!(cond)) {                                                \
+            std::cerr << "FAIL line " << __LINE__ << ": " #cond "\n"; \
+            ++failures;                                               \
+        }                                                             \
+    } while (0)
 
 static ManifestInput valid_input() {
     ManifestInput in;
-    in.build_info = "b1-test";
-    in.model_file = "/models/secret-dir/model.gguf";
-    in.model_desc = "test model";
-    in.model_ftype = "Q4_0";
-    in.model_n_ctx_train = 8192;
-    in.model_n_embd_inp = 2048;
-    in.model_n_params = 123;
-    in.model_size = 456;
-    in.n_ctx = 368640;
-    in.n_parallel = 2;
-    in.slot_window = 184320;
-    in.kv_unified = true;
+    in.build_info          = "b1-test";
+    in.model_file          = "/models/secret-dir/model.gguf";
+    in.model_desc          = "test model";
+    in.model_ftype         = "Q4_0";
+    in.model_n_ctx_train   = 8192;
+    in.model_n_embd_inp    = 2048;
+    in.model_n_params      = 123;
+    in.model_size          = 456;
+    in.n_ctx               = 368640;
+    in.n_parallel          = 2;
+    in.slot_window         = 184320;
+    in.kv_unified          = true;
     in.kv_unified_per_slot = 184320;
-    in.cache_type_k = "q4_0";
-    in.cache_type_v = "q4_0";
-    in.flash_attn = true;
-    in.n_ubatch = 256;
-    in.n_ctx_checkpoints = 8;
+    in.cache_type_k        = "q4_0";
+    in.cache_type_v        = "q4_0";
+    in.flash_attn          = true;
+    in.n_ubatch            = 256;
+    in.n_ctx_checkpoints   = 8;
     in.checkpoint_min_step = 8192;
-    in.cache_ram_mib = 2048;
-    in.split = json{
-        { "n_phys_layers", 24 },
-        { "devices", json::array({ json{
-            { "device", 0 }, { "sm_cap_requested", 0.65 }, { "sm_cap_effective", 0.65 },
-            { "sm_cap_applied", true }, { "sm_cap_target_sms", 18 }, { "sm_cap_total_sms", 28 },
-        } }) },
+    in.cache_ram_mib       = 2048;
+    in.split               = json{
+        { "n_phys_layers", 24                 },
+        { "devices",       json::array({ json{
+                         { "device", 0 },
+                         { "sm_cap_requested", 0.65 },
+                         { "sm_cap_effective", 0.65 },
+                         { "sm_cap_applied", true },
+                         { "sm_cap_target_sms", 18 },
+                         { "sm_cap_total_sms", 28 },
+                     } }) },
     };
     in.pipeline_enabled = false;
-    in.pipeline_reason = "single_device";
+    in.pipeline_reason  = "single_device";
     return in;
 }
 
 int main() {
-    Knobs k;
+    Knobs         k;
     ManifestInput in = valid_input();
-    const json m = vitriol_runtime::runtime_manifest(in, k);
+    const json    m  = vitriol_runtime::runtime_manifest(in, k);
     CHECK(m["schema"] == 1);
     CHECK(m["ok"] == true);
     CHECK(m["model"]["file"] == "model.gguf");
@@ -66,6 +76,7 @@ int main() {
     CHECK(m["pipeline"]["enabled"] == false);
     CHECK(m["pipeline"]["reason"] == "single_device");
     CHECK(m["runtime"]["prefill_chunk_when_decode"] == 0);
+    CHECK(m["runtime"]["prefill_iter_target_ms"] == 0);
     CHECK(m["runtime"]["perf_trace"] == false);
 
     // Stage 3 helper: default off, cap only when another slot decodes.
@@ -75,6 +86,18 @@ int main() {
     CHECK(vitriol_runtime::prefill_quantum(64, true, 128) == 64);
     CHECK(vitriol_runtime::prefill_quantum(256, true, 1) == 1);
     CHECK(vitriol_runtime::prefill_quantum(0, true, 64) == 0);
+
+    // Adaptive completion-timed helper: disabled/no-decode unchanged; seed 32;
+    // shrink > target; grow only in the >=10% slack band; cap respected.
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, false, 120, 200000, 32, 0) == 256);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, true, 0, 200000, 32, 0) == 256);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, true, 120, 0, 0, 0) == 32);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, true, 120, 200000, 32, 0) == 19);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, true, 120, 100000, 32, 0) == 40);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, true, 120, 115000, 32, 0) == 32);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(256, true, 120, 100000, 32, 16) == 16);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(64, true, 120, 200000, 32, 128) == 19);
+    CHECK(vitriol_runtime::adaptive_prefill_chunk(0, true, 120, 100000, 32, 0) == 0);
 
     // Env parsing contract (shared knob, default off, invalid reported).
     unsetenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE");
@@ -87,6 +110,16 @@ int main() {
     CHECK(Knobs::from_env().prefill_chunk_when_decode_invalid == "-5");
     unsetenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE");
 
+    unsetenv("VITRIOL_PREFILL_ITER_TARGET_MS");
+    CHECK(Knobs::from_env().prefill_iter_target_ms == 0);
+    setenv("VITRIOL_PREFILL_ITER_TARGET_MS", "200", 1);
+    CHECK(Knobs::from_env().prefill_iter_target_ms == 200);
+    CHECK(Knobs::from_env().prefill_iter_target_ms_invalid.empty());
+    setenv("VITRIOL_PREFILL_ITER_TARGET_MS", "60001", 1);
+    CHECK(Knobs::from_env().prefill_iter_target_ms == 0);
+    CHECK(Knobs::from_env().prefill_iter_target_ms_invalid == "60001");
+    unsetenv("VITRIOL_PREFILL_ITER_TARGET_MS");
+
     unsetenv("VITRIOL_PERF_TRACE");
     CHECK(Knobs::from_env().perf_trace == false);
     setenv("VITRIOL_PERF_TRACE", "1", 1);
@@ -95,31 +128,47 @@ int main() {
     CHECK(Knobs::from_env().perf_trace == false);
     unsetenv("VITRIOL_PERF_TRACE");
 
-    in.n_ctx = 100000;  // < 2 * 184320
-    k.ckpt_ring_max_mib = 0;
-    k.responses_namespace_budget_bytes = 128 * 1024 * 1024;
+    in.n_ctx                                 = 100000;  // < 2 * 184320
+    k.ckpt_ring_max_mib                      = 0;
+    k.responses_namespace_budget_bytes       = 128 * 1024 * 1024;
     in.split["devices"][0]["sm_cap_applied"] = false;
-    const json bad = vitriol_runtime::runtime_manifest(in, k);
+    const json bad                           = vitriol_runtime::runtime_manifest(in, k);
     CHECK(bad["ok"] == false);
     bool saw_pool = false, saw_ring = false, saw_ns = false, saw_cap = false;
     for (const auto & c : bad["checks"]) {
         const std::string id = c["id"].get<std::string>();
-        if (id == "pool_cells" && c["ok"] == false) saw_pool = true;
-        if (id == "ckpt_ring" && c["ok"] == false) saw_ring = true;
-        if (id == "namespace_budget" && c["ok"] == false) saw_ns = true;
-        if (id == "sm_cap" && c["ok"] == false) saw_cap = true;
+        if (id == "pool_cells" && c["ok"] == false) {
+            saw_pool = true;
+        }
+        if (id == "ckpt_ring" && c["ok"] == false) {
+            saw_ring = true;
+        }
+        if (id == "namespace_budget" && c["ok"] == false) {
+            saw_ns = true;
+        }
+        if (id == "sm_cap" && c["ok"] == false) {
+            saw_cap = true;
+        }
     }
     CHECK(saw_pool && saw_ring && saw_ns && saw_cap);
-    k.prefill_chunk_when_decode = 64;
+    k.prefill_chunk_when_decode         = 64;
     k.prefill_chunk_when_decode_invalid = "bad";
-    k.perf_trace = true;
-    const json bad_knob = vitriol_runtime::runtime_manifest(valid_input(), k);
+    k.prefill_iter_target_ms            = 200;
+    k.prefill_iter_target_ms_invalid    = "bad";
+    k.perf_trace                        = true;
+    const json bad_knob                 = vitriol_runtime::runtime_manifest(valid_input(), k);
     CHECK(bad_knob["runtime"]["perf_trace"] == true);
-    bool saw_knob = false;
+    bool saw_knob = false, saw_target = false;
     for (const auto & c : bad_knob["checks"]) {
-        if (c["id"] == "prefill_chunk_when_decode_env" && c["ok"] == false) saw_knob = true;
+        if (c["id"] == "prefill_chunk_when_decode_env" && c["ok"] == false) {
+            saw_knob = true;
+        }
+        if (c["id"] == "prefill_iter_target_ms_env" && c["ok"] == false) {
+            saw_target = true;
+        }
     }
     CHECK(saw_knob);
+    CHECK(saw_target);
 
     if (failures) {
         std::cerr << failures << " failure(s)\n";

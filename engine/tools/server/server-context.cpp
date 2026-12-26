@@ -3617,14 +3617,16 @@ struct server_context_impl {
     }
 
     // @ngxson : for debugging only
-    int64_t t_pre_decode  = 0;
-    int64_t t_decode      = 0;
-    int64_t t_post_decode = 0;
-    int64_t t_sampl       = 0;
-    int64_t n_pre_decode  = 0;
-    int64_t n_decode      = 0;
-    int64_t n_post_decode = 0;
-    int64_t n_sampl       = 0;
+    int64_t  t_pre_decode          = 0;
+    int64_t  t_decode              = 0;
+    int64_t  t_post_decode         = 0;
+    int64_t  t_sampl               = 0;
+    int64_t  n_pre_decode          = 0;
+    int64_t  n_decode              = 0;
+    int64_t  n_post_decode         = 0;
+    int64_t  n_sampl               = 0;
+    uint64_t adaptive_last_iter_us = 0;
+    uint32_t adaptive_last_chunk   = 0;
 // #define DEBUG_TIMINGS
 #ifdef DEBUG_TIMINGS
     struct scoped_timer {
@@ -3721,10 +3723,12 @@ struct server_context_impl {
             llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
         }
 
-        llama_batch batch_view;
-        int32_t     off_next   = 0;
-        int32_t     n_batch    = llama_n_batch(ctx_tgt);
-        const bool  perf_trace = vitriol_runtime::process_knobs().perf_trace;
+        llama_batch   batch_view;
+        int32_t       off_next       = 0;
+        int32_t       n_batch        = llama_n_batch(ctx_tgt);
+        const bool    perf_trace     = vitriol_runtime::process_knobs().perf_trace;
+        const bool    adaptive_trace = vitriol_runtime::process_knobs().prefill_iter_target_ms > 0;
+        const int64_t adaptive_t0    = adaptive_trace && batch.size() > 0 ? ggml_time_us() : 0;
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens        = std::min(n_batch, batch.size() - off);
             const int64_t perf_t0         = perf_trace ? ggml_time_us() : 0;
@@ -3776,6 +3780,9 @@ struct server_context_impl {
                 abort_all_slots("post_decode() failed: " + std::string(e.what()));
                 break;  // stop any further processing
             }
+        }
+        if (adaptive_t0 > 0) {
+            adaptive_last_iter_us = (uint64_t) (ggml_time_us() - adaptive_t0);
         }
     }
 
@@ -4001,8 +4008,24 @@ struct server_context_impl {
         int32_t    n_ubatch          = llama_n_ubatch(ctx_tgt);
         const bool has_decoding_slot = std::any_of(
             slots.begin(), slots.end(), [](const server_slot & s) { return s.state == SLOT_STATE_GENERATING; });
-        const uint32_t prefill_chunk = vitriol_runtime::prefill_quantum(
-            n_ubatch, has_decoding_slot, vitriol_runtime::process_knobs().prefill_chunk_when_decode);
+        const auto & rt_knobs = vitriol_runtime::process_knobs();
+        uint32_t     prefill_chunk =
+            vitriol_runtime::prefill_quantum(n_ubatch, has_decoding_slot, rt_knobs.prefill_chunk_when_decode);
+        if (rt_knobs.prefill_iter_target_ms > 0) {
+            if (has_decoding_slot) {
+                const uint32_t ub = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
+                const uint32_t max_chunk =
+                    rt_knobs.prefill_chunk_when_decode > 0 ? std::min(ub, rt_knobs.prefill_chunk_when_decode) : ub;
+                prefill_chunk =
+                    vitriol_runtime::adaptive_prefill_chunk(n_ubatch, true, rt_knobs.prefill_iter_target_ms,
+                                                            adaptive_last_iter_us, adaptive_last_chunk, max_chunk);
+                adaptive_last_chunk = prefill_chunk;
+            } else {
+                prefill_chunk         = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
+                adaptive_last_iter_us = 0;
+                adaptive_last_chunk   = 0;
+            }
+        }
 
         auto & alora_scale       = batch.alora_scale;
         auto & alora_disabled_id = batch.alora_disabled_id;

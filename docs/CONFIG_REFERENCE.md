@@ -148,6 +148,21 @@ non-zero, the launcher exports `VITRIOL_PREFILL_CHUNK_WHEN_DECODE` and appends
 argv/env/fingerprint unchanged. A changed value takes effect on engine
 restart. This allows e.g. GPU0 only to opt in while GPU1 keeps full prefill.
 
+Adaptive completion-timed variant: `[server] prefill_iter_target_ms = 0`
+(integer `0..60000` ms; env `VITRIOL_PREFILL_ITER_TARGET_MS`; `0`/unset = off).
+When non-zero, the server uses actual completed iteration time (`decode` +
+`post_decode`) to size the next prefill chunk via
+`vitriol_runtime::adaptive_prefill_chunk(...)`: shrink proportionally when the
+last iteration exceeded the target, grow by 25% when at least 10% under target,
+seed at 32 tokens, clamp to `[1, prefill_chunk_when_decode or n_ubatch]`, and
+return full `n_ubatch` with reset state when no slot is generating. The launcher
+exports `VITRIOL_PREFILL_ITER_TARGET_MS` and appends `pqa=<value>` only when
+non-zero; invalid values are rejected and `/runtime` reports
+`runtime.prefill_iter_target_ms` plus the `prefill_iter_target_ms_env` check.
+This is a scratch-gated, default-off control (see plan
+`.opencode/plans/2026-12-26-2043-prefill-decode-controller-plan.md`); it does not
+change the fixed `prefill_chunk_when_decode` contract.
+
 ## Scratch profiling trace: `VITRIOL_PERF_TRACE` (default: off / `0`)
 
 `VITRIOL_PERF_TRACE=1` emits opt-in aggregate timing lines for scratch

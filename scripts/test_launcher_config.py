@@ -18,6 +18,7 @@ def write_config(
     *,
     model_name="model.gguf",
     spec_type: str | None = None,
+    iter_target: str | None = None,
 ) -> None:
     cfgdir = home / ".vitriol"
     cfgdir.mkdir(parents=True, exist_ok=True)
@@ -38,6 +39,8 @@ def write_config(
     ]
     if value is not None:
         lines.append(f"prefill_chunk_when_decode = {value}")
+    if iter_target is not None:
+        lines.append(f"prefill_iter_target_ms = {iter_target}")
     lines += ["[kv]", "quant_mode = q4_0", "quant_mode_v = q4_0", "ubatch_size = 256"]
     if spec_type is not None:
         lines += ["[spec]", f"type = {spec_type}", "draft_n_max = 0"]
@@ -48,6 +51,7 @@ def dry_run(home: pathlib.Path) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["HOME"] = str(home)
     env.pop("VITRIOL_PREFILL_CHUNK_WHEN_DECODE", None)
+    env.pop("VITRIOL_PREFILL_ITER_TARGET_MS", None)
     return subprocess.run(
         [str(LAUNCHER), "serve", "--dry-run"],
         cwd=ROOT,
@@ -117,6 +121,36 @@ class LauncherPrefillQuantumConfigTests(unittest.TestCase):
         body = LAUNCHER.read_text()
         self.assertIn('export VITRIOL_PREFILL_CHUNK_WHEN_DECODE="$raw"', body)
         self.assertIn("unset VITRIOL_PREFILL_CHUNK_WHEN_DECODE", body)
+
+    def test_launcher_adaptive_target_parse_and_fingerprint(self):
+        write_config(self.tmp, "32", iter_target="200")
+        proc = dry_run(self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("pq=32", proc.stdout)
+        self.assertIn("pqa=200", proc.stdout)
+
+    def test_launcher_adaptive_target_zero_no_fingerprint_delta(self):
+        write_config(self.tmp, "32", iter_target="0")
+        proc = dry_run(self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("pqa=", proc.stdout)
+        write_config(self.tmp, "32", iter_target=None)
+        proc_default = dry_run(self.tmp)
+        self.assertEqual(proc_default.returncode, 0, proc_default.stderr)
+        self.assertNotIn("pqa=", proc_default.stdout)
+
+    def test_launcher_adaptive_target_rejects_invalid(self):
+        for value in ("-1", "abc", "60001"):
+            with self.subTest(value=value):
+                write_config(self.tmp, "32", iter_target=value)
+                proc = dry_run(self.tmp)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("prefill_iter_target_ms", proc.stderr)
+
+    def test_launcher_adaptive_target_env_contract_static(self):
+        body = LAUNCHER.read_text()
+        self.assertIn('export VITRIOL_PREFILL_ITER_TARGET_MS="$raw_target"', body)
+        self.assertIn("unset VITRIOL_PREFILL_ITER_TARGET_MS", body)
 
 
 if __name__ == "__main__":

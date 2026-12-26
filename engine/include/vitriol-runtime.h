@@ -35,11 +35,15 @@ struct Knobs {
     int                   kv_disk_trim_x = 12;
     std::string           kv_disk_trim_x_invalid;
     /// VITRIOL_PIPELINE_PARALLEL (default on; "0" disables split pipeline).
-    bool                  pipeline_parallel = true;
+    bool                  pipeline_parallel         = true;
     /// VITRIOL_PREFILL_CHUNK_WHEN_DECODE (0/unset = off; >0 caps a prefilling
     /// slot's tokens per iteration while another slot is generating).
     uint32_t              prefill_chunk_when_decode = 0;
     std::string           prefill_chunk_when_decode_invalid;
+    /// VITRIOL_PREFILL_ITER_TARGET_MS (0/unset = off; >0 enables
+    /// completion-timed adaptive prefill chunking while a decode slot runs).
+    uint32_t              prefill_iter_target_ms = 0;
+    std::string           prefill_iter_target_ms_invalid;
     /// VITRIOL_PERF_TRACE (default off; nonzero emits aggregate phase timing
     /// lines for scratch profiles only).
     bool                  perf_trace = false;
@@ -115,6 +119,20 @@ struct Knobs {
                 }
             }
         }
+        if (const char * e = std::getenv("VITRIOL_PREFILL_ITER_TARGET_MS")) {
+            if (e[0] != '\0') {
+                try {
+                    const long long parsed = std::stoll(e);
+                    if (parsed >= 0 && parsed <= 60000) {
+                        k.prefill_iter_target_ms = (uint32_t) parsed;
+                    } else {
+                        k.prefill_iter_target_ms_invalid = e;
+                    }
+                } catch (...) {
+                    k.prefill_iter_target_ms_invalid = e;
+                }
+            }
+        }
         if (const char * e = std::getenv("VITRIOL_PERF_TRACE")) {
             k.perf_trace = e[0] != '\0' && std::atoi(e) != 0;
         }
@@ -133,6 +151,47 @@ inline uint32_t prefill_quantum(int32_t n_ubatch, bool has_decoding_slot, uint32
         return ub;
     }
     return std::min(ub, knob);
+}
+
+/// Completion-timed adaptive prefill chunk selection (pure, deterministic).
+///
+/// Disabled target or no decoding slot: unchanged full n_ubatch. max_chunk 0
+/// means cap at n_ubatch (legacy fixed knob absent). While decoding, shrink
+/// proportionally when the completed iteration exceeded target, grow by 25%
+/// when it is at least 10% under target, and always leave at least 1 prefill
+/// token so a continuous decode stream cannot starve prefill.
+inline uint32_t adaptive_prefill_chunk(int32_t  n_ubatch,
+                                       bool     has_decoding_slot,
+                                       uint32_t target_ms,
+                                       uint64_t measured_iter_us,
+                                       uint32_t prev_chunk,
+                                       uint32_t max_chunk) {
+    if (n_ubatch <= 0) {
+        return 0;
+    }
+    const uint32_t ub  = (uint32_t) n_ubatch;
+    const uint32_t cap = max_chunk == 0 || max_chunk > ub ? ub : max_chunk;
+    if (!has_decoding_slot || target_ms == 0) {
+        return ub;
+    }
+    if (cap == 0) {
+        return 0;
+    }
+    if (measured_iter_us == 0 || prev_chunk == 0) {
+        return std::min(cap, std::min(ub, 32u));
+    }
+    const uint64_t target_us = (uint64_t) target_ms * 1000ULL;
+    const uint32_t cur       = std::min(prev_chunk, cap);
+    if (measured_iter_us > target_us) {
+        const uint64_t scaled = (uint64_t) cur * target_us / measured_iter_us;
+        const uint32_t next   = (uint32_t) std::min<uint64_t>(cap, scaled);
+        return std::max(1u, next);
+    }
+    if (measured_iter_us * 10ULL <= target_us * 9ULL) {
+        const uint32_t inc = std::max(1u, cur / 4u);
+        return std::min(cap, cur + inc);
+    }
+    return cur;
 }
 
 /// Process-wide snapshot of the critical runtime knobs (read once).

@@ -11,6 +11,8 @@ import {
   nextUtcMidnightMs,
   normalizeGeminiModels,
   normalizeGroqModels,
+  normalizeLocalWaitMs,
+  MAX_LOCAL_WAIT_MS,
   normalizeOpenRouterModels,
   parseDurationMs,
   parseModelId,
@@ -187,6 +189,19 @@ describe("request fit helpers", () => {
       contextFits({ contextWindow: 100000 }, estimateTokens({ input: "hi" })),
     ).toBe(true);
     expect(contextFits({ contextWindow: 0 }, 999999)).toBe(true);
+  });
+});
+
+describe("bounded local wait config", () => {
+  it("test_local_wait_bounds_and_abort", () => {
+    expect(normalizeLocalWaitMs(undefined)).toBe(0);
+    expect(normalizeLocalWaitMs(0)).toBe(0);
+    expect(normalizeLocalWaitMs("500")).toBe(500);
+    expect(MAX_LOCAL_WAIT_MS).toBe(5000);
+    expect(normalizeLocalWaitMs(5000)).toBe(5000);
+    for (const bad of [-1, 5001, 1.5, "abc", "x"]) {
+      expect(() => normalizeLocalWaitMs(bad)).toThrow(RangeError);
+    }
   });
 });
 

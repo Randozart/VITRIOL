@@ -1505,6 +1505,9 @@ class RouterState:
             free_slots = sum(
                 1 for v in healthy for s in v.slots if not s.get("is_processing")
             )
+            busy_slots = sum(
+                1 for v in healthy for s in v.slots if s.get("is_processing")
+            )
             local_down = not healthy
             affinity = False
             if key:
@@ -1530,6 +1533,7 @@ class RouterState:
                 "reason": reason,
                 "affinity": affinity,
                 "free_slots": free_slots,
+                "busy_slots": busy_slots,
                 "total_slots": all_slots,
                 "local_down": local_down,
                 "session_ref": session_ref,

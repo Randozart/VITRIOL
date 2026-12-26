@@ -30,6 +30,7 @@ import {
   isScopeCooling,
   modelKey,
   normalizeGeminiModels,
+  normalizeLocalWaitMs,
   normalizeGroqModels,
   normalizeOpenRouterModels,
   parseModelId,
@@ -69,6 +70,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   auth_cooldown_ms: 3_600_000,
   credit_cooldown_ms: 21_600_000,
   sticky_ttl_ms: 15 * 60_000,
+  local_wait_ms: 0,
   max_body_bytes: 32 * 1024 * 1024,
   cache_file: join(
     homedir(),
@@ -146,6 +148,7 @@ export function loadConfig(path, rawOverride = null) {
       raw.providers?.[provider],
     );
   }
+  config.local_wait_ms = normalizeLocalWaitMs(config.local_wait_ms);
   if (Array.isArray(raw.provider_priority)) {
     config.provider_priority = raw.provider_priority.filter((p) =>
       SUPPORTED_FREE_PROVIDERS.includes(p),
@@ -600,10 +603,10 @@ export function createOverflowProxy({
     });
   }
 
-  async function previewLocal(body, headers) {
+  async function previewLocal(body, headers, timeoutMs = cfg.preview_timeout_ms) {
     const url = `${cfg.local_router_url.replace(/\/+$/, "")}/route/preview`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), cfg.preview_timeout_ms);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetchImpl(url, {
         method: "POST",
@@ -620,6 +623,31 @@ export function createOverflowProxy({
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function waitForLocalSlot(req, res, body, headers, initialPreview) {
+    const deadline = now() + cfg.local_wait_ms;
+    let last = initialPreview;
+    while (now() < deadline) {
+      if (res.destroyed || res.writableEnded) return last;
+      const remaining = deadline - now();
+      const step = Math.max(1, Math.min(50, remaining));
+      await new Promise((resolve) => setTimeout(resolve, step));
+      if (res.destroyed || res.writableEnded) return last;
+      const timeout = Math.min(
+        cfg.preview_timeout_ms,
+        Math.max(1, deadline - now()),
+      );
+      const next = await previewLocal(body, headers, timeout);
+      if (!next) return last;
+      last = next;
+      if (next.route === "local" && next.local_down !== true) return next;
+      if (next.route === "overflow" && next.reason === "all_slots_busy") {
+        continue;
+      }
+      return next;
+    }
+    return last;
   }
 
   async function fetchWithFirstByteTimeout(url, { body, headers }) {
@@ -968,7 +996,7 @@ export function createOverflowProxy({
 
     if (modelInfo.kind === "local") {
       state.stats.local_routed += 1;
-      const preview = await previewLocal(bodyObj, req.headers);
+      let preview = await previewLocal(bodyObj, req.headers);
       if (!preview) {
         // Preview unavailable: fail safe to local, never surprise-spill.
         const local = await forwardLocal(req, res, bodyObj, headers);
@@ -1012,6 +1040,22 @@ export function createOverflowProxy({
           ),
         );
         return;
+      }
+      if (
+        preview.route === "overflow" &&
+        preview.reason === "all_slots_busy" &&
+        privacy !== "local-only" &&
+        cfg.local_wait_ms > 0
+      ) {
+        const waited = await waitForLocalSlot(
+          req,
+          res,
+          bodyObj,
+          req.headers,
+          preview,
+        );
+        if (res.destroyed || res.writableEnded) return;
+        if (waited) preview = waited;
       }
       if (preview.route === "local" && preview.local_down !== true) {
         const local = await forwardLocal(req, res, bodyObj, headers);
@@ -1187,6 +1231,7 @@ export function createOverflowProxy({
           service: "caduceus-overflow",
           local_router_url: cfg.local_router_url,
           local_alias: cfg.local_alias,
+          local_wait_ms: cfg.local_wait_ms,
           providers: Object.fromEntries(
             SUPPORTED_FREE_PROVIDERS.map((p) => [
               p,

@@ -1059,6 +1059,30 @@ class RouterStatePolicyTests(unittest.TestCase):
     def test_route_preview_no_state_write(self):
         self.test_route_preview_reports_local_free_slot_without_mutation()
 
+    def test_route_preview_additive_fields_no_mutation(self):
+        state = self._state()
+        before = (
+            dict(state.affinity),
+            dict(state.placements),
+            dict(state.leases),
+            list(state.decisions),
+        )
+        free = state.preview_route("brand-new", 100, None)
+        self.assertEqual((free["busy_slots"], free["free_slots"]), (0, 4))
+        for slots in state.slots.values():
+            for slot in slots:
+                slot["is_processing"] = True
+        busy = state.preview_route("brand-new", 100, None)
+        self.assertEqual(busy["busy_slots"], 4)
+        self.assertEqual(busy["free_slots"], 0)
+        after = (
+            dict(state.affinity),
+            dict(state.placements),
+            dict(state.leases),
+            list(state.decisions),
+        )
+        self.assertEqual(before, after)
+
     def test_route_preview_respects_leases(self):
         state = self._state()
         first = state.route_completion("leased", 100, None)

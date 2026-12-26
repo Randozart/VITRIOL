@@ -14,6 +14,7 @@
   "auth_cooldown_ms": 3600000,
   "credit_cooldown_ms": 21600000,
   "sticky_ttl_ms": 900000,
+  "local_wait_ms": 0,
   "auto_discover": true,
   "provider_priority": ["openrouter", "groq", "gemini"],
   "providers": {

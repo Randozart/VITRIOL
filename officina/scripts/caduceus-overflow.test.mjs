@@ -120,7 +120,7 @@ const GROQ_MODELS = {
   ],
 };
 
-async function makeEnv() {
+async function makeEnv(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), "caduceus-overflow-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const local = await startFake(async ({ req, res, entry }) => {
@@ -215,7 +215,11 @@ async function makeEnv() {
       gemini: { enabled: false, accounts: [] },
     },
   };
-  const proxy = createOverflowProxy({ config, env, appendLog: null });
+  const proxy = createOverflowProxy({
+    config: { ...config, ...overrides },
+    env,
+    appendLog: null,
+  });
   await proxy.refreshAll();
   await new Promise((resolve) => proxy.server.listen(0, "127.0.0.1", resolve));
   cleanups.push(() => proxy.close());
@@ -285,6 +289,146 @@ describe("Caduceus overflow proxy", () => {
       "Bearer or-secret-key-12345",
     );
     expect(ctx.local.chats()).toHaveLength(0);
+  });
+
+  it("test_local_wait_disabled_by_default_behavior_unchanged", async () => {
+    const ctx = await makeEnv();
+    let previews = 0;
+    ctx.local.setHandler(async ({ res, entry }) => {
+      if (entry.path === "/route/preview") {
+        previews += 1;
+        json(res, 200, {
+          route: "overflow",
+          reason: "all_slots_busy",
+          affinity: false,
+          free_slots: 0,
+          busy_slots: 4,
+          total_slots: 4,
+          local_down: false,
+          session_ref: "sess-busy",
+        });
+        return;
+      }
+      json(res, 200, {
+        choices: [{ message: { content: "ok from local" } }],
+      });
+    });
+    const out = await chat(ctx, {});
+    expect(out.status).toBe(200);
+    expect(out.text).toContain("ok from openrouter");
+    expect(previews).toBe(1);
+    expect(ctx.openrouter.chats()).toHaveLength(1);
+    expect(ctx.local.chats()).toHaveLength(0);
+  });
+
+  it("test_local_first_waits_for_free_local_slot_when_configured", async () => {
+    const ctx = await makeEnv({ local_wait_ms: 400 });
+    const busy = {
+      route: "overflow",
+      reason: "all_slots_busy",
+      affinity: false,
+      free_slots: 0,
+      busy_slots: 4,
+      total_slots: 4,
+      local_down: false,
+      session_ref: "sess-wait",
+    };
+    const local = {
+      route: "local",
+      reason: "free_slot",
+      affinity: false,
+      free_slots: 1,
+      busy_slots: 3,
+      total_slots: 4,
+      local_down: false,
+      session_ref: "sess-wait",
+    };
+    let previews = 0;
+    ctx.local.setHandler(async ({ res, entry }) => {
+      if (entry.path === "/route/preview") {
+        previews += 1;
+        json(res, 200, previews === 1 ? busy : local);
+        return;
+      }
+      json(res, 200, {
+        choices: [{ message: { content: "ok from local after wait" } }],
+      });
+    });
+    const out = await chat(ctx, {});
+    expect(out.status).toBe(200);
+    expect(out.text).toContain("ok from local after wait");
+    expect(previews).toBeGreaterThanOrEqual(2);
+    expect(ctx.local.chats()).toHaveLength(1);
+    expect(ctx.openrouter.chats()).toHaveLength(0);
+  });
+
+  it("test_local_wait_timeout_spills_to_cloud", async () => {
+    const ctx = await makeEnv({ local_wait_ms: 120 });
+    let previews = 0;
+    ctx.local.setHandler(async ({ res, entry }) => {
+      if (entry.path === "/route/preview") {
+        previews += 1;
+        json(res, 200, {
+          route: "overflow",
+          reason: "all_slots_busy",
+          affinity: false,
+          free_slots: 0,
+          busy_slots: 4,
+          total_slots: 4,
+          local_down: false,
+          session_ref: "sess-timeout",
+        });
+        return;
+      }
+      json(res, 200, {
+        choices: [{ message: { content: "ok from local fallback" } }],
+      });
+    });
+    const out = await chat(ctx, {});
+    expect(out.status).toBe(200);
+    expect(out.text).toContain("ok from openrouter");
+    expect(previews).toBeGreaterThanOrEqual(2);
+    expect(ctx.openrouter.chats()).toHaveLength(1);
+    expect(ctx.local.chats()).toHaveLength(0);
+  });
+
+  it("test_local_only_with_local_wait_never_spills", async () => {
+    const ctx = await makeEnv({ local_wait_ms: 400 });
+    let previews = 0;
+    ctx.local.setHandler(async ({ res, entry }) => {
+      if (entry.path === "/route/preview") {
+        previews += 1;
+        json(res, 200, {
+          route: "overflow",
+          reason: "all_slots_busy",
+          affinity: false,
+          free_slots: 0,
+          busy_slots: 4,
+          total_slots: 4,
+          local_down: false,
+          session_ref: "sess-private-wait",
+        });
+        return;
+      }
+      json(res, 200, {
+        choices: [{ message: { content: "ok local-only wait" } }],
+      });
+    });
+    const started = Date.now();
+    const out = await chat(ctx, {}, { "X-Caduceus-Privacy": "local-only" });
+    expect(out.status).toBe(200);
+    expect(out.text).toContain("ok local-only wait");
+    expect(previews).toBe(1);
+    expect(Date.now() - started).toBeLessThan(300);
+    expect(ctx.openrouter.chats()).toHaveLength(0);
+    expect(ctx.groq.chats()).toHaveLength(0);
+  });
+
+  it("local_wait_ms config bounds rejected", async () => {
+    const ctx = await makeEnv();
+    expect(() =>
+      createOverflowProxy({ config: { ...ctx.config, local_wait_ms: 5001 } }),
+    ).toThrow(RangeError);
   });
 
   it("test_local_first_routes_local_when_affinity_present", async () => {

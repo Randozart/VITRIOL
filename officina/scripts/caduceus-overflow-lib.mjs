@@ -17,6 +17,19 @@ export const PROVIDER_PRIORITY_DEFAULT = Object.freeze([
 ]);
 export const CONTEXT_RESERVE_TOKENS = 8192;
 export const DEFAULT_MAX_COOLDOWN_MS = 26 * 3600_000;
+export const MAX_LOCAL_WAIT_MS = 5000;
+
+/** Validate optional local_wait_ms (integer 0..MAX_LOCAL_WAIT_MS; default 0). */
+export function normalizeLocalWaitMs(value) {
+  if (value === undefined || value === null || value === "") return 0;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > MAX_LOCAL_WAIT_MS) {
+    throw new RangeError(
+      `local_wait_ms must be an integer 0..${MAX_LOCAL_WAIT_MS}`,
+    );
+  }
+  return n;
+}
 
 // ── model namespace ──────────────────────────────────────────────────────
 

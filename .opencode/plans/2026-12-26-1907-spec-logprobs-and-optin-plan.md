@@ -1,5 +1,18 @@
 # PLAN — Speculative logprobs, clean quantum gate, and opt-in activation (2026-12-26 19:07)
 
+Status: **EXECUTED / REPORTED (2026-12-26 20:30 CET)** — engine commit
+`4e78945`; report:
+`.opencode/plans/2026-12-26-2030-spec-logprobs-activation-report.md`.
+Outcome: speculative accepted-token probabilities fixed (pre/post sampling);
+`test-speculative-logprobs` PASS; clean quantum 0/32 PASS both cards; GPU1
+quantum 32 activated; GPU0 ngram-simple trial activated after GPU0 spike PASS
+(near_tie, +6.9%); GPU1 ngram-simple still rejected (parity delta .7736);
+ngram_mod rejected (repeat mismatch/slower). Implementation note: post-sampling
+greedy distributions collapse to 1 nonzero candidate by sampler design, so the
+post-sampling test asserts non-empty top list + chosen match (pre-sampling
+asserts length 5); replay-specific log line was not emitted at default
+verbosity, partial acceptance was exercised (33/50 accepted).
+
 Follow-up to: `.opencode/plans/2026-12-26-1815-tolerance-gate-report.md`.
 Operator confirmed scope on 2026-12-26 19:07 CEST:
 `PIPELINE: PLAN CONFIRMED`.

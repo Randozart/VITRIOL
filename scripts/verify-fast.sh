@@ -14,7 +14,7 @@ bash -n "$ROOT"/scripts/*.sh
 
 echo "== python syntax + unit tests =="
 python3 -m compileall -q "$ROOT/scripts" "$ROOT/tests" "$ROOT/libvitriol"
-python3 -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py scripts/test_router_contract.py scripts/test_sidecar_state.py
+python3 -m unittest scripts/test_vitriol_router.py scripts/test_split_plan.py scripts/test_router_contract.py scripts/test_sidecar_state.py scripts/test_launcher_config.py
 
 python3 scripts/check-vitriol-static.py
 

@@ -5,7 +5,13 @@
 # Refuses while production engines run. Scratch-only; no production calls.
 #
 # Usage: scripts/test-prefill-quantum.sh [values...] (default: 0 128 64 32)
-# Env: VITRIOL_TEST_DEVICE (default 1), VITRIOL_TEST_PORT (default 8386)
+# Env: VITRIOL_TEST_DEVICE (default 1), VITRIOL_TEST_PORT (default 8386),
+#      VITRIOL_TEST_SM_CAP (optional, e.g. 0.65),
+#      VITRIOL_TEST_VRAM_CELLS (default 0),
+#      VITRIOL_TEST_CACHE_RAM (default 512),
+#      VITRIOL_TEST_CACHE_IDLE (default on),
+#      VITRIOL_TEST_CTX (default 65536),
+#      VITRIOL_TEST_SLOT_CTX (default 32768)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,6 +19,15 @@ MODEL="${MODEL:-$HOME/Models/kintsugi-inkling2-mini/Kintsugi-Inkling-2-Mini-12G.
 PORT="${VITRIOL_TEST_PORT:-8386}"
 DEVICE="${VITRIOL_TEST_DEVICE:-1}"
 BIN="${VITRIOL_BIN:-$ROOT/engine/build/bin/vitriol-server}"
+SM_CAP="${VITRIOL_TEST_SM_CAP:-}"
+VRAM_CELLS="${VITRIOL_TEST_VRAM_CELLS:-0}"
+CACHE_RAM="${VITRIOL_TEST_CACHE_RAM:-512}"
+CACHE_IDLE="${VITRIOL_TEST_CACHE_IDLE:-on}"
+CTX="${VITRIOL_TEST_CTX:-65536}"
+SLOT_CTX="${VITRIOL_TEST_SLOT_CTX:-32768}"
+CACHE_FLAG="--cache-idle-slots"
+[[ "$CACHE_IDLE" == "off" ]] && CACHE_FLAG="--no-cache-idle-slots"
+if [[ -n "$SM_CAP" ]]; then export VITRIOL_GPU_SM_CAP="$SM_CAP"; else unset VITRIOL_GPU_SM_CAP; fi
 VALUES=("$@")
 if [[ ${#VALUES[@]} -eq 0 ]]; then VALUES=(0 128 64 32); fi
 
@@ -45,16 +60,16 @@ for VALUE in "${VALUES[@]}"; do
     LOG="/scratch/builds/dream-engine-logs/test-prefill-quantum-${VALUE}-$$.log"
     mkdir -p "$SAVE"
     env CUDA_VISIBLE_DEVICES="$DEVICE" \
-        VITRIOL_KV_VRAM_CELLS=0 \
+        VITRIOL_KV_VRAM_CELLS="$VRAM_CELLS" \
         VITRIOL_PREFILL_CHUNK_WHEN_DECODE="$VALUE" \
         LD_LIBRARY_PATH="$(dirname "$BIN")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        "$BIN" -m "$MODEL" -ngl 99 -c 65536 --host 127.0.0.1 --port "$PORT" \
-        --parallel 2 --kv-unified-per-slot 32768 --slot-save-path "$SAVE" \
-        --cache-ram 512 --slots --metrics --load-mode none -t 4 \
+        "$BIN" -m "$MODEL" -ngl 99 -c "$CTX" --host 127.0.0.1 --port "$PORT" \
+        --parallel 2 --kv-unified-per-slot "$SLOT_CTX" --slot-save-path "$SAVE" \
+        --cache-ram "$CACHE_RAM" --slots --metrics --load-mode none -t 4 \
         --cache-type-k q4_0 --cache-type-v q4_0 -fa on \
         --alias "Lapis Occultus" --reasoning off --no-reasoning-preserve \
         --checkpoint-min-step 8192 --ctx-checkpoints 1 --kv-unified \
-        --no-cache-idle-slots --ubatch-size 256 >"$LOG" 2>&1 &
+        "$CACHE_FLAG" --ubatch-size 256 >"$LOG" 2>&1 &
     PID=$!
     h=""
     for _ in $(seq 1 90); do

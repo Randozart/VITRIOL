@@ -42,6 +42,15 @@ payloads. `local-first` calls `POST /route/preview` on the VITRIOL router:
 - all cloud lanes cooling/failing before first byte on an overflow request →
   fall back to local queue; explicit `cloud-free-*` returns HTTP 503.
 
+Bounded local wait (opt-in): `local_wait_ms` (integer `0..5000`, default `0`)
+lets a `local-first` request whose preview says `all_slots_busy` poll
+`/route/preview` for up to that many milliseconds before taking the cloud
+overflow path. If a local slot/affinity appears inside the deadline it is
+forwarded locally; otherwise the existing overflow behavior runs. `0`
+preserves immediate spill. `X-Caduceus-Privacy: local-only` never waits for or
+uses cloud (it always stays on the local path). Preview remains read-only and
+now also reports additive `busy_slots` alongside `free_slots`/`total_slots`.
+
 Retries happen only before the first response byte reaches the client.
 `/v1/responses` is phase-2 (currently returns 501).
 

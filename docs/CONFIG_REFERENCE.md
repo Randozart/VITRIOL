@@ -126,6 +126,25 @@ as `runtime.prefill_chunk_when_decode` plus the
 `prefill_chunk_when_decode_env` check; default stays off until a scratch
 prefill/decode quantum gate chooses the latency trade-off.
 
+Per-card profile configuration: `[server] prefill_chunk_when_decode = 0`
+(integer `0..65536`; invalid values are rejected by the launcher). When
+non-zero, the launcher exports `VITRIOL_PREFILL_CHUNK_WHEN_DECODE` and appends
+`pq=<value>` to the launch fingerprint; `0`/unset exports nothing and keeps
+argv/env/fingerprint unchanged. A changed value takes effect on engine
+restart. This allows e.g. GPU0 only to opt in while GPU1 keeps full prefill.
+
+## Scratch profiling trace: `VITRIOL_PERF_TRACE` (default: off / `0`)
+
+`VITRIOL_PERF_TRACE=1` emits opt-in aggregate timing lines for scratch
+profiling only: `[vitriol-perf] phase=server ...` from the server batch loop
+and `[vitriol-perf] phase=ubatch ...` from graph execution (with a sync after
+compute so GPU time is included). `0`/unset preserves the existing behavior
+and zero overhead in normal production runs. Reported in `/runtime` as
+`runtime.perf_trace`; use only in idle-window scratch probes, never leave
+enabled in production argv.
+
+---
+
 ## Optional cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: on; `=0` disables)
 
 **Live 2026-12-25 evening is per-card dual servers (2 × 184,320 slots each,
@@ -349,7 +368,9 @@ plan `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
 `:8279` for model `local-first` and spilling to `cloud-free-openrouter/*`,
 `cloud-free-groq/*`, `cloud-free-gemini/*` / `cloud-free-auto` only when all
 four local slots are occupied/leased and the request has no local affinity.
-Config example: `officina/scripts/caduceus-overflow.example.json`; full
+`local_wait_ms` (0..5000, default 0) optionally waits briefly for a local
+slot before spilling an all-busy `local-first` request; local-only privacy
+never spills. Config example: `officina/scripts/caduceus-overflow.example.json`; full
 documentation: `docs/CADUCEUS_OVERFLOW.md`. Key env additions:
 `OFFICINA_LOCAL_ONLY_PATHS` (session path prefixes/globs for
 `X-Caduceus-Privacy: local-only`), `OPENROUTER_API_KEY`, `GROQ_API_KEY`,

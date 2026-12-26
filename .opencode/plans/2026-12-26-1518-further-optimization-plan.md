@@ -11,9 +11,10 @@ Related active/closed plans:
 `.opencode/plans/2026-12-26-1235-local-first-overflow-and-decode-plan.md`,
 `.opencode/plans/2026-12-25-1815-prefill-efficiency-options-research.md`,
 `.opencode/plans/2026-12-25-1830-per-card-2slot-topology-research.md`.
-Status: **PROPOSED — awaiting operator prioritization/confirmation before
-implementation.** This plan covers the discussion proposals; it does not
-silently enable any experiment or change any default.
+Status: **EXECUTED / REPORTED (2026-12-26 16:45 CET)** — Stages 0, 1A/B,
+2A/B, 3, 5, 6 implemented and gated; Stage 4 deferred by its conditional
+profiling gate; no live default/profile changed. Report:
+`.opencode/plans/2026-12-26-1645-further-optimization-report.md`.
 
 ## 0. Goal / scope
 

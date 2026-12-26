@@ -21,6 +21,8 @@ python3 scripts/check-vitriol-static.py
 echo "== vitriol-tui fmt + tests + warning baseline =="
 (cd "$ROOT/vitriol-tui" && cargo fmt --check && cargo test --quiet)
 python3 "$ROOT/scripts/check-tui-warnings.py"
+python3 "$ROOT/scripts/check-tui-clippy.py"
+python3 "$ROOT/scripts/check-router-quality.py"
 
 if [[ "$RUN_ENGINE" == "1" ]]; then
     echo "== engine CPU tests =="

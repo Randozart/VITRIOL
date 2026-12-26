@@ -1,0 +1,85 @@
+{
+  "diagnostics": [
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "BLE001",
+      "file": "vitriol-router.py",
+      "message": "Do not catch blind exception: `Exception`"
+    },
+    {
+      "code": "E731",
+      "file": "test_vitriol_router.py",
+      "message": "Do not assign a `lambda` expression, use a `def`"
+    },
+    {
+      "code": "E731",
+      "file": "vitriol-router.py",
+      "message": "Do not assign a `lambda` expression, use a `def`"
+    },
+    {
+      "code": "F841",
+      "file": "test_vitriol_router.py",
+      "message": "Local variable `r2` is assigned to but never used"
+    }
+  ],
+  "schema": 1
+}

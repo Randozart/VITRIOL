@@ -77,6 +77,7 @@ int main() {
     CHECK(m["pipeline"]["reason"] == "single_device");
     CHECK(m["runtime"]["prefill_chunk_when_decode"] == 0);
     CHECK(m["runtime"]["prefill_iter_target_ms"] == 0);
+    CHECK(m["runtime"]["adaptive_thermal_guard_c"] == 0);
     CHECK(m["runtime"]["perf_trace"] == false);
 
     // Stage 3 helper: default off, cap only when another slot decodes.
@@ -99,6 +100,14 @@ int main() {
     CHECK(vitriol_runtime::adaptive_prefill_chunk(64, true, 120, 200000, 32, 128) == 19);
     CHECK(vitriol_runtime::adaptive_prefill_chunk(0, true, 120, 100000, 32, 0) == 0);
 
+    // Thermal guard helper: default off / cold / unknown temp keep adaptive;
+    // at or above the guard fall back to the fixed-knob quantum.
+    CHECK(vitriol_runtime::apply_thermal_guard(120, 32, 70, 0) == 120);
+    CHECK(vitriol_runtime::apply_thermal_guard(120, 32, 84, 85) == 120);
+    CHECK(vitriol_runtime::apply_thermal_guard(120, 32, 85, 85) == 32);
+    CHECK(vitriol_runtime::apply_thermal_guard(120, 32, 90, 85) == 32);
+    CHECK(vitriol_runtime::apply_thermal_guard(120, 32, -1, 85) == 120);
+
     // Env parsing contract (shared knob, default off, invalid reported).
     unsetenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE");
     CHECK(Knobs::from_env().prefill_chunk_when_decode == 0);
@@ -119,6 +128,18 @@ int main() {
     CHECK(Knobs::from_env().prefill_iter_target_ms == 0);
     CHECK(Knobs::from_env().prefill_iter_target_ms_invalid == "60001");
     unsetenv("VITRIOL_PREFILL_ITER_TARGET_MS");
+
+    unsetenv("VITRIOL_ADAPTIVE_THERMAL_GUARD_C");
+    CHECK(Knobs::from_env().adaptive_thermal_guard_c == 0);
+    setenv("VITRIOL_ADAPTIVE_THERMAL_GUARD_C", "85", 1);
+    CHECK(Knobs::from_env().adaptive_thermal_guard_c == 85);
+    CHECK(Knobs::from_env().adaptive_thermal_guard_c_invalid.empty());
+    setenv("VITRIOL_ADAPTIVE_THERMAL_GUARD_C", "91", 1);
+    CHECK(Knobs::from_env().adaptive_thermal_guard_c == 0);
+    CHECK(Knobs::from_env().adaptive_thermal_guard_c_invalid == "91");
+    setenv("VITRIOL_ADAPTIVE_THERMAL_GUARD_C", "abc", 1);
+    CHECK(Knobs::from_env().adaptive_thermal_guard_c_invalid == "abc");
+    unsetenv("VITRIOL_ADAPTIVE_THERMAL_GUARD_C");
 
     unsetenv("VITRIOL_PERF_TRACE");
     CHECK(Knobs::from_env().perf_trace == false);
@@ -155,10 +176,12 @@ int main() {
     k.prefill_chunk_when_decode_invalid = "bad";
     k.prefill_iter_target_ms            = 200;
     k.prefill_iter_target_ms_invalid    = "bad";
+    k.adaptive_thermal_guard_c          = 85;
+    k.adaptive_thermal_guard_c_invalid  = "bad";
     k.perf_trace                        = true;
     const json bad_knob                 = vitriol_runtime::runtime_manifest(valid_input(), k);
     CHECK(bad_knob["runtime"]["perf_trace"] == true);
-    bool saw_knob = false, saw_target = false;
+    bool saw_knob = false, saw_target = false, saw_guard = false;
     for (const auto & c : bad_knob["checks"]) {
         if (c["id"] == "prefill_chunk_when_decode_env" && c["ok"] == false) {
             saw_knob = true;
@@ -166,9 +189,14 @@ int main() {
         if (c["id"] == "prefill_iter_target_ms_env" && c["ok"] == false) {
             saw_target = true;
         }
+        if (c["id"] == "adaptive_thermal_guard_c_env" && c["ok"] == false) {
+            saw_guard = true;
+        }
     }
     CHECK(saw_knob);
     CHECK(saw_target);
+    CHECK(saw_guard);
+    CHECK(bad_knob["runtime"]["adaptive_thermal_guard_c"] == 85);
 
     if (failures) {
         std::cerr << failures << " failure(s)\n";

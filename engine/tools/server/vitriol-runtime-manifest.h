@@ -86,6 +86,8 @@ inline void check_knobs(const ManifestInput & in, const Knobs & k, std::vector<C
                "invalid VITRIOL_PREFILL_CHUNK_WHEN_DECODE=" + k.prefill_chunk_when_decode_invalid);
     push_check(out, "prefill_iter_target_ms_env", k.prefill_iter_target_ms_invalid.empty(),
                "invalid VITRIOL_PREFILL_ITER_TARGET_MS=" + k.prefill_iter_target_ms_invalid);
+    push_check(out, "adaptive_thermal_guard_c_env", k.adaptive_thermal_guard_c_invalid.empty(),
+               "invalid VITRIOL_ADAPTIVE_THERMAL_GUARD_C=" + k.adaptive_thermal_guard_c_invalid);
 }
 
 inline void check_sm_cap(const json & split, std::vector<Check> & out) {
@@ -186,6 +188,7 @@ inline json runtime_manifest(const ManifestInput & in, const Knobs & k) {
         { "pipeline_parallel_env",            k.pipeline_parallel                },
         { "prefill_chunk_when_decode",        k.prefill_chunk_when_decode        },
         { "prefill_iter_target_ms",           k.prefill_iter_target_ms           },
+        { "adaptive_thermal_guard_c",         k.adaptive_thermal_guard_c         },
         { "perf_trace",                       k.perf_trace                       },
     };
     if (k.kv_cache_max_gb.has_value()) {

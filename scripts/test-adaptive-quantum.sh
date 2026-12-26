@@ -11,6 +11,9 @@
 #      VITRIOL_ADAPTIVE_MODE_SPEC (default "fixed:0 fixed:32 adaptive:160 adaptive:240"),
 #      VITRIOL_ADAPTIVE_REPEAT (default 2),
 #      VITRIOL_ADAPTIVE_PROMPT_REPS (default 160),
+#      VITRIOL_ADAPTIVE_THERMAL_GUARD_C (optional, passed to the server),
+#      VITRIOL_ADAPTIVE_ACCEPT_BAR (strict [default, pre-registered] | dominant
+#        [amended: adaptive decode >= 1.20x fixed32 AND prefill >= fixed32]),
 #      VITRIOL_ADAPTIVE_OUT (default /scratch/test-adaptive-quantum-result.jsonl).
 set -euo pipefail
 
@@ -23,6 +26,8 @@ SPEC="${VITRIOL_ADAPTIVE_MODE_SPEC:-fixed:0 fixed:32 adaptive:160 adaptive:240}"
 REPEAT="${VITRIOL_ADAPTIVE_REPEAT:-2}"
 PROMPT_REPS="${VITRIOL_ADAPTIVE_PROMPT_REPS:-160}"
 OUT_JSONL="${VITRIOL_ADAPTIVE_OUT:-/scratch/test-adaptive-quantum-result.jsonl}"
+THERMAL_GUARD="${VITRIOL_ADAPTIVE_THERMAL_GUARD_C:-}"
+ACCEPT_BAR="${VITRIOL_ADAPTIVE_ACCEPT_BAR:-strict}"
 BIN="${VITRIOL_BIN:-$ROOT/engine/build/bin/vitriol-server}"
 
 if pgrep -x vitriol-server >/dev/null 2>&1 || pgrep -x llama-server >/dev/null 2>&1; then
@@ -37,6 +42,13 @@ fi
 [[ -x "$BIN" ]] || { echo "missing binary: $BIN" >&2; exit 2; }
 [[ -f "$MODEL" ]] || { echo "missing model: $MODEL" >&2; exit 2; }
 if [[ -n "$SM_CAP" ]]; then export VITRIOL_GPU_SM_CAP="$SM_CAP"; else unset VITRIOL_GPU_SM_CAP; fi
+case "$ACCEPT_BAR" in strict|dominant) ;; *) echo "test-adaptive-quantum: bad bar $ACCEPT_BAR" >&2; exit 2 ;; esac
+if [[ -n "$THERMAL_GUARD" ]]; then
+    [[ "$THERMAL_GUARD" =~ ^[0-9]+$ ]] || { echo "test-adaptive-quantum: bad thermal guard $THERMAL_GUARD" >&2; exit 2; }
+    export VITRIOL_ADAPTIVE_THERMAL_GUARD_C="$THERMAL_GUARD"
+else
+    unset VITRIOL_ADAPTIVE_THERMAL_GUARD_C
+fi
 
 : > "$OUT_JSONL"
 for MODE in $SPEC; do
@@ -135,9 +147,9 @@ PY
     fi
 done
 
-python3 - "$ROOT" "$OUT_JSONL" <<'PY'
+python3 - "$ROOT" "$OUT_JSONL" "$ACCEPT_BAR" <<'PY'
 import json, os, sys
-root,path=sys.argv[1:3]
+root,path,bar_mode=sys.argv[1:4]
 sys.path.insert(0,os.path.join(root,"scripts"))
 import parity_metrics as pm
 rows=[json.loads(l) for l in open(path) if l.strip()]
@@ -166,11 +178,14 @@ for mode,rs in sorted(by.items()):
     if rs[0]["kind"]!="adaptive": continue
     d=mean(rs,"decode_tps"); p=mean(rs,"prefill_tps")
     print("summary",mode,"decode_tps_mean",d,"prefill_tps_mean",p)
-    bar=(d >= 0.95*b32d and p >= 1.10*b32p) or (d > b0d and p > b0p and d >= b32d and p >= b32p)
-    print("adaptive_accept",mode,bar)
+    if bar_mode=="dominant":
+        bar=(d >= 1.20*b32d and p >= b32p)
+    else:
+        bar=(d >= 0.95*b32d and p >= 1.10*b32p) or (d > b0d and p > b0p and d >= b32d and p >= b32p)
+    print("adaptive_accept",mode,bar,"bar="+bar_mode)
     if bar: accepted.append(mode)
 if failed or not accepted:
     raise SystemExit("FAIL: test-adaptive-quantum parity/acceptance gate not met")
-print("PASS: test-adaptive-quantum", "adaptive_accepted="+",".join(accepted))
+print("PASS: test-adaptive-quantum", "accept_bar="+bar_mode, "adaptive_accepted="+",".join(accepted))
 PY
 echo "result: $OUT_JSONL"

@@ -19,6 +19,7 @@ def write_config(
     model_name="model.gguf",
     spec_type: str | None = None,
     iter_target: str | None = None,
+    thermal_guard: str | None = None,
 ) -> None:
     cfgdir = home / ".vitriol"
     cfgdir.mkdir(parents=True, exist_ok=True)
@@ -41,6 +42,8 @@ def write_config(
         lines.append(f"prefill_chunk_when_decode = {value}")
     if iter_target is not None:
         lines.append(f"prefill_iter_target_ms = {iter_target}")
+    if thermal_guard is not None:
+        lines.append(f"adaptive_thermal_guard_c = {thermal_guard}")
     lines += ["[kv]", "quant_mode = q4_0", "quant_mode_v = q4_0", "ubatch_size = 256"]
     if spec_type is not None:
         lines += ["[spec]", f"type = {spec_type}", "draft_n_max = 0"]
@@ -52,6 +55,7 @@ def dry_run(home: pathlib.Path) -> subprocess.CompletedProcess[str]:
     env["HOME"] = str(home)
     env.pop("VITRIOL_PREFILL_CHUNK_WHEN_DECODE", None)
     env.pop("VITRIOL_PREFILL_ITER_TARGET_MS", None)
+    env.pop("VITRIOL_ADAPTIVE_THERMAL_GUARD_C", None)
     return subprocess.run(
         [str(LAUNCHER), "serve", "--dry-run"],
         cwd=ROOT,
@@ -151,6 +155,36 @@ class LauncherPrefillQuantumConfigTests(unittest.TestCase):
         body = LAUNCHER.read_text()
         self.assertIn('export VITRIOL_PREFILL_ITER_TARGET_MS="$raw_target"', body)
         self.assertIn("unset VITRIOL_PREFILL_ITER_TARGET_MS", body)
+
+    def test_launcher_thermal_guard_parse_and_fingerprint(self):
+        write_config(self.tmp, "32", iter_target="120", thermal_guard="85")
+        proc = dry_run(self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("pqa=120", proc.stdout)
+        self.assertIn("pgt=85", proc.stdout)
+
+    def test_launcher_thermal_guard_zero_no_fingerprint_delta(self):
+        write_config(self.tmp, "32", iter_target="120", thermal_guard="0")
+        proc = dry_run(self.tmp)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("pgt=", proc.stdout)
+        write_config(self.tmp, "32", iter_target="120", thermal_guard=None)
+        proc_default = dry_run(self.tmp)
+        self.assertEqual(proc_default.returncode, 0, proc_default.stderr)
+        self.assertNotIn("pgt=", proc_default.stdout)
+
+    def test_launcher_thermal_guard_rejects_invalid(self):
+        for value in ("-1", "abc", "91", "085"):
+            with self.subTest(value=value):
+                write_config(self.tmp, "32", iter_target="120", thermal_guard=value)
+                proc = dry_run(self.tmp)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("adaptive_thermal_guard_c", proc.stderr)
+
+    def test_launcher_thermal_guard_env_contract_static(self):
+        body = LAUNCHER.read_text()
+        self.assertIn('export VITRIOL_ADAPTIVE_THERMAL_GUARD_C="$raw_guard"', body)
+        self.assertIn("unset VITRIOL_ADAPTIVE_THERMAL_GUARD_C", body)
 
 
 if __name__ == "__main__":

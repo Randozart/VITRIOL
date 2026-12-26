@@ -44,6 +44,11 @@ struct Knobs {
     /// completion-timed adaptive prefill chunking while a decode slot runs).
     uint32_t              prefill_iter_target_ms = 0;
     std::string           prefill_iter_target_ms_invalid;
+    /// VITRIOL_ADAPTIVE_THERMAL_GUARD_C (0 = off/default; 1..90 = when the
+    /// sampled GPU temperature reaches the guard, clamp the adaptive chunk to
+    /// the fixed prefill_chunk_when_decode quantum).
+    int32_t               adaptive_thermal_guard_c = 0;
+    std::string           adaptive_thermal_guard_c_invalid;
     /// VITRIOL_PERF_TRACE (default off; nonzero emits aggregate phase timing
     /// lines for scratch profiles only).
     bool                  perf_trace = false;
@@ -133,6 +138,20 @@ struct Knobs {
                 }
             }
         }
+        if (const char * e = std::getenv("VITRIOL_ADAPTIVE_THERMAL_GUARD_C")) {
+            if (e[0] != '\0') {
+                try {
+                    const long long parsed = std::stoll(e);
+                    if (parsed >= 0 && parsed <= 90) {
+                        k.adaptive_thermal_guard_c = (int32_t) parsed;
+                    } else {
+                        k.adaptive_thermal_guard_c_invalid = e;
+                    }
+                } catch (...) {
+                    k.adaptive_thermal_guard_c_invalid = e;
+                }
+            }
+        }
         if (const char * e = std::getenv("VITRIOL_PERF_TRACE")) {
             k.perf_trace = e[0] != '\0' && std::atoi(e) != 0;
         }
@@ -192,6 +211,17 @@ inline uint32_t adaptive_prefill_chunk(int32_t  n_ubatch,
         return std::min(cap, cur + inc);
     }
     return cur;
+}
+
+/// Thermal guard: when the guard is armed and the sampled temperature is at
+/// or above it, fall back to the fixed-knob chunk quantum (the known-safe
+/// static operating point) instead of the adaptive chunk. Unknown
+/// temperature (<0) never trips the guard.
+inline uint32_t apply_thermal_guard(uint32_t chunk, uint32_t fallback, int32_t temp_c, int32_t guard_c) {
+    if (guard_c > 0 && temp_c >= guard_c) {
+        return fallback;
+    }
+    return chunk;
 }
 
 /// Process-wide snapshot of the critical runtime knobs (read once).

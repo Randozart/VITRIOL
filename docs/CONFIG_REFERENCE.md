@@ -163,6 +163,21 @@ This is a scratch-gated, default-off control (see plan
 `.opencode/plans/2026-12-26-2043-prefill-decode-controller-plan.md`); it does not
 change the fixed `prefill_chunk_when_decode` contract.
 
+Adaptive thermal guard: `[server] adaptive_thermal_guard_c = 0` (integer
+`0..90` °C; env `VITRIOL_ADAPTIVE_THERMAL_GUARD_C`; `0`/unset = off). When
+armed together with a non-zero `prefill_iter_target_ms`, the server samples the
+launched card's temperature (10 s cache; `CUDA_VISIBLE_DEVICES` selects the
+device, `nvidia-smi` query, unknown temperature = guard inactive) and falls
+back to the fixed-knob quantum (`prefill_chunk_when_decode`, or full `n_ubatch`
+when that is 0) while temperature ≥ guard; it logs
+`adaptive thermal guard engaged|released (temp_c=… guard_c=…)` and resets the
+controller seed to the fixed chunk while engaged. Pure helper
+`vitriol_runtime::apply_thermal_guard(...)`; launcher exports
+`VITRIOL_ADAPTIVE_THERMAL_GUARD_C` and appends `pgt=<value>` only when
+non-zero; invalid values are rejected; `/runtime` reports
+`runtime.adaptive_thermal_guard_c` plus the `adaptive_thermal_guard_c_env`
+check. Default off — does not change any live behavior.
+
 ## Scratch profiling trace: `VITRIOL_PERF_TRACE` (default: off / `0`)
 
 `VITRIOL_PERF_TRACE=1` emits opt-in aggregate timing lines for scratch

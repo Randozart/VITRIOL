@@ -26,12 +26,54 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <random>
+#include <string>
 #include <utility>
+
+// Sampled GPU temperature (degrees C, -1 = unknown) for the adaptive thermal
+// guard. Cached for 10 s so the decode loop pays nothing while the guard is
+// off; CUDA_VISIBLE_DEVICES (set by the launcher per card) selects the device.
+static int vitriol_sample_gpu_temp_c() {
+    static std::mutex           mu;
+    static int64_t              last_us = 0;
+    static int                  cached  = -1;
+    const int64_t               now     = ggml_time_us();
+    std::lock_guard<std::mutex> lock(mu);
+    if (last_us != 0 && now - last_us < 10000000LL) {
+        return cached;
+    }
+    last_us         = now;
+    std::string dev = "0";
+    if (const char * vis = std::getenv("CUDA_VISIBLE_DEVICES"); vis != nullptr && vis[0] != '\0') {
+        dev.clear();
+        for (const char * p = vis; *p != '\0' && *p != ','; ++p) {
+            if (*p >= '0' && *p <= '9') {
+                dev.push_back(*p);
+            }
+        }
+        if (dev.empty()) {
+            dev = "0";
+        }
+    }
+    const std::string cmd =
+        "nvidia-smi -i " + dev + " --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null";
+    cached = -1;
+    if (FILE * f = popen(cmd.c_str(), "r")) {
+        char buf[64] = { 0 };
+        if (fgets(buf, sizeof(buf), f) != nullptr) {
+            cached = std::atoi(buf);
+        }
+        pclose(f);
+    }
+    return cached;
+}
 
 // fix problem with std::min and std::max
 #if defined(_WIN32)
@@ -3627,6 +3669,7 @@ struct server_context_impl {
     int64_t  n_sampl               = 0;
     uint64_t adaptive_last_iter_us = 0;
     uint32_t adaptive_last_chunk   = 0;
+    bool     adaptive_guard_on     = false;
 // #define DEBUG_TIMINGS
 #ifdef DEBUG_TIMINGS
     struct scoped_timer {
@@ -4016,14 +4059,28 @@ struct server_context_impl {
                 const uint32_t ub = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
                 const uint32_t max_chunk =
                     rt_knobs.prefill_chunk_when_decode > 0 ? std::min(ub, rt_knobs.prefill_chunk_when_decode) : ub;
-                prefill_chunk =
+                const uint32_t adaptive_chunk =
                     vitriol_runtime::adaptive_prefill_chunk(n_ubatch, true, rt_knobs.prefill_iter_target_ms,
                                                             adaptive_last_iter_us, adaptive_last_chunk, max_chunk);
-                adaptive_last_chunk = prefill_chunk;
+                const uint32_t fixed_chunk =
+                    vitriol_runtime::prefill_quantum(n_ubatch, true, rt_knobs.prefill_chunk_when_decode);
+                const int  temp_c = rt_knobs.adaptive_thermal_guard_c > 0 ? vitriol_sample_gpu_temp_c() : -1;
+                const bool guard_on =
+                    rt_knobs.adaptive_thermal_guard_c > 0 && temp_c >= rt_knobs.adaptive_thermal_guard_c;
+                prefill_chunk       = vitriol_runtime::apply_thermal_guard(adaptive_chunk, fixed_chunk, temp_c,
+                                                                           rt_knobs.adaptive_thermal_guard_c);
+                adaptive_last_chunk = guard_on ? fixed_chunk : adaptive_chunk;
+                if (guard_on != adaptive_guard_on) {
+                    adaptive_guard_on = guard_on;
+                    SRV_INF("adaptive thermal guard %s (temp_c=%d guard_c=%d chunk=%u)\n",
+                            guard_on ? "engaged" : "released", temp_c, rt_knobs.adaptive_thermal_guard_c,
+                            prefill_chunk);
+                }
             } else {
                 prefill_chunk         = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
                 adaptive_last_iter_us = 0;
                 adaptive_last_chunk   = 0;
+                adaptive_guard_on     = false;
             }
         }
 

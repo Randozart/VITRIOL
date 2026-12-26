@@ -654,7 +654,15 @@ class PurePolicyTests(unittest.TestCase):
         got = []
         for i, key in enumerate(("a", "b", "c", "d")):
             d = vr.choose_route(
-                key, views, aff, assigned, now, 50000, 3600, 16384, placements=placements
+                key,
+                views,
+                aff,
+                assigned,
+                now,
+                50000,
+                3600,
+                16384,
+                placements=placements,
             )
             self.assertIsNotNone(d)
             got.append((d.upstream, d.slot))
@@ -925,7 +933,6 @@ class PurePolicyTests(unittest.TestCase):
         ):
             self.assertIn(required, lines, required)
 
-
     def test_merge_metrics_per_upstream_labels(self):
         m1 = FAKE_METRICS_TEMPLATE.format(pp=100, ps=2, tp=200, ts=4, rp=1, busy=1)
         m2 = FAKE_METRICS_TEMPLATE.format(pp=300, ps=4, tp=300, ts=6, rp=2, busy=2)
@@ -935,22 +942,12 @@ class PurePolicyTests(unittest.TestCase):
             for ln in merged.splitlines()
             if ln and not ln.startswith("#")
         }
-        self.assertEqual(
-            values['llamacpp:prompt_tokens_total{upstream="gpu1"}'], 100.0
-        )
-        self.assertEqual(
-            values['llamacpp:prompt_tokens_total{upstream="gpu0"}'], 300.0
-        )
-        self.assertEqual(
-            values['llamacpp:requests_processing{upstream="gpu0"}'], 2.0
-        )
+        self.assertEqual(values['llamacpp:prompt_tokens_total{upstream="gpu1"}'], 100.0)
+        self.assertEqual(values['llamacpp:prompt_tokens_total{upstream="gpu0"}'], 300.0)
+        self.assertEqual(values['llamacpp:requests_processing{upstream="gpu0"}'], 2.0)
         self.assertNotIn("llamacpp:prompt_tokens_total", values)
-        self.assertEqual(
-            merged.count("# TYPE llamacpp:prompt_tokens_total"), 1
-        )
-        self.assertEqual(
-            merged.count("# HELP llamacpp:prompt_tokens_total"), 1
-        )
+        self.assertEqual(merged.count("# TYPE llamacpp:prompt_tokens_total"), 1)
+        self.assertEqual(merged.count("# HELP llamacpp:prompt_tokens_total"), 1)
         labelled = vr.merge_metrics_per_upstream(
             [("gpu1", '# TYPE foo gauge\nfoo{slot="0"} 2\n')]
         )
@@ -984,6 +981,41 @@ class RouterStatePolicyTests(unittest.TestCase):
             ],
         }
         return state
+
+    def test_decode_collocation_classification(self):
+        views = [
+            vr.UpstreamView(
+                "gpu1",
+                0,
+                True,
+                [
+                    {"id": 0, "is_processing": True, "n_decoded": 3},
+                    {"id": 1, "is_processing": False},
+                ],
+            ),
+            vr.UpstreamView(
+                "gpu0",
+                1,
+                True,
+                [{"id": 0, "is_processing": False}],
+            ),
+        ]
+        self.assertEqual(vr.classify_decode_collocation(views, "gpu1"), (True, True))
+        self.assertEqual(vr.classify_decode_collocation(views, "gpu0"), (False, True))
+
+    def test_decode_collocation_counters_on_affinity(self):
+        state = self._state()
+        now = time.time()
+        state.affinity["s1"] = ("gpu1", 1, now)
+        state.slots["gpu1"][0].update(is_processing=True, n_decoded=3)
+        state.route_completion("s1", 100, None)
+        self.assertEqual(state.decode_collocated_routes, 1)
+        self.assertEqual(state.decode_avoidable_routes, 1)
+        self.assertEqual(state.affinity_decode_collocations, 1)
+        status = state.status()["counters"]
+        self.assertEqual(status["decode_collocated_routes"], 1)
+        self.assertEqual(status["decode_avoidable_routes"], 1)
+        self.assertEqual(status["affinity_decode_collocations"], 1)
 
     def test_overflow_keeps_preferred_and_lease_marks_slot_busy(self):
         state = self._state()
@@ -1044,7 +1076,9 @@ class RouterStatePolicyTests(unittest.TestCase):
         self.assertTrue(local["affinity"])
         self.assertEqual(local["free_slots"], 0)
         other = state.preview_route("new-session", 50000, None)
-        self.assertEqual((other["route"], other["reason"]), ("overflow", "all_slots_busy"))
+        self.assertEqual(
+            (other["route"], other["reason"]), ("overflow", "all_slots_busy")
+        )
         self.assertEqual(other["free_slots"], 0)
 
     def test_route_preview_reports_overflow_when_all_four_busy_new_session(self):
@@ -1224,7 +1258,9 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(server.router_state.affinity["hdr:A"][:2], ("gpu1", 0))
         overflow_slot = server.router_state.placements["hdr:A"][1]
-        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu0", overflow_slot))
+        self.assertEqual(
+            server.router_state.placements["hdr:A"][:2], ("gpu0", overflow_slot)
+        )
         self.assertEqual(len(self.fast.requests), 1)
         self.assertEqual(len(self.slow.requests), 1)
         # gpu1 frees: session returns to preferred and ports KV gpu0 -> gpu1
@@ -1266,7 +1302,9 @@ class HttpIntegrationTests(unittest.TestCase):
         self.fast.slots[1]["is_processing"] = True
         server.router_state.probe_once()
         st, _ = http_post(
-            base + "/v1/chat/completions", chat_req("spill"), headers={"x-session-id": "A"}
+            base + "/v1/chat/completions",
+            chat_req("spill"),
+            headers={"x-session-id": "A"},
         )
         self.assertEqual(st, 200)
         overflow_slot = server.router_state.placements["hdr:A"][1]
@@ -1275,11 +1313,17 @@ class HttpIntegrationTests(unittest.TestCase):
         self.slow.slots[overflow_slot]["n_prompt_tokens"] = 5000
         server.router_state.probe_once()
         st, raw = http_post(
-            base + "/v1/chat/completions", chat_req("return"), headers={"x-session-id": "A"}
+            base + "/v1/chat/completions",
+            chat_req("return"),
+            headers={"x-session-id": "A"},
         )
         self.assertEqual(st, 200)
         self.assertIn(b"ok from gpu1", raw)
-        self.assertGreaterEqual(server.router_state.kv_ports["fallback"], 1, str(list(server.router_state.decisions)[-4:]))
+        self.assertGreaterEqual(
+            server.router_state.kv_ports["fallback"],
+            1,
+            str(list(server.router_state.decisions)[-4:]),
+        )
 
     def test_kv_port_identity_mismatch_and_disabled_skip(self):
         self._kv_dirs()
@@ -1540,9 +1584,7 @@ class HttpIntegrationTests(unittest.TestCase):
         status = json.loads(raw)
         self.assertEqual(len(status["upstreams"]), 2)
         self.assertTrue(status["upstreams"][0]["up"])
-        self.assertEqual(
-            [u["reserved"] for u in status["upstreams"]], [0, 0]
-        )
+        self.assertEqual([u["reserved"] for u in status["upstreams"]], [0, 0])
 
     def test_sticky_and_priority_through_http(self):
         server, base = self._router([self.fast, self.slow])

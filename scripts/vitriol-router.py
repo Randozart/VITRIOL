@@ -428,6 +428,21 @@ def _has_decoding_slot(view: UpstreamView) -> bool:
     return any(_slot_is_decoding(slot) for slot in view.slots)
 
 
+def classify_decode_collocation(
+    views: list[UpstreamView], upstream_name: str
+) -> tuple[bool, bool]:
+    """Return (chosen card already decodes, another card has a free slot)."""
+    target = next((v for v in views if v.name == upstream_name), None)
+    collocated = target is not None and _has_decoding_slot(target)
+    other_free = any(
+        v.up
+        and v.name != upstream_name
+        and any(not s.get("is_processing") for s in v.slots)
+        for v in views
+    )
+    return collocated, other_free
+
+
 def choose_route(
     session: Optional[str],
     views: list[UpstreamView],
@@ -785,6 +800,9 @@ class RouterState:
         self.spills = 0
         self.failovers = 0
         self.promotions = 0
+        self.decode_collocated_routes = 0
+        self.decode_avoidable_routes = 0
+        self.affinity_decode_collocations = 0
         self.decisions: collections.deque = collections.deque(maxlen=50)
         self.proxy_recent: collections.deque = collections.deque(maxlen=20)
         self._log_lock = threading.Lock()
@@ -1384,6 +1402,14 @@ class RouterState:
             if chosen is None:
                 return None
 
+            collocated, other_free = classify_decode_collocation(views, chosen.upstream)
+            if collocated:
+                self.decode_collocated_routes += 1
+                if chosen.reason == "affinity":
+                    self.affinity_decode_collocations += 1
+                if other_free:
+                    self.decode_avoidable_routes += 1
+
             if chosen.reason == "affinity":
                 self.affinity_hits += 1
             elif chosen.reason == "spill":
@@ -1576,6 +1602,9 @@ class RouterState:
                     "spills": self.spills,
                     "failovers": self.failovers,
                     "promotions": self.promotions,
+                    "decode_collocated_routes": self.decode_collocated_routes,
+                    "decode_avoidable_routes": self.decode_avoidable_routes,
+                    "affinity_decode_collocations": self.affinity_decode_collocations,
                     "kv_ports": dict(self.kv_ports),
                 },
                 "recent": list(self.decisions),
@@ -1605,6 +1634,20 @@ class RouterState:
             lines.append(f"vitriol_router_failovers_total {self.failovers}")
             lines.append("# TYPE vitriol_router_promotions_total counter")
             lines.append(f"vitriol_router_promotions_total {self.promotions}")
+            lines.append("# TYPE vitriol_router_decode_collocated_routes_total counter")
+            lines.append(
+                f"vitriol_router_decode_collocated_routes_total {self.decode_collocated_routes}"
+            )
+            lines.append("# TYPE vitriol_router_decode_avoidable_routes_total counter")
+            lines.append(
+                f"vitriol_router_decode_avoidable_routes_total {self.decode_avoidable_routes}"
+            )
+            lines.append(
+                "# TYPE vitriol_router_affinity_decode_collocations_total counter"
+            )
+            lines.append(
+                f"vitriol_router_affinity_decode_collocations_total {self.affinity_decode_collocations}"
+            )
             lines.append("# TYPE vitriol_router_kv_ports_total counter")
             for bucket in ("ok", "skip", "fallback"):
                 lines.append(

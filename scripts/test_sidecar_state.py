@@ -38,5 +38,39 @@ class SidecarIdentitySchemaTests(unittest.TestCase):
             mod.SAVE_DIR = old_dir
 
 
+class ClobberGuardTests(unittest.TestCase):
+    def test_idle_slot_clobber_guard_preserves_sidecar(self):
+        old_dir = mod.SAVE_DIR
+        old_get, old_post, old_pid, old_ok = mod.get, mod.post, mod.server_pid, mod.PERSIST_OK
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                mod.SAVE_DIR = td
+                fpath = os.path.join(td, "slot0.bin")
+                payload = b"rich-idle-checkpoint" + b"x" * (10 * 1024 * 1024 + 1)
+                with open(fpath, "wb") as f:
+                    f.write(payload)
+                mod.PERSIST_OK = True
+                mod.server_pid = lambda: 12345
+                mod.get = lambda path: [
+                    {"id": 0, "is_processing": False, "n_prompt_tokens": 0}
+                ]
+
+                def fake_post(path, body):
+                    with open(os.path.join(td, body["filename"]), "wb") as f:
+                        f.write(b"stub")
+                    return {"n_saved": 0, "n_written": len(b"stub")}
+
+                mod.post = fake_post
+                mod.save_idle({})
+                with open(fpath, "rb") as f:
+                    self.assertEqual(f.read(), payload)
+                self.assertFalse(os.path.exists(os.path.join(td, "slot0.tmp.bin")))
+        finally:
+            mod.SAVE_DIR = old_dir
+            mod.get, mod.post = old_get, old_post
+            mod.server_pid = old_pid
+            mod.PERSIST_OK = old_ok
+
+
 if __name__ == "__main__":
     unittest.main()

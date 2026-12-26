@@ -31,7 +31,7 @@ LOG_FILE="$RESULT_DIR/$STAMP.log"
 if [[ "$QUICK" == "1" ]]; then
     GATES=(test-per-card-dual.sh test-pure-append.sh)
 else
-    GATES=(test-per-card-dual.sh test-pure-append.sh test-banded-multiseq.sh test-split-restore.sh test-kvtier-smoke.sh)
+    GATES=(test-per-card-dual.sh test-pure-append.sh test-idle-slot-offload.sh test-banded-multiseq.sh test-split-restore.sh test-kvtier-smoke.sh)
 fi
 
 pass=0

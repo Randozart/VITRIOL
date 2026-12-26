@@ -6,7 +6,11 @@
 # state touched.
 #
 # Env: VITRIOL_TEST_DEVICE (default 1), VITRIOL_TEST_PORT (default 8388),
-#      VITRIOL_KV_COST_DEPTHS (default "1000 16000").
+#      VITRIOL_KV_COST_DEPTHS (default "1000 16000"),
+#      VITRIOL_KV_COST_CONTEXT (default 65536), VITRIOL_KV_COST_SLOT (default 32768),
+#      VITRIOL_KV_COST_VRAM_CELLS (default 0), VITRIOL_KV_COST_OUT_JSONL
+#      (default /scratch/test-kv-port-cost-result.jsonl),
+#      VITRIOL_KV_COST_APPEND (default 0; 1 keeps existing rows).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +19,11 @@ PORT="${VITRIOL_TEST_PORT:-8388}"
 DEVICE="${VITRIOL_TEST_DEVICE:-1}"
 DEPTHS="${VITRIOL_KV_COST_DEPTHS:-1000 16000}"
 BIN="${VITRIOL_BIN:-$ROOT/engine/build/bin/vitriol-server}"
-OUT_JSONL="/scratch/test-kv-port-cost-result.jsonl"
+CTX="${VITRIOL_KV_COST_CONTEXT:-65536}"
+SLOT_CTX="${VITRIOL_KV_COST_SLOT:-32768}"
+VRAM_CELLS="${VITRIOL_KV_COST_VRAM_CELLS:-0}"
+OUT_JSONL="${VITRIOL_KV_COST_OUT_JSONL:-/scratch/test-kv-port-cost-result.jsonl}"
+APPEND="${VITRIOL_KV_COST_APPEND:-0}"
 LOGDIR="/scratch/builds/dream-engine-logs"
 
 if pgrep -x vitriol-server >/dev/null 2>&1 || pgrep -x llama-server >/dev/null 2>&1; then
@@ -40,10 +48,10 @@ cleanup() {
     rm -rf "$SAVE"
 }
 trap cleanup EXIT
-env CUDA_VISIBLE_DEVICES="$DEVICE" VITRIOL_KV_VRAM_CELLS=0 \
+env CUDA_VISIBLE_DEVICES="$DEVICE" VITRIOL_KV_VRAM_CELLS="$VRAM_CELLS" \
     LD_LIBRARY_PATH="$(dirname "$BIN")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    "$BIN" -m "$MODEL" -ngl 99 -c 65536 --host 127.0.0.1 --port "$PORT" \
-    --parallel 2 --kv-unified-per-slot 32768 --slot-save-path "$SAVE" \
+    "$BIN" -m "$MODEL" -ngl 99 -c "$CTX" --host 127.0.0.1 --port "$PORT" \
+    --parallel 2 --kv-unified-per-slot "$SLOT_CTX" --slot-save-path "$SAVE" \
     --cache-ram 512 --slots --metrics --load-mode none -t 4 \
     --cache-type-k q4_0 --cache-type-v q4_0 -fa on \
     --alias "Lapis Occultus" --reasoning off --no-reasoning-preserve \
@@ -62,9 +70,10 @@ if [[ "$h" != *'"ok"'* ]]; then
     exit 1
 fi
 
-python3 - "$PORT" "$SAVE" "$DEPTHS" "$OUT_JSONL" <<'PY'
+python3 - "$PORT" "$SAVE" "$DEPTHS" "$OUT_JSONL" "$APPEND" "$CTX" "$SLOT_CTX" "$VRAM_CELLS" <<'PY'
 import json, os, shutil, sys, time, urllib.request
 port=int(sys.argv[1]); save_dir=sys.argv[2]; depths=[int(x) for x in sys.argv[3].split()]; out_path=sys.argv[4]
+append_mode=sys.argv[5]=="1"; ctx=int(sys.argv[6]); slot_ctx=int(sys.argv[7]); vram_cells=int(sys.argv[8])
 base=f"http://127.0.0.1:{port}"
 sentence=("The quick brown fox jumps over the lazy dog while the river flows "
           "quietly past the old stone bridge and the wind moves through the trees. ")
@@ -73,10 +82,11 @@ def post(path, body, timeout=1800):
         headers={"Content-Type":"application/json"},method="POST")
     with urllib.request.urlopen(req,timeout=timeout) as r:
         return json.loads(r.read())
-with open(out_path,"w") as f:
-    f.truncate()
+if not append_mode:
+    with open(out_path,"w") as f:
+        f.truncate()
 for depth in depths:
-    reps=max(1,round(depth/25.0))
+    reps=max(1,round(depth/30.0))
     prompt=f"kv cost probe {depth}. {sentence*reps} The capital of France is"
     t0=time.perf_counter()
     resp=post("/completion",{"prompt":prompt,"n_predict":1,"temperature":0,"seed":777,
@@ -99,6 +109,9 @@ for depth in depths:
     restore_ms=round((time.perf_counter()-t0)*1000,1)
     doc={
         "depth_requested":depth,
+        "context":ctx,
+        "slot_context":slot_ctx,
+        "kv_vram_cells":vram_cells,
         "prompt_n":int((resp.get("timings") or {}).get("prompt_n") or 0),
         "prompt_wall_ms":prompt_wall_ms,
         "n_tokens":n_tokens,

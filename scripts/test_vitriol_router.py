@@ -252,9 +252,9 @@ class FakeHandler(BaseHTTPRequestHandler):
                     "id_slot": slot,
                     "filename": filename,
                     "is_save": True,
-                    "n_tokens": int((slot_data or {}).get("n_prompt_tokens") or 1),
-                    "n_bytes": len(raw),
-                    "t_ms": 1.0,
+                    "n_saved": int((slot_data or {}).get("n_prompt_tokens") or 1),
+                    "n_written": len(raw),
+                    "timings": {"save_ms": 1.0},
                 },
             )
             return
@@ -274,9 +274,9 @@ class FakeHandler(BaseHTTPRequestHandler):
                     "id_slot": slot,
                     "filename": filename,
                     "is_save": False,
-                    "n_tokens": 1000,
-                    "n_bytes": len(raw),
-                    "t_ms": 1.0,
+                    "n_restored": 1000,
+                    "n_read": len(raw),
+                    "timings": {"restore_ms": 1.0},
                 },
             )
             return

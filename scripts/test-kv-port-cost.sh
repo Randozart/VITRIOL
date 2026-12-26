@@ -87,8 +87,8 @@ for depth in depths:
     saved=post(f"/slots/0?action=save",{"filename":filename},timeout=300)
     save_ms=round((time.perf_counter()-t0)*1000,1)
     path=os.path.join(save_dir,filename)
-    n_bytes=int(saved.get("n_bytes") or (os.path.getsize(path) if os.path.exists(path) else 0))
-    n_tokens=int(saved.get("n_tokens") or 0)
+    n_bytes=int(saved.get("n_bytes") or saved.get("n_written") or (os.path.getsize(path) if os.path.exists(path) else 0))
+    n_tokens=int(saved.get("n_tokens") or saved.get("n_saved") or 0)
     copy_name=f"cost-{depth}-copy.bin"
     copy_path=os.path.join(save_dir,copy_name)
     t0=time.perf_counter()
@@ -107,7 +107,7 @@ for depth in depths:
         "copy_ms":copy_ms,
         "restore_ms":restore_ms,
         "copy_mib_s":round((n_bytes/1048576)/(copy_ms/1000),1) if copy_ms>0 else 0.0,
-        "restore_tokens":int(restored.get("n_tokens") or 0),
+        "restore_tokens":int(restored.get("n_tokens") or restored.get("n_restored") or 0),
     }
     with open(out_path,"a") as f:
         f.write(json.dumps(doc)+"\n")

@@ -1162,7 +1162,7 @@ class RouterState:
             if not ok or not isinstance(saved, dict):
                 result = f"fallback:save_{saved}"
                 return result
-            n_bytes = int(saved.get("n_bytes") or 0)
+            n_bytes = int(saved.get("n_bytes") or saved.get("n_written") or 0)
             if n_bytes <= 0 or (
                 self.cfg.kv_port_max_bytes > 0 and n_bytes > self.cfg.kv_port_max_bytes
             ):
@@ -1211,7 +1211,10 @@ class RouterState:
             if (
                 not ok
                 or not isinstance(restored, dict)
-                or int(restored.get("n_tokens") or 0) <= 0
+                or int(
+                    restored.get("n_tokens") or restored.get("n_restored") or 0
+                )
+                <= 0
             ):
                 result = f"fallback:restore_{restored}"
                 return result

@@ -158,9 +158,16 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
   Any failure/timeout/busy slot/size budget/identity mismatch falls back to
   normal fresh routing without failing the client; no reference checkpoints or
   backups are touched. Counters: `vitriol_router_kv_ports_total{result}`,
-  `vitriol_router_promotions_total`, status `counters.kv_ports` and
-  `counters.promotions`; decisions include `overflow`, `preferred`, `kv_port`,
-  `promoted`. Latest router tests: **54**.
+  `vitriol_router_promotions_total`, `vitriol_router_decode_collocated_routes_total`,
+  `vitriol_router_decode_avoidable_routes_total`,
+  `vitriol_router_affinity_decode_collocations_total`; status `counters.kv_ports`,
+  `counters.promotions`, `counters.decode_collocated_routes`,
+  `counters.decode_avoidable_routes`, `counters.affinity_decode_collocations`;
+  decisions include `overflow`, `preferred`, `kv_port`, `promoted`. Contention
+  counters are additive read-only telemetry (no routing behavior change). The
+  KV port accepts both real engine slot responses (`n_saved`/`n_written` and
+  `n_restored`/`n_read`) and legacy test keys (`n_tokens`/`n_bytes`). Latest
+  router tests: **65**.
 
 ## Configuration (`~/.vitriol/router.toml`)
 

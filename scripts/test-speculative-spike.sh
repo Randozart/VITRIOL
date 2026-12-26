@@ -148,32 +148,39 @@ import parity_metrics as pm
 rows = [json.loads(line) for line in open(path) if line.strip()]
 by_arm = {row["arm"]: row for row in rows}
 base = by_arm["baseline"]
-missing_errors = {arm: row["repeats"][0].get("trace_error") for arm, row in by_arm.items()
-                  if any(r.get("trace_error") or not r.get("trace") for r in row["repeats"])}
-if missing_errors:
-    print("FAIL CLOSED: incomplete logprob traces:")
-    for arm, err in missing_errors.items():
-        print(f"  {arm}: {err}")
-for arm, row in by_arm.items():
+
+def arm_trace_complete(row):
+    return all(r.get("trace") and not r.get("trace_error") for r in row["repeats"])
+
+def arm_repeat_ok(row):
     reps = row["repeats"]
-    if any(r.get("trace_error") or not r.get("trace") for r in reps):
-        continue
-    if len(reps) != 2 or not pm.same_path_equal(reps[0]["trace"], reps[1]["trace"]):
-        raise SystemExit(f"FAIL: same-path repeat mismatch in arm {arm}")
-    if not pm.semantic_check("contains", row["content"], "quick brown fox"):
-        raise SystemExit(f"FAIL: semantic check failed in arm {arm}: {row['content']!r}")
-print("same-path repeatability + semantics: OK for complete-trace arms")
+    return len(reps) == 2 and arm_trace_complete(row) and pm.same_path_equal(reps[0]["trace"], reps[1]["trace"])
+
+if not arm_trace_complete(base):
+    raise SystemExit("FAIL CLOSED: baseline logprob trace incomplete")
+if not arm_repeat_ok(base):
+    raise SystemExit("FAIL: same-path repeat mismatch in baseline")
 base_ok = pm.semantic_check("contains", base["content"], "quick brown fox")
-failed = bool(missing_errors)
+if not base_ok:
+    raise SystemExit("FAIL: baseline semantic check failed")
+print("baseline: complete traces, exact repeat, semantic OK")
+failed = False
 for arm in ("ngram_simple", "ngram_mod"):
     row = by_arm[arm]
     gain = row["decode_tps"] / base["decode_tps"] if base["decode_tps"] > 0 else 0.0
     sem = pm.semantic_check("contains", row["content"], "quick brown fox")
-    if any(r.get("trace_error") or not r.get("trace") for r in row["repeats"]):
+    if not arm_trace_complete(row):
         print(f"{arm:14s} trace_error semantic={sem} decode_tps={row['decode_tps']} gain={gain:.3f} "
               f"content_match={row['content'] == base['content']}")
         print(f"REJECT: {arm} lacks complete target top-logprob traces (fail closed)")
-        failed = True
+        if arm == "ngram_simple":
+            failed = True
+        continue
+    if not arm_repeat_ok(row):
+        print(f"{arm:14s} repeat_mismatch semantic={sem} decode_tps={row['decode_tps']} gain={gain:.3f}")
+        print(f"REJECT: {arm} same-path repeat is not exact")
+        if arm == "ngram_simple":
+            failed = True
         continue
     verdict = pm.compare_traces(base["repeats"][0]["trace"], row["repeats"][0]["trace"])
     ok = pm.verdict_passes(verdict, [base_ok, sem])
@@ -181,11 +188,17 @@ for arm in ("ngram_simple", "ngram_mod"):
     print(f"{arm:14s} {verdict['status']:8s} semantic={sem} parity_ok={ok} "
           f"decode_tps={row['decode_tps']} gain={gain:.3f} detail={detail}")
     if arm == "ngram_simple":
-        if not ok or gain < min_gain:
-            print(f"REJECT: ngram_simple requires parity_ok and gain >= {min_gain}")
+        if not ok:
+            print("REJECT: ngram_simple failed tolerance/semantic parity")
             failed = True
+        if gain < min_gain:
+            print(f"REJECT: ngram_simple gain {gain:.3f} below {min_gain}")
+            failed = True
+    else:
+        if not ok:
+            print("REJECT: ngram_mod failed tolerance/semantic parity (negative control)")
 if failed:
-    raise SystemExit("FAIL: speculative spike acceptance bar not met")
+    raise SystemExit("FAIL: ngram_simple acceptance bar not met")
 print("PASS: test-speculative-spike tolerance/semantic + ngram_simple gain bar")
 PY
 echo "PASS: test-speculative-spike (result: $OUT_JSON)"

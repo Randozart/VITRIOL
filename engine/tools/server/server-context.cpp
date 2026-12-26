@@ -220,20 +220,40 @@ static common_speculative_output_limits server_output_limits(const common_params
     return result;
 }
 
+// Append a post-sampling probability snapshot for one emitted speculative token.
+static void append_spec_probs_snapshot(common_sampler *                             smpl,
+                                       llama_token                                  chosen_id,
+                                       size_t                                       n_probs,
+                                       std::vector<common_sampler_probs_snapshot> * snapshots) {
+    if (!snapshots) {
+        return;
+    }
+    common_sampler_probs_snapshot snapshot;
+    common_sampler_capture_probs(smpl, chosen_id, n_probs, snapshot);
+    snapshots->push_back(std::move(snapshot));
+}
+
 // synthetic draft verification for benchmarking - accept draft tokens at random instead of by match with the target
 // on replay the draft was already accepted before a context checkpoint restore, so repeat the same decisions
-static std::vector<llama_token> server_sample_and_accept_synth(common_sampler *             smpl,
-                                                               llama_context *              ctx,
-                                                               const std::vector<int32_t> & idxs,
-                                                               const llama_tokens &         draft,
-                                                               const std::vector<double> &  synth_probs,
-                                                               std::mt19937 &               rng,
-                                                               bool                         is_replay) {
+static std::vector<llama_token> server_sample_and_accept_synth(
+    common_sampler *                             smpl,
+    llama_context *                              ctx,
+    const std::vector<int32_t> &                 idxs,
+    const llama_tokens &                         draft,
+    const std::vector<double> &                  synth_probs,
+    std::mt19937 &                               rng,
+    bool                                         is_replay,
+    size_t                                       n_probs_snapshot = 0,
+    std::vector<common_sampler_probs_snapshot> * snapshots        = nullptr) {
     GGML_ASSERT(idxs.size() == draft.size() + 1);
     GGML_ASSERT(synth_probs.size() >= draft.size());
 
     std::vector<llama_token> result;
     result.reserve(idxs.size());
+    if (snapshots) {
+        snapshots->clear();
+        snapshots->reserve(idxs.size());
+    }
 
     const llama_vocab *                    vocab = llama_model_get_vocab(llama_get_model(ctx));
     std::uniform_real_distribution<double> dist(0.0, 1.0);
@@ -243,6 +263,7 @@ static std::vector<llama_token> server_sample_and_accept_synth(common_sampler * 
         // do not accept a drafted EOG token - it would end the generation early
         // on replay the last token is from the target and can be EOG, so skip this check
         if (accept && (is_replay || !llama_vocab_is_eog(vocab, draft[i]))) {
+            append_spec_probs_snapshot(smpl, draft[i], n_probs_snapshot, snapshots);
             // synthetic draft tokens do not advance grammar or reasoning state
             // the last replay token is from the target and must advance both
             const bool is_replay_target = is_replay && i + 1 == draft.size();
@@ -251,12 +272,14 @@ static std::vector<llama_token> server_sample_and_accept_synth(common_sampler * 
             continue;
         }
 
+        append_spec_probs_snapshot(smpl, id, n_probs_snapshot, snapshots);
         common_sampler_accept(smpl, id, true);
         result.push_back(id);
         return result;
     }
 
     const llama_token id = common_sampler_sample(smpl, ctx, idxs[draft.size()]);
+    append_spec_probs_snapshot(smpl, id, n_probs_snapshot, snapshots);
     common_sampler_accept(smpl, id, true);
     result.push_back(id);
 
@@ -2642,6 +2665,20 @@ struct server_context_impl {
         }
     }
 
+    // Populate a completion_token_output from a captured post-sampling distribution.
+    void populate_token_probs_from_snapshot(completion_token_output &             result,
+                                            bool                                  special,
+                                            const common_sampler_probs_snapshot & snapshot) const {
+        result.prob = snapshot.chosen_prob;
+        result.probs.reserve(snapshot.top.size());
+        for (const auto & entry : snapshot.top) {
+            if (entry.prob == 0.0f) {
+                break;
+            }
+            result.probs.push_back({ entry.id, common_token_to_piece(ctx_tgt, entry.id, special), entry.prob });
+        }
+    }
+
     void send_error(const server_task &   task,
                     const std::string &   error,
                     const enum error_type type = ERROR_TYPE_SERVER) {
@@ -3685,14 +3722,14 @@ struct server_context_impl {
         }
 
         llama_batch batch_view;
-        int32_t     off_next = 0;
-        int32_t     n_batch  = llama_n_batch(ctx_tgt);
+        int32_t     off_next   = 0;
+        int32_t     n_batch    = llama_n_batch(ctx_tgt);
         const bool  perf_trace = vitriol_runtime::process_knobs().perf_trace;
         for (int32_t off = 0; off < batch.size(); off = off_next) {
-            const int32_t n_tokens = std::min(n_batch, batch.size() - off);
-            const int64_t perf_t0 = perf_trace ? ggml_time_us() : 0;
+            const int32_t n_tokens        = std::min(n_batch, batch.size() - off);
+            const int64_t perf_t0         = perf_trace ? ggml_time_us() : 0;
             int64_t       perf_decode_end = 0;
-            bool          perf_decode_ok = false;
+            bool          perf_decode_ok  = false;
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
@@ -3705,7 +3742,7 @@ struct server_context_impl {
 
                 if (ok) {
                     // move the head of the batch forward with the number of tokens we just processed
-                    off_next = off + n_tokens;
+                    off_next       = off + n_tokens;
                     perf_decode_ok = perf_trace;
                     if (perf_trace) {
                         perf_decode_end = ggml_time_us();
@@ -3728,11 +3765,11 @@ struct server_context_impl {
                 post_decode(n_tokens, off, batch_view);
                 if (perf_trace && perf_decode_ok) {
                     const int64_t perf_end = ggml_time_us();
-                    SRV_INF("[vitriol-perf] phase=server off=%d n_tokens=%d batch_tokens=%d "
-                            "decode_us=%lld post_us=%lld\n",
-                            off, n_tokens, (int) batch.size(),
-                            (long long) (perf_decode_end - perf_t0),
-                            (long long) (perf_end - perf_decode_end));
+                    SRV_INF(
+                        "[vitriol-perf] phase=server off=%d n_tokens=%d batch_tokens=%d "
+                        "decode_us=%lld post_us=%lld\n",
+                        off, n_tokens, (int) batch.size(), (long long) (perf_decode_end - perf_t0),
+                        (long long) (perf_end - perf_decode_end));
                 }
             } catch (const std::exception & e) {
                 SRV_ERR("post_decode() failed: %s\n", e.what());
@@ -4921,6 +4958,15 @@ struct server_context_impl {
 
             GGML_ASSERT(n_draft > 0);
 
+            const size_t         n_probs_request = slot.task->params.sampling.n_probs;
+            const bool           post_sampling   = slot.task->params.post_sampling_probs;
+            std::vector<int32_t> spec_batch_idxs;
+            if (n_probs_request > 0) {
+                spec_batch_idxs = slot.spec_i_batch;
+            }
+            std::vector<common_sampler_probs_snapshot> post_snapshots;
+            const bool                                 capture_post = n_probs_request > 0 && post_sampling;
+
             // verify and try to accept the draft
             {
                 common_sampler_ptr smpl_save(common_sampler_clone(slot.smpl.get()));
@@ -4928,11 +4974,13 @@ struct server_context_impl {
                 GGML_ASSERT(slot.spec_i_batch.size() == n_draft + 1);
                 const auto & synth_probs = common_speculative_get_synth_probs(spec.get());
                 auto accepted = synth_probs.empty() ?
-                                    common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch,
-                                                                       slot.spec_draft) :
-                                    server_sample_and_accept_synth(slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch,
-                                                                   slot.spec_draft, synth_probs, slot.spec_synth_rng,
-                                                                   slot.spec_is_replay);
+                                    common_sampler_sample_and_accept_n(
+                                        slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch, slot.spec_draft, false,
+                                        capture_post ? n_probs_request : 0, capture_post ? &post_snapshots : nullptr) :
+                                    server_sample_and_accept_synth(
+                                        slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch, slot.spec_draft, synth_probs,
+                                        slot.spec_synth_rng, slot.spec_is_replay, capture_post ? n_probs_request : 0,
+                                        capture_post ? &post_snapshots : nullptr);
                 slot.spec_i_batch.clear();
 
                 GGML_ASSERT(accepted.size() >= 1);
@@ -5040,6 +5088,31 @@ struct server_context_impl {
             SLT_DBG(slot, "add accepted tokens: sampled=%d, ids.size=%zu, n_draft=%zu\n", slot.sampled, ids.size(),
                     n_draft);
 
+            std::vector<completion_token_output> spec_token_probs;
+            if (n_probs_request > 0) {
+                spec_token_probs.resize(ids.size());
+                for (size_t i = 0; i < ids.size(); ++i) {
+                    auto & prob_result = spec_token_probs[i];
+                    prob_result.tok    = ids[i];
+                    prob_result.prob   = 1.0f;
+                    if (i >= spec_batch_idxs.size()) {
+                        SLT_WRN(slot, "spec token prob index missing: i=%zu size=%zu\n", i, spec_batch_idxs.size());
+                        continue;
+                    }
+                    if (post_sampling) {
+                        if (i < post_snapshots.size()) {
+                            populate_token_probs_from_snapshot(prob_result, params_base.special, post_snapshots[i]);
+                        } else {
+                            SLT_WRN(slot, "spec post-sampling snapshot missing: i=%zu size=%zu\n", i,
+                                    post_snapshots.size());
+                        }
+                    } else {
+                        const int32_t tok_idx = spec_batch_idxs[i] - off;
+                        populate_token_probs(slot, prob_result, false, params_base.special, tok_idx);
+                    }
+                }
+            }
+
             slot.mem.seq_rm(slot.id, slot.prompt.tokens.pos_next(), -1);
 
             for (size_t i = 0; i < ids.size(); ++i) {
@@ -5048,9 +5121,12 @@ struct server_context_impl {
                 result.tok = ids[i];
                 result.text_to_send =
                     common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
-                result.prob = 1.0f;  // set later
-
-                // TODO: set result.probs
+                if (n_probs_request > 0 && i < spec_token_probs.size()) {
+                    result.prob  = spec_token_probs[i].prob;
+                    result.probs = std::move(spec_token_probs[i].probs);
+                } else {
+                    result.prob = 1.0f;
+                }
 
                 slot.stats.n_gen += 1;
 

@@ -7,9 +7,12 @@ changed). Research notes:
 Prior active plan: `.opencode/plans/2026-12-26-1030-slow-decode-plan.md`
 (Stage 1 live, Stage 3 knob committed default-off, GPU scratch gates blocked
 on an idle window).
-Status: **IMPLEMENTED (2026-12-26 13:00 CET)** — router preview, overflow
-proxy, client privacy/adaptive alignment, docs and non-engine rollout
-complete; Stage 1 slow-decode GPU gates remain idle-window gated. Report:
+Status: **IMPLEMENTED / COMPLETE (2026-12-26 14:58 CET)** — router preview,
+overflow proxy, client privacy/adaptive alignment, docs, non-engine rollout,
+and Stage 1 slow-decode GPU gates completed in the operator-authorized idle
+window (Stage 2 enabled live with `cache_idle_slots=on`, `cache_ram=4096`;
+Stage 3 quantum table recorded, default stays off). Report:
+`.opencode/plans/2026-12-26-1458-slow-decode-gates-report.md`; prior report:
 `.opencode/plans/2026-12-26-1300-local-first-overflow-report.md`.
 
 ## 0. Goal / operator direction

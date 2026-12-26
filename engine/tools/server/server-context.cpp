@@ -1154,8 +1154,8 @@ struct server_context_impl {
         in.build_info = llama_build_info();
         in.model_file = params_base.model.path;
         if (model_tgt != nullptr) {
-            char desc[256] = {};
-            const int n = llama_model_desc(model_tgt, desc, sizeof(desc));
+            char      desc[256] = {};
+            const int n         = llama_model_desc(model_tgt, desc, sizeof(desc));
             if (n >= 0) {
                 in.model_desc = desc;
             }
@@ -1165,21 +1165,21 @@ struct server_context_impl {
             in.model_n_params    = llama_model_n_params(model_tgt);
             in.model_size        = llama_model_size(model_tgt);
         }
-        in.n_ctx                = params_base.n_ctx;
-        in.n_parallel           = params_base.n_parallel;
-        in.slot_window          = ctx_tgt != nullptr ? n_ctx_slot() : params_base.kv_unified_per_slot;
-        in.kv_unified           = params_base.kv_unified;
-        in.kv_unified_per_slot  = params_base.kv_unified_per_slot;
-        in.cache_type_k         = ggml_type_name(params_base.cache_type_k);
-        in.cache_type_v         = ggml_type_name(params_base.cache_type_v);
-        in.flash_attn           = params_base.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
-        in.n_ubatch             = params_base.n_ubatch;
-        in.n_ctx_checkpoints    = params_base.n_ctx_checkpoints;
-        in.checkpoint_min_step  = params_base.checkpoint_min_step;
-        in.cache_ram_mib        = params_base.cache_ram_mib;
-        in.split                = get_split_info_json();
-        in.pipeline_enabled     = ctx_tgt != nullptr && llama_pipeline_parallel(ctx_tgt);
-        in.pipeline_reason      = ctx_tgt != nullptr ? llama_pipeline_parallel_reason(ctx_tgt) : "no_context";
+        in.n_ctx               = params_base.n_ctx;
+        in.n_parallel          = params_base.n_parallel;
+        in.slot_window         = ctx_tgt != nullptr ? n_ctx_slot() : params_base.kv_unified_per_slot;
+        in.kv_unified          = params_base.kv_unified;
+        in.kv_unified_per_slot = params_base.kv_unified_per_slot;
+        in.cache_type_k        = ggml_type_name(params_base.cache_type_k);
+        in.cache_type_v        = ggml_type_name(params_base.cache_type_v);
+        in.flash_attn          = params_base.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        in.n_ubatch            = params_base.n_ubatch;
+        in.n_ctx_checkpoints   = params_base.n_ctx_checkpoints;
+        in.checkpoint_min_step = params_base.checkpoint_min_step;
+        in.cache_ram_mib       = params_base.cache_ram_mib;
+        in.split               = get_split_info_json();
+        in.pipeline_enabled    = ctx_tgt != nullptr && llama_pipeline_parallel(ctx_tgt);
+        in.pipeline_reason     = ctx_tgt != nullptr ? llama_pipeline_parallel_reason(ctx_tgt) : "no_context";
         return vitriol_runtime::runtime_manifest(in, vitriol_runtime::process_knobs());
     }
 
@@ -2113,6 +2113,14 @@ struct server_context_impl {
                 // cache-update path below can overwrite the in-flight prompt
                 if (ret->is_processing()) {
                     return ret;
+                }
+                // Explicit slot requests skip the LRU/LCP auto-selection path.
+                // When --cache-idle-slots cleared this idle slot, its prompt is
+                // empty but the saved state lives in prompt_cache: consult it
+                // here so the next turn restores the prefix instead of doing a
+                // full re-prefill (2026-12-26 idle-slot gate).
+                if (ret->prompt.tokens.empty() && prompt_cache && task.params.cache_prompt) {
+                    update_cache = true;
                 }
             }
         }
@@ -3936,9 +3944,9 @@ struct server_context_impl {
         iterate(generating, [&](server_slot & slot) { slot.handle_last_sampled_token(batch); });
 
         // process in chunks of params.n_batch
-        int32_t n_batch  = llama_n_batch(ctx_tgt);
-        int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
-        const bool      has_decoding_slot = std::any_of(
+        int32_t    n_batch           = llama_n_batch(ctx_tgt);
+        int32_t    n_ubatch          = llama_n_ubatch(ctx_tgt);
+        const bool has_decoding_slot = std::any_of(
             slots.begin(), slots.end(), [](const server_slot & s) { return s.state == SLOT_STATE_GENERATING; });
         const uint32_t prefill_chunk = vitriol_runtime::prefill_quantum(
             n_ubatch, has_decoding_slot, vitriol_runtime::process_knobs().prefill_chunk_when_decode);
@@ -4492,7 +4500,7 @@ struct server_context_impl {
                     // and starve other slots (batch.size() >= n_batch skip)
                     // until the whole prompt was done.
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch &&
-                           (uint32_t)(batch.size() - n_tokens_prev) < prefill_chunk) {
+                           (uint32_t) (batch.size() - n_tokens_prev) < prefill_chunk) {
                         // get next token to process
                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                         if (cur_tok == LLAMA_TOKEN_NULL) {

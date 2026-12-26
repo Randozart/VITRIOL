@@ -9,7 +9,12 @@ Related:
 `.opencode/plans/2026-12-25-1830-per-card-2slot-topology-research.md`,
 `.opencode/plans/2026-12-25-1815-prefill-efficiency-options-research.md`,
 `.opencode/plans/2026-12-25-2330-router-preferred-overflow-kv-port-plan.md`.
-Status: **IN PROGRESS (2026-12-26 11:10 CET)** — Stage 1 live (296f6a4), Stage 3 knob committed default-off (307632a), Stage 2 gate script committed (8bafa52); GPU scratch gates (Stage 0 capture, Stage 2 trial, Stage 3 quantum table) blocked on idle window because production engines are active. Report: `.opencode/plans/2026-12-26-1110-slow-decode-report.md`.
+Status: **DONE (2026-12-26 14:58 CET)** — Stage 1 router live, Stage 3 knob
+committed default-off, Stage 0 diagnostics captured, Stage 2 idle-slot
+gate passed (2048/4096) and enabled live (`cache_idle_slots=on`,
+`cache_ram=4096`), Stage 3 quantum scratch table recorded (default remains
+0). Reports: `.opencode/plans/2026-12-26-1110-slow-decode-report.md`,
+`.opencode/plans/2026-12-26-1458-slow-decode-gates-report.md`.
 
 ## 0. Goals / operator direction
 

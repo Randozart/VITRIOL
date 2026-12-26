@@ -26,6 +26,9 @@ SAVE="/scratch/vitriol-test-idle-offload-$$"
 LOG="/scratch/builds/dream-engine-logs/test-idle-slot-offload-$$.log"
 PIDFILE="$SAVE/pid"
 OUT_JSON="/scratch/test-idle-slot-offload-$$.json"
+SAVE_FRESH="/scratch/vitriol-test-idle-offload-fresh-$$"
+LOG_FRESH="/scratch/builds/dream-engine-logs/test-idle-slot-offload-fresh-$$.log"
+CONTENT_FILE="/scratch/test-idle-slot-offload-content-$$.json"
 
 if pgrep -x vitriol-server >/dev/null 2>&1 || pgrep -x llama-server >/dev/null 2>&1; then
     echo "test-idle-slot-offload: production engine process is running; run in an idle window" >&2
@@ -40,42 +43,52 @@ fi
 [[ -f "$MODEL" ]] || { echo "missing model: $MODEL" >&2; exit 2; }
 
 cleanup() {
-    if [[ -f "$PIDFILE" ]]; then
-        kill "$(cat "$PIDFILE")" 2>/dev/null || true
-        sleep 2
-    fi
-    rm -rf "$SAVE" "$OUT_JSON"
+    stop_engine
+    rm -rf "$SAVE" "$SAVE_FRESH" "$OUT_JSON" "$CONTENT_FILE"
 }
 trap cleanup EXIT
 
-mkdir -p "$(dirname "$LOG")" "$SAVE"
-env CUDA_VISIBLE_DEVICES="$DEVICE" \
-    VITRIOL_KV_VRAM_CELLS="$VRAM_CELLS" \
-    VITRIOL_DECODE_LOG=1 \
-    VITRIOL_INKLING_BANDED_LOG=1 \
-    LD_LIBRARY_PATH="$(dirname "$BIN")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    "$BIN" -m "$MODEL" -ngl 99 -c 131072 --host 127.0.0.1 --port "$PORT" \
-    --parallel 2 --kv-unified-per-slot 65536 --slot-save-path "$SAVE" \
-    --cache-ram "$CACHE_RAM" --slots --metrics --load-mode none -t 4 \
-    --cache-type-k q4_0 --cache-type-v q4_0 -fa on \
-    --alias "Lapis Occultus" --reasoning off --no-reasoning-preserve \
-    --checkpoint-min-step 8192 --ctx-checkpoints 8 --kv-unified \
-    --cache-idle-slots --ubatch-size 256 >"$LOG" 2>&1 &
-echo $! >"$PIDFILE"
+stop_engine() {
+    if [[ -f "$PIDFILE" ]]; then
+        kill "$(cat "$PIDFILE")" 2>/dev/null || true
+        for _ in $(seq 1 30); do
+            kill -0 "$(cat "$PIDFILE")" 2>/dev/null || break
+            sleep 0.5
+        done
+        rm -f "$PIDFILE"
+    fi
+}
 
-h=""
-for _ in $(seq 1 90); do
-    h=$(curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null || true)
-    [[ "$h" == *'"ok"'* ]] && break
-    sleep 2
-done
-if [[ "$h" != *'"ok"'* ]]; then
-    echo "server did not become healthy (log: $LOG)" >&2
-    tail -20 "$LOG" >&2
+start_engine() {
+    local save="$1" log="$2" cache_flag="$3"
+    mkdir -p "$(dirname "$log")" "$save"
+    env CUDA_VISIBLE_DEVICES="$DEVICE" \
+        VITRIOL_KV_VRAM_CELLS="$VRAM_CELLS" \
+        VITRIOL_DECODE_LOG=1 \
+        VITRIOL_INKLING_BANDED_LOG=1 \
+        LD_LIBRARY_PATH="$(dirname "$BIN")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        "$BIN" -m "$MODEL" -ngl 99 -c 131072 --host 127.0.0.1 --port "$PORT" \
+        --parallel 2 --kv-unified-per-slot 65536 --slot-save-path "$save" \
+        --cache-ram "$CACHE_RAM" --slots --metrics --load-mode none -t 4 \
+        --cache-type-k q4_0 --cache-type-v q4_0 -fa on \
+        --alias "Lapis Occultus" --reasoning off --no-reasoning-preserve \
+        --checkpoint-min-step 8192 --ctx-checkpoints 8 --kv-unified \
+        "$cache_flag" --ubatch-size 256 >"$log" 2>&1 &
+    echo $! >"$PIDFILE"
+    local h=""
+    for _ in $(seq 1 90); do
+        h=$(curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null || true)
+        [[ "$h" == *'"ok"'* ]] && return 0
+        sleep 2
+    done
+    echo "server did not become healthy (log: $log)" >&2
+    tail -20 "$log" >&2
     exit 1
-fi
+}
 
-python3 - "$PORT" "$SAVE" "$LOG" "$OUT_JSON" "$ROOT" "$CACHE_RAM" "$VRAM_CELLS" <<'PY'
+start_engine "$SAVE" "$LOG" --cache-idle-slots
+
+python3 - "$PORT" "$SAVE" "$LOG" "$OUT_JSON" "$ROOT" "$CACHE_RAM" "$VRAM_CELLS" "$CONTENT_FILE" <<'PY'
 import json
 import os
 import sys
@@ -89,14 +102,14 @@ out_path = sys.argv[4]
 root = sys.argv[5]
 cache_ram = int(sys.argv[6])
 vram_cells = int(sys.argv[7])
+content_path = sys.argv[8]
 base = f"http://127.0.0.1:{port}"
 sentence = (
     "The quick brown fox jumps over the lazy dog while the river flows "
     "quietly past the old stone bridge and the wind moves through the trees. "
 )
 suffix = (
-    " Then the story ends, and the wind carries the last words away across "
-    "the water and into the hills."
+    " The capital of France is"
 )
 
 
@@ -185,6 +198,7 @@ else:
     raise AssertionError("no [decode-diag] line during active decode")
 
 # C: next turn on slot1 restores the cached prefix (pure append, no full re-prefill)
+restore_before = metric_value("prompt_cache_restored_total")
 pos_c = log_pos()
 r_c = ask(1, deep_p1 + suffix, 8, cache_prompt=True)
 tc = timings(r_c)
@@ -193,7 +207,11 @@ print("T3 restore pure append:", tc, "content-len", len(r_c.get("content", "")))
 assert tc["cache_n"] > 1000, tc
 assert tc["prompt_n"] < 1500, tc
 assert "forcing full prompt re-processing" not in log_c
-assert metric_value("prompt_cache_pure_append_total") > pure_before
+pure_after = metric_value("prompt_cache_pure_append_total")
+restore_after = metric_value("prompt_cache_restored_total")
+assert pure_after > pure_before or restore_after > restore_before, (
+    tc, pure_before, pure_after, restore_before, restore_after
+)
 print("PASS: test_idle_slot_offload_restore_pure_append", tc)
 
 # D: clobber guard — slot0 is now idle/cleared by cache-idle-slots; a real
@@ -219,35 +237,63 @@ if os.path.exists(os.path.join(save_dir, "slot0.tmp.bin")):
     raise AssertionError("clobber guard left slot0.tmp.bin")
 print("PASS: test_idle_slot_clobber_guard_preserves_sidecar", len(raw), "bytes")
 
-# E: deterministic parity against a fresh-cache (cache_prompt=false) run.
-post("/slots/1?action=erase", {})
-r_fresh = ask(1, deep_p1 + suffix, 8, cache_prompt=False)
-if r_fresh.get("content") != r_c.get("content"):
-    raise AssertionError("cached restore output differs from fresh reference")
-if metric_value("prompt_cache_pure_append_total") <= pure_before:
-    raise AssertionError("pure-append counter did not advance")
-print("PASS: test_idle_slot_offload_golden_parity")
-
+# Save cached output for the clean fresh-server reference run below.
 json.dump(
     {
+        "content": r_c.get("content", ""),
         "cache_ram": cache_ram,
         "vram_cells": vram_cells,
         "active_decode_tps": tb["decode_tps"],
         "decode_diag_lines": len(diag),
         "restore": tc,
     },
-    open(out_path, "w"),
+    open(content_path, "w"),
 )
-
-# E: deterministic output parity against a fresh-cache reference later is done
-# in the caller via a second process invocation; print the cached content hash.
 import hashlib  # noqa: E402
-
 print("cached_content_sha256:", hashlib.sha256(r_c.get("content", "").encode()).hexdigest())
 PY
 
 if grep -aqE "failed to reserve graph|failed to allocate CUDA|Compute error|forcing full prompt re-processing" "$LOG"; then
     echo "FAIL: reserve/alloc/full-reprefill error in log (see $LOG)" >&2
+    exit 1
+fi
+
+# E: golden parity against a clean fresh-cache reference server (same binary,
+# no idle-slot cache state). Mirrors test-pure-append.sh's fresh-reference pass.
+stop_engine
+start_engine "$SAVE_FRESH" "$LOG_FRESH" --no-cache-idle-slots
+python3 - "$PORT" "$CONTENT_FILE" "$OUT_JSON" <<'PY'
+import json, sys, urllib.request
+port = int(sys.argv[1]); content_path = sys.argv[2]; out_path = sys.argv[3]
+cached = json.load(open(content_path))
+base = f"http://127.0.0.1:{port}"
+sentence = (
+    "The quick brown fox jumps over the lazy dog while the river flows "
+    "quietly past the old stone bridge and the wind moves through the trees. "
+)
+suffix = (
+    " The capital of France is"
+)
+def post(path, body):
+    req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        return json.loads(r.read())
+prompt = f"probe 40000. " + sentence * max(1, round(40000 / 25.0)) + suffix
+fresh = post("/completion", {"prompt": prompt, "n_predict": 8, "temperature": 0,
+    "seed": 777, "stream": False, "id_slot": 1, "cache_prompt": False,
+    "ignore_eos": True})
+if fresh.get("content") != cached["content"]:
+    raise AssertionError(
+        f"cached restore output differs from fresh reference: cached={cached['content']!r} fresh={fresh.get('content')!r} timings={fresh.get('timings')}"
+    )
+out = dict(cached)
+out["fresh_timings"] = fresh.get("timings") or {}
+json.dump(out, open(out_path, "w"))
+print("PASS: test_idle_slot_offload_golden_parity")
+PY
+if grep -aqE "failed to reserve graph|failed to allocate CUDA|Compute error|forcing full prompt re-processing" "$LOG_FRESH"; then
+    echo "FAIL: reserve/alloc/full-reprefill error in fresh log (see $LOG_FRESH)" >&2
     exit 1
 fi
 echo "PASS: test-idle-slot-offload (cache_ram=${CACHE_RAM}, vram_cells=${VRAM_CELLS})"

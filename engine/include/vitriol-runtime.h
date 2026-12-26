@@ -40,6 +40,9 @@ struct Knobs {
     /// slot's tokens per iteration while another slot is generating).
     uint32_t              prefill_chunk_when_decode = 0;
     std::string           prefill_chunk_when_decode_invalid;
+    /// VITRIOL_PERF_TRACE (default off; nonzero emits aggregate phase timing
+    /// lines for scratch profiles only).
+    bool                  perf_trace = false;
 
     static Knobs from_env() {
         Knobs k;
@@ -111,6 +114,9 @@ struct Knobs {
                     k.prefill_chunk_when_decode_invalid = e;
                 }
             }
+        }
+        if (const char * e = std::getenv("VITRIOL_PERF_TRACE")) {
+            k.perf_trace = e[0] != '\0' && std::atoi(e) != 0;
         }
         return k;
     }

@@ -3687,8 +3687,12 @@ struct server_context_impl {
         llama_batch batch_view;
         int32_t     off_next = 0;
         int32_t     n_batch  = llama_n_batch(ctx_tgt);
+        const bool  perf_trace = vitriol_runtime::process_knobs().perf_trace;
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
+            const int64_t perf_t0 = perf_trace ? ggml_time_us() : 0;
+            int64_t       perf_decode_end = 0;
+            bool          perf_decode_ok = false;
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
@@ -3702,6 +3706,10 @@ struct server_context_impl {
                 if (ok) {
                     // move the head of the batch forward with the number of tokens we just processed
                     off_next = off + n_tokens;
+                    perf_decode_ok = perf_trace;
+                    if (perf_trace) {
+                        perf_decode_end = ggml_time_us();
+                    }
 
                     // on successful decode, restore the original batch size
                     n_batch = llama_n_batch(ctx_tgt);
@@ -3718,6 +3726,14 @@ struct server_context_impl {
             try {
                 scoped_timer t(t_post_decode, n_post_decode);
                 post_decode(n_tokens, off, batch_view);
+                if (perf_trace && perf_decode_ok) {
+                    const int64_t perf_end = ggml_time_us();
+                    SRV_INF("[vitriol-perf] phase=server off=%d n_tokens=%d batch_tokens=%d "
+                            "decode_us=%lld post_us=%lld\n",
+                            off, n_tokens, (int) batch.size(),
+                            (long long) (perf_decode_end - perf_t0),
+                            (long long) (perf_end - perf_decode_end));
+                }
             } catch (const std::exception & e) {
                 SRV_ERR("post_decode() failed: %s\n", e.what());
                 abort_all_slots("post_decode() failed: " + std::string(e.what()));

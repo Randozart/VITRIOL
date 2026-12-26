@@ -1364,6 +1364,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch &     ubatch
     auto * res = gf_res_prev.get();
     auto * gf  = res->get_gf();
 
+    // VITRIOL scratch profiling (default off): phase timings only when asked.
+    const bool     perf_trace = vitriol_runtime::process_knobs().perf_trace;
+    const int64_t  perf_t0    = perf_trace ? ggml_time_us() : 0;
+    bool           graph_reused = false;
+    int64_t        perf_build_done = 0;
+    int64_t        perf_input_done = 0;
+
     // the new graph parameters
     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
     const auto gparams = graph_params(res, ubatch, mctx, gtype);
@@ -1400,6 +1407,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch &     ubatch
         }
 
         n_reused++;
+        graph_reused = true;
     } else {
         res->reset();
 
@@ -1431,6 +1439,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch &     ubatch
             return nullptr;
         }
     }
+    if (perf_trace) {
+        perf_build_done = ggml_time_us();
+    }
 
     // set the input data for the input tensors
     {
@@ -1441,12 +1452,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch &     ubatch
 
         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
     }
+    if (perf_trace) {
+        perf_input_done = ggml_time_us();
+    }
 
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
         return nullptr;
+    }
+    if (perf_trace) {
+        // graph_compute is async; sync makes compute_us cover the GPU work.
+        ggml_backend_sched_synchronize(sched.get());
+        const int64_t perf_end = ggml_time_us();
+        std::fprintf(stderr,
+                     "[vitriol-perf] phase=ubatch n_tokens=%u n_seqs_unq=%u reused=%d build_us=%lld "
+                     "input_us=%lld compute_us=%lld total_us=%lld\n",
+                     ubatch.n_tokens, ubatch.n_seqs_unq, graph_reused ? 1 : 0,
+                     (long long) (perf_build_done - perf_t0),
+                     (long long) (perf_input_done - perf_build_done),
+                     (long long) (perf_end - perf_input_done),
+                     (long long) (perf_end - perf_t0));
     }
 
     ret = GGML_STATUS_SUCCESS;

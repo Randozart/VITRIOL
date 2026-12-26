@@ -66,6 +66,7 @@ int main() {
     CHECK(m["pipeline"]["enabled"] == false);
     CHECK(m["pipeline"]["reason"] == "single_device");
     CHECK(m["runtime"]["prefill_chunk_when_decode"] == 0);
+    CHECK(m["runtime"]["perf_trace"] == false);
 
     // Stage 3 helper: default off, cap only when another slot decodes.
     CHECK(vitriol_runtime::prefill_quantum(256, false, 64) == 256);
@@ -86,6 +87,14 @@ int main() {
     CHECK(Knobs::from_env().prefill_chunk_when_decode_invalid == "-5");
     unsetenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE");
 
+    unsetenv("VITRIOL_PERF_TRACE");
+    CHECK(Knobs::from_env().perf_trace == false);
+    setenv("VITRIOL_PERF_TRACE", "1", 1);
+    CHECK(Knobs::from_env().perf_trace == true);
+    setenv("VITRIOL_PERF_TRACE", "0", 1);
+    CHECK(Knobs::from_env().perf_trace == false);
+    unsetenv("VITRIOL_PERF_TRACE");
+
     in.n_ctx = 100000;  // < 2 * 184320
     k.ckpt_ring_max_mib = 0;
     k.responses_namespace_budget_bytes = 128 * 1024 * 1024;
@@ -103,7 +112,9 @@ int main() {
     CHECK(saw_pool && saw_ring && saw_ns && saw_cap);
     k.prefill_chunk_when_decode = 64;
     k.prefill_chunk_when_decode_invalid = "bad";
+    k.perf_trace = true;
     const json bad_knob = vitriol_runtime::runtime_manifest(valid_input(), k);
+    CHECK(bad_knob["runtime"]["perf_trace"] == true);
     bool saw_knob = false;
     for (const auto & c : bad_knob["checks"]) {
         if (c["id"] == "prefill_chunk_when_decode_env" && c["ok"] == false) saw_knob = true;

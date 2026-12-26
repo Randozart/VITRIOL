@@ -183,6 +183,7 @@ inline json runtime_manifest(const ManifestInput & in, const Knobs & k) {
         { "kv_disk_trim_x",                   k.kv_disk_trim_x                   },
         { "pipeline_parallel_env",            k.pipeline_parallel                },
         { "prefill_chunk_when_decode",        k.prefill_chunk_when_decode        },
+        { "perf_trace",                       k.perf_trace                       },
     };
     if (k.kv_cache_max_gb.has_value()) {
         runtime["kv_cache_max_gb"] = *k.kv_cache_max_gb;

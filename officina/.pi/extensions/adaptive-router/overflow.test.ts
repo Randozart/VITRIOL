@@ -72,7 +72,9 @@ describe("decideTier", () => {
   });
 
   it("stays local when DOWN and no cloud candidate fits", () => {
-    expect(decideTier(input({ localDown: true, cloudFits: false }), cfg).tier).toBe("local");
+    expect(
+      decideTier(input({ localDown: true, cloudFits: false }), cfg).tier,
+    ).toBe("local");
   });
 
   it("does not fall back to a dead local engine from cloud", () => {
@@ -97,7 +99,12 @@ describe("decideTier", () => {
   it("returns to local quickly after a failover recovery", () => {
     const d = decideTier(
       input({
-        state: state({ tier: "cloud", switches: 0, turnsOnTier: 1, cloudTokens: 999_999 }),
+        state: state({
+          tier: "cloud",
+          switches: 0,
+          turnsOnTier: 1,
+          cloudTokens: 999_999,
+        }),
         failoverActive: true,
         localIdleForMs: 10_000,
         load: load(),
@@ -112,6 +119,32 @@ describe("decideTier", () => {
     expect(decideTier(input(), cfg).tier).toBe("local");
   });
 
+  it("test_adaptive_router_does_not_spill_when_local_slots_free", () => {
+    // Any free local slot keeps the turn local even if a sibling is busy and
+    // legacy busy signals (GPU load / contention) are present.
+    expect(
+      decideTier(input({ load: load({ processing: 1 }), freeSlots: 1 }), cfg),
+    ).toMatchObject({ tier: "local" });
+    expect(
+      decideTier(
+        input({
+          load: load({ processing: 3, gpuLoad: 0.99 }),
+          freeSlots: 1,
+          localContended: true,
+        }),
+        cfg,
+      ),
+    ).toMatchObject({ tier: "local" });
+    // All four slots busy -> spill is allowed again.
+    expect(
+      decideTier(input({ load: load({ processing: 4 }), freeSlots: 0 }), cfg),
+    ).toMatchObject({ tier: "cloud" });
+    // Stalled engine with stale free-slot count does not pretend to be free.
+    expect(
+      decideTier(input({ load: load({ stalled: true }), freeSlots: 2 }), cfg),
+    ).toMatchObject({ tier: "cloud" });
+  });
+
   it("spills to cloud when local is busy and budget allows", () => {
     const d = decideTier(input({ load: load({ processing: 1 }) }), cfg);
     expect(d.tier).toBe("cloud");
@@ -120,22 +153,34 @@ describe("decideTier", () => {
 
   it("stays local when cloud cannot fit or budget is gone", () => {
     expect(
-      decideTier(input({ load: load({ processing: 1 }), cloudFits: false }), cfg).tier,
+      decideTier(
+        input({ load: load({ processing: 1 }), cloudFits: false }),
+        cfg,
+      ).tier,
     ).toBe("local");
     expect(
-      decideTier(input({ load: load({ processing: 1 }), budgetLeft: false }), cfg).tier,
+      decideTier(
+        input({ load: load({ processing: 1 }), budgetLeft: false }),
+        cfg,
+      ).tier,
     ).toBe("local");
   });
 
   it("privacy always returns/stays local", () => {
     expect(
       decideTier(
-        input({ state: state({ tier: "cloud", turnsOnTier: 9 }), privacy: "confidential" }),
+        input({
+          state: state({ tier: "cloud", turnsOnTier: 9 }),
+          privacy: "confidential",
+        }),
         cfg,
       ).tier,
     ).toBe("local");
     expect(
-      decideTier(input({ load: load({ processing: 1 }), privacy: "sensitive" }), cfg).tier,
+      decideTier(
+        input({ load: load({ processing: 1 }), privacy: "sensitive" }),
+        cfg,
+      ).tier,
     ).toBe("local");
   });
 
@@ -153,13 +198,26 @@ describe("decideTier", () => {
 
   it("returns to local only when idle and cloud delta is small", () => {
     const base = {
-      state: state({ tier: "cloud", switches: 1, turnsOnTier: 4, cloudTokens: 5000 }),
+      state: state({
+        tier: "cloud",
+        switches: 1,
+        turnsOnTier: 4,
+        cloudTokens: 5000,
+      }),
       localIdleForMs: 120_000,
     };
     expect(decideTier(input(base), cfg).tier).toBe("local");
     expect(
       decideTier(
-        input({ ...base, state: state({ tier: "cloud", switches: 1, turnsOnTier: 4, cloudTokens: 50_000 }) }),
+        input({
+          ...base,
+          state: state({
+            tier: "cloud",
+            switches: 1,
+            turnsOnTier: 4,
+            cloudTokens: 50_000,
+          }),
+        }),
         cfg,
       ).tier,
     ).toBe("cloud");
@@ -168,7 +226,12 @@ describe("decideTier", () => {
   it("never exceeds the switch cap when returning", () => {
     const d = decideTier(
       input({
-        state: state({ tier: "cloud", switches: 2, turnsOnTier: 9, cloudTokens: 1000 }),
+        state: state({
+          tier: "cloud",
+          switches: 2,
+          turnsOnTier: 9,
+          cloudTokens: 1000,
+        }),
         localIdleForMs: 120_000,
       }),
       cfg,
@@ -190,14 +253,21 @@ describe("config + model spec", () => {
     expect(c.minDwell).toBe(1);
     expect(configFromEnv({}).cloudTokenBudget).toBe(2_000_000);
     expect(configFromEnv({}).failover).toBe(true);
-    expect(configFromEnv({ OFFICINA_OVERFLOW_FAILOVER: "0" }).failover).toBe(false);
+    expect(configFromEnv({ OFFICINA_OVERFLOW_FAILOVER: "0" }).failover).toBe(
+      false,
+    );
   });
 
   it("free-lane router knobs: promote off by default, free-only on by default", () => {
     expect(configFromEnv({}).complexityPromote).toBe(0);
     expect(configFromEnv({}).freeOnly).toBe(true);
-    expect(configFromEnv({ OFFICINA_OVERFLOW_COMPLEXITY_PROMOTE: "0.65" }).complexityPromote).toBe(0.65);
-    expect(configFromEnv({ OFFICINA_OVERFLOW_FREE_ONLY: "0" }).freeOnly).toBe(false);
+    expect(
+      configFromEnv({ OFFICINA_OVERFLOW_COMPLEXITY_PROMOTE: "0.65" })
+        .complexityPromote,
+    ).toBe(0.65);
+    expect(configFromEnv({ OFFICINA_OVERFLOW_FREE_ONLY: "0" }).freeOnly).toBe(
+      false,
+    );
   });
 
   it("keeps slashes in the model id", () => {
@@ -237,7 +307,9 @@ describe("complexity promote", () => {
   });
 
   it("respects the threshold", () => {
-    expect(decideTier(input({ complexity: 0.5 }), promoteCfg()).tier).toBe("local");
+    expect(decideTier(input({ complexity: 0.5 }), promoteCfg()).tier).toBe(
+      "local",
+    );
   });
 
   it("never fires without a complexity input (pre-classifier parity)", () => {
@@ -245,18 +317,30 @@ describe("complexity promote", () => {
   });
 
   it("busy local uses the contention path, not promote", () => {
-    const d = decideTier(input({ complexity: 0.9, load: load({ processing: 1 }) }), promoteCfg());
+    const d = decideTier(
+      input({ complexity: 0.9, load: load({ processing: 1 }) }),
+      promoteCfg(),
+    );
     expect(d.tier).toBe("cloud");
     expect(d.reason).toBe("local busy — spill to cloud");
   });
 
   it("stays local when no free candidate fits or budget is gone", () => {
-    expect(decideTier(input({ complexity: 0.9, cloudFits: false }), promoteCfg()).tier).toBe("local");
-    expect(decideTier(input({ complexity: 0.9, budgetLeft: false }), promoteCfg()).tier).toBe("local");
+    expect(
+      decideTier(input({ complexity: 0.9, cloudFits: false }), promoteCfg())
+        .tier,
+    ).toBe("local");
+    expect(
+      decideTier(input({ complexity: 0.9, budgetLeft: false }), promoteCfg())
+        .tier,
+    ).toBe("local");
   });
 
   it("respects the switch cap (voluntary churn, unlike peer demotions)", () => {
-    const d = decideTier(input({ complexity: 0.9, state: state({ switches: 2 }) }), promoteCfg());
+    const d = decideTier(
+      input({ complexity: 0.9, state: state({ switches: 2 }) }),
+      promoteCfg(),
+    );
     expect(d.tier).toBe("local");
     // Cap-exhausted + idle falls through to the plain local-idle answer;
     // the point is that promote does NOT fire past the cap.
@@ -264,14 +348,24 @@ describe("complexity promote", () => {
   });
 
   it("privacy beats promote (confidential never leaves local)", () => {
-    const d = decideTier(input({ complexity: 0.9, privacy: "confidential" }), promoteCfg());
+    const d = decideTier(
+      input({ complexity: 0.9, privacy: "confidential" }),
+      promoteCfg(),
+    );
     expect(d.tier).toBe("local");
     expect(d.reason).toContain("confidential");
   });
 
   it("peer demotion wins the reason when both arms fire", () => {
     const peers: PeerPeer[] = [
-      { ts: 1, tuiPid: 1, sessionId: "old", tier: "local", model: "m", ctxTokens: 10 },
+      {
+        ts: 1,
+        tuiPid: 1,
+        sessionId: "old",
+        tier: "local",
+        model: "m",
+        ctxTokens: 10,
+      },
     ];
     const d = decideTier(
       input({
@@ -297,25 +391,45 @@ describe("resolveTargetCloud", () => {
 
   it("pins the operator's lane when the pick is manual", () => {
     expect(
-      resolveTargetCloud({ tier: "cloud", manual: true, activeCloud: big, candidate: small }),
+      resolveTargetCloud({
+        tier: "cloud",
+        manual: true,
+        activeCloud: big,
+        candidate: small,
+      }),
     ).toEqual(big);
   });
 
   it("follows the router's candidate when routing is automatic", () => {
     expect(
-      resolveTargetCloud({ tier: "cloud", manual: false, activeCloud: big, candidate: small }),
+      resolveTargetCloud({
+        tier: "cloud",
+        manual: false,
+        activeCloud: big,
+        candidate: small,
+      }),
     ).toEqual(small);
   });
 
   it("never returns a cloud lane for the local tier", () => {
     expect(
-      resolveTargetCloud({ tier: "local", manual: true, activeCloud: big, candidate: small }),
+      resolveTargetCloud({
+        tier: "local",
+        manual: true,
+        activeCloud: big,
+        candidate: small,
+      }),
     ).toBeUndefined();
   });
 
   it("falls back to the candidate when nothing is pinned yet", () => {
     expect(
-      resolveTargetCloud({ tier: "cloud", manual: true, activeCloud: undefined, candidate: small }),
+      resolveTargetCloud({
+        tier: "cloud",
+        manual: true,
+        activeCloud: undefined,
+        candidate: small,
+      }),
     ).toEqual(small);
   });
 });
@@ -350,7 +464,9 @@ describe("slot contention", () => {
             });
             const withUndef = { ...base, localContended: undefined };
             const withoutKey: DecideInput = { ...base };
-            expect(decideTier(withUndef, cfg)).toEqual(decideTier(withoutKey, cfg));
+            expect(decideTier(withUndef, cfg)).toEqual(
+              decideTier(withoutKey, cfg),
+            );
             // And an explicit false must equal absent.
             expect(decideTier({ ...base, localContended: false }, cfg)).toEqual(
               decideTier(withoutKey, cfg),

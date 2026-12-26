@@ -175,8 +175,14 @@ export function decideTier(
   // OR-ed into busy so every downstream arm behaves exactly as if the engine
   // were busy — but the demotion it causes is arbitration, not cache churn,
   // so the caller must not charge the switch cap (I3).
-  const contended = input.localContended === true;
-  const busy = localBusy(load, cfg) || contended;
+  // Multi-slot local-first gate (2026-12-26): when the caller reports at
+  // least one free local slot (and the engine is not stalled), a busy sibling
+  // must not spill this session to cloud. When freeSlots is absent (legacy
+  // single-slot callers) behaviour is unchanged.
+  const freeCapacity =
+    typeof input.freeSlots === "number" && input.freeSlots > 0 && !load.stalled;
+  const contended = freeCapacity ? false : input.localContended === true;
+  const busy = freeCapacity ? false : localBusy(load, cfg) || contended;
 
   // Privacy beats utilization.
   if (cfg.sensitiveLocal && privacy !== "safe") {

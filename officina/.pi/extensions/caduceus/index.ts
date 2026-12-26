@@ -3,14 +3,30 @@
 // enforced per request with headers, so a global cache/compression toggle
 // drifting on the gateway cannot silently rewrite prompts.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ProviderConfig,
+} from "@earendil-works/pi-coding-agent";
 import { streamCloudWithRecovery } from "./capacity.ts";
-import { exactGatewayBaseUrl, resolveBaseUrl as resolveProviderBaseUrl } from "./base-url.ts";
+import {
+  privacyHeaderForCwd,
+  wrapFetchWithPrivacy,
+} from "../_shared/privacy-policy.ts";
+import {
+  exactGatewayBaseUrl,
+  resolveBaseUrl as resolveProviderBaseUrl,
+} from "./base-url.ts";
 import { budgetStatus } from "../_shared/budget.ts";
 import { allowPaidOwners, readPrefs } from "../_shared/caduceus-prefs.ts";
 import { readGatewayMarks } from "../_shared/gateway-health.ts";
@@ -44,8 +60,18 @@ import {
 const PROVIDER_ID = "caduceus";
 const PROVIDER_NAME = "Caduceus";
 const DEFAULT_BASE_URL = "http://127.0.0.1:20128/v1";
-const CACHE_FILE = join(homedir(), ".vitriol", "officina", "caduceus-models.json");
-const STATE_FILE = join(homedir(), ".vitriol", "officina", "caduceus-state.json");
+const CACHE_FILE = join(
+  homedir(),
+  ".vitriol",
+  "officina",
+  "caduceus-models.json",
+);
+const STATE_FILE = join(
+  homedir(),
+  ".vitriol",
+  "officina",
+  "caduceus-state.json",
+);
 const VENDOR_API_MODULE = join(
   homedir(),
   ".vitriol",
@@ -96,14 +122,20 @@ export function parseJsonLoose(text: string): unknown {
   }
 }
 
-function readProviderCache(): { fetchedAt: number; rows: CatalogProviderFact[] } | null {
+function readProviderCache(): {
+  fetchedAt: number;
+  rows: CatalogProviderFact[];
+} | null {
   try {
     const parsed = JSON.parse(readFileSync(PROVIDER_CACHE_FILE, "utf8")) as {
       fetchedAt?: number;
       rows?: unknown;
     };
     if (!Array.isArray(parsed.rows)) return null;
-    return { fetchedAt: Number(parsed.fetchedAt) || 0, rows: parsed.rows as CatalogProviderFact[] };
+    return {
+      fetchedAt: Number(parsed.fetchedAt) || 0,
+      rows: parsed.rows as CatalogProviderFact[],
+    };
   } catch {
     return null;
   }
@@ -113,9 +145,13 @@ function writeProviderCache(rows: CatalogProviderFact[]): void {
   try {
     mkdirSync(dirname(PROVIDER_CACHE_FILE), { recursive: true });
     const tmp = `${PROVIDER_CACHE_FILE}.tmp-${process.pid}`;
-    writeFileSync(tmp, `${JSON.stringify({ fetchedAt: Date.now(), rows }, null, 2)}\n`, {
-      mode: 0o600,
-    });
+    writeFileSync(
+      tmp,
+      `${JSON.stringify({ fetchedAt: Date.now(), rows }, null, 2)}\n`,
+      {
+        mode: 0o600,
+      },
+    );
     renameSync(tmp, PROVIDER_CACHE_FILE);
   } catch {
     // cache is an optimization
@@ -125,12 +161,19 @@ function writeProviderCache(rows: CatalogProviderFact[]): void {
 /** Provider catalog rows (id/name/website/category/hasFree/freeNote/authHint). */
 function readProviderCatalog(baseUrl: string): CatalogProviderFact[] {
   const cached = readProviderCache();
-  if (cached && Date.now() - cached.fetchedAt < PROVIDER_CACHE_TTL_MS) return cached.rows;
+  if (cached && Date.now() - cached.fetchedAt < PROVIDER_CACHE_TTL_MS)
+    return cached.rows;
   if (!existsSync(VENDOR_CLI)) return cached?.rows ?? [];
   try {
     const res = spawnSync(
       VENDOR_CLI,
-      ["--base-url", new URL(baseUrl).origin, "providers", "available", "--json"],
+      [
+        "--base-url",
+        new URL(baseUrl).origin,
+        "providers",
+        "available",
+        "--json",
+      ],
       { encoding: "utf8", timeout: 8_000, env: process.env },
     );
     const parsed = parseJsonLoose(String(res.stdout ?? ""));
@@ -140,7 +183,10 @@ function readProviderCatalog(baseUrl: string): CatalogProviderFact[] {
         ? ((parsed as { providers: unknown[] }).providers as unknown[])
         : [];
     const rows: CatalogProviderFact[] = list
-      .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+      .filter(
+        (item): item is Record<string, unknown> =>
+          !!item && typeof item === "object",
+      )
       .map((item) => ({
         id: String(item.id ?? ""),
         name: String(item.name ?? item.id ?? ""),
@@ -152,15 +198,20 @@ function readProviderCatalog(baseUrl: string): CatalogProviderFact[] {
       }))
       .filter((row) => !!row.id);
     if (rows.length > 0) writeProviderCache(rows);
-    return rows.length > 0 ? rows : cached?.rows ?? [];
+    return rows.length > 0 ? rows : (cached?.rows ?? []);
   } catch {
     return cached?.rows ?? [];
   }
 }
 
-function readAccountsDoc(dir: string): { accounts: AccountFact[]; oauth: string[] } {
+function readAccountsDoc(dir: string): {
+  accounts: AccountFact[];
+  oauth: string[];
+} {
   try {
-    const doc = JSON.parse(readFileSync(join(dir, "accounts.json"), "utf8")) as {
+    const doc = JSON.parse(
+      readFileSync(join(dir, "accounts.json"), "utf8"),
+    ) as {
       accounts?: AccountFact[];
       oauth?: unknown[];
     };
@@ -175,12 +226,18 @@ function readAccountsDoc(dir: string): { accounts: AccountFact[]; oauth: string[
   }
 }
 
-function readSignupProgress(dir: string): Record<string, { status?: string } | undefined> {
+function readSignupProgress(
+  dir: string,
+): Record<string, { status?: string } | undefined> {
   try {
-    const doc = JSON.parse(readFileSync(join(dir, "signup-progress.json"), "utf8")) as {
+    const doc = JSON.parse(
+      readFileSync(join(dir, "signup-progress.json"), "utf8"),
+    ) as {
       providers?: Record<string, { status?: string } | undefined>;
     };
-    return doc.providers && typeof doc.providers === "object" ? doc.providers : {};
+    return doc.providers && typeof doc.providers === "object"
+      ? doc.providers
+      : {};
   } catch {
     return {};
   }
@@ -218,7 +275,8 @@ export function writeEnvKey(dir: string, name: string, value: string): void {
     return line;
   });
   if (!found) {
-    if (next.length > 0 && next[next.length - 1] === "") next.splice(next.length - 1, 0, `${name}=${value}`);
+    if (next.length > 0 && next[next.length - 1] === "")
+      next.splice(next.length - 1, 0, `${name}=${value}`);
     else next.push(`${name}=${value}`);
   }
   mkdirSync(dir, { recursive: true });
@@ -231,7 +289,9 @@ export function writeEnvKey(dir: string, name: string, value: string): void {
 export function enableAccount(dir: string, provider: string): boolean {
   const path = join(dir, "accounts.json");
   try {
-    const doc = JSON.parse(readFileSync(path, "utf8")) as { accounts?: Array<Record<string, unknown>> };
+    const doc = JSON.parse(readFileSync(path, "utf8")) as {
+      accounts?: Array<Record<string, unknown>>;
+    };
     const list = Array.isArray(doc.accounts) ? doc.accounts : [];
     const entry = list.find(
       (a) => String(a?.provider ?? "").toLowerCase() === provider.toLowerCase(),
@@ -250,15 +310,25 @@ export function enableAccount(dir: string, provider: string): boolean {
 /** Push the accounts file to the gateway (same CLI the operator would run). */
 function runAccountsSync(): string {
   try {
-    const script = fileURLToPath(new URL("../../../scripts/caduceus.mjs", import.meta.url));
-    const res = spawnSync(process.execPath, [script, "accounts", "sync", "--json"], {
-      encoding: "utf8",
-      timeout: 60_000,
-      env: process.env,
-    });
+    const script = fileURLToPath(
+      new URL("../../../scripts/caduceus.mjs", import.meta.url),
+    );
+    const res = spawnSync(
+      process.execPath,
+      [script, "accounts", "sync", "--json"],
+      {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: process.env,
+      },
+    );
     if (res.error) return `sync failed (${res.error.message})`;
     if (res.status !== 0) {
-      const tail = String(res.stderr ?? "").trim().split("\n").slice(-1)[0] ?? "";
+      const tail =
+        String(res.stderr ?? "")
+          .trim()
+          .split("\n")
+          .slice(-1)[0] ?? "";
       return `sync exited ${res.status ?? "?"}${tail ? `: ${tail}` : ""}`;
     }
     return "synced";
@@ -270,8 +340,13 @@ function runAccountsSync(): string {
 /** OAuth registry from the pure vendor-independent lib that the CLI uses. */
 async function loadOAuthProviders(): Promise<OAuthProviderFact[]> {
   try {
-    const url = new URL("../../../scripts/caduceus-oauth-lib.mjs", import.meta.url);
-    const mod = (await import(url.href)) as { OAUTH_PROVIDERS?: OAuthProviderFact[] };
+    const url = new URL(
+      "../../../scripts/caduceus-oauth-lib.mjs",
+      import.meta.url,
+    );
+    const mod = (await import(url.href)) as {
+      OAUTH_PROVIDERS?: OAuthProviderFact[];
+    };
     return Array.isArray(mod.OAUTH_PROVIDERS) ? mod.OAUTH_PROVIDERS : [];
   } catch {
     return [];
@@ -281,7 +356,9 @@ async function loadOAuthProviders(): Promise<OAuthProviderFact[]> {
 type RawCatalog = { fetchedAt: string; baseUrl: string; data: unknown[] };
 
 function envKillSwitch(): boolean {
-  return /^(0|false|off|no)$/i.test(String(process.env.OFFICINA_CADUCEUS ?? "").trim());
+  return /^(0|false|off|no)$/i.test(
+    String(process.env.OFFICINA_CADUCEUS ?? "").trim(),
+  );
 }
 
 function resolveBaseUrl(): string {
@@ -293,8 +370,11 @@ function resolveBaseUrl(): string {
 function readCache(baseUrl: string): RawCatalog | undefined {
   if (!existsSync(CACHE_FILE)) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(CACHE_FILE, "utf8")) as Partial<RawCatalog>;
-    if (parsed.baseUrl !== baseUrl || !Array.isArray(parsed.data)) return undefined;
+    const parsed = JSON.parse(
+      readFileSync(CACHE_FILE, "utf8"),
+    ) as Partial<RawCatalog>;
+    if (parsed.baseUrl !== baseUrl || !Array.isArray(parsed.data))
+      return undefined;
     return {
       fetchedAt: typeof parsed.fetchedAt === "string" ? parsed.fetchedAt : "",
       baseUrl,
@@ -309,8 +389,14 @@ function writeCache(baseUrl: string, data: unknown[]): void {
   try {
     mkdirSync(dirname(CACHE_FILE), { recursive: true });
     const tmp = `${CACHE_FILE}.tmp-${process.pid}`;
-    const payload: RawCatalog = { fetchedAt: new Date().toISOString(), baseUrl, data };
-    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    const payload: RawCatalog = {
+      fetchedAt: new Date().toISOString(),
+      baseUrl,
+      data,
+    };
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, {
+      mode: 0o600,
+    });
     renameSync(tmp, CACHE_FILE);
   } catch {
     // Cache is an optimization; never block the workshop on it.
@@ -327,10 +413,13 @@ async function fetchConnections(
   const origin = new URL(baseUrl).origin;
   try {
     const mod = await import(pathToFileURL(VENDOR_API_MODULE).href);
-    const res = await mod.apiFetch("/api/providers?limit=5000", { baseUrl: origin, timeout: 5_000 });
+    const res = await mod.apiFetch("/api/providers?limit=5000", {
+      baseUrl: origin,
+      timeout: 5_000,
+    });
     if (res.ok) {
       const body = await res.json();
-      const list = Array.isArray(body) ? body : body?.connections ?? [];
+      const list = Array.isArray(body) ? body : (body?.connections ?? []);
       if (Array.isArray(list)) return list as GatewayConnection[];
     }
     const legacy = await mod.apiFetch("/api/provider-health?limit=5000", {
@@ -339,7 +428,9 @@ async function fetchConnections(
     });
     if (!legacy.ok) return null;
     const body = await legacy.json();
-    const list = Array.isArray(body) ? body : body?.providers ?? body?.connections ?? [];
+    const list = Array.isArray(body)
+      ? body
+      : (body?.providers ?? body?.connections ?? []);
     return Array.isArray(list) ? (list as GatewayConnection[]) : null;
   } catch {
     return null;
@@ -359,20 +450,29 @@ async function fetchModelHealthFacts(
     });
     if (!res.ok) return null;
     const body = await res.json();
-    const list = Array.isArray(body) ? body : body?.providers ?? [];
+    const list = Array.isArray(body) ? body : (body?.providers ?? []);
     return Array.isArray(list) ? (list as ProviderHealthFact[]) : null;
   } catch {
     return null;
   }
 }
 
-async function fetchActiveProviders(baseUrl: string): Promise<Set<string> | null> {
+async function fetchActiveProviders(
+  baseUrl: string,
+): Promise<Set<string> | null> {
   const list = await fetchConnections(baseUrl);
   if (!list) return null;
   return new Set(
     list
-      .filter((connection) => (connection as { isActive?: boolean })?.isActive !== false)
-      .map((connection) => String((connection as { provider?: string })?.provider ?? "").trim().toLowerCase())
+      .filter(
+        (connection) =>
+          (connection as { isActive?: boolean })?.isActive !== false,
+      )
+      .map((connection) =>
+        String((connection as { provider?: string })?.provider ?? "")
+          .trim()
+          .toLowerCase(),
+      )
       .filter(Boolean),
   );
 }
@@ -380,7 +480,11 @@ async function fetchActiveProviders(baseUrl: string): Promise<Set<string> | null
 /** Connection health buckets for the state file; null = gateway unreachable. */
 async function fetchConnectionBuckets(
   baseUrl: string,
-): Promise<{ active: string[]; backoff: string[]; hard_down: string[] } | null> {
+): Promise<{
+  active: string[];
+  backoff: string[];
+  hard_down: string[];
+} | null> {
   const list = await fetchConnections(baseUrl);
   if (!list) return null;
   const h = classifyConnections(list);
@@ -415,7 +519,9 @@ function mask(value: string): string {
 /** Models cooling down right now (provider-health.json cooldown marks). */
 function coolingCount(officinaDir: string): number {
   try {
-    const health = JSON.parse(readFileSync(join(officinaDir, "provider-health.json"), "utf8")) as {
+    const health = JSON.parse(
+      readFileSync(join(officinaDir, "provider-health.json"), "utf8"),
+    ) as {
       models?: Record<string, { cooldownUntil?: number }>;
     };
     const now = Date.now();
@@ -437,14 +543,34 @@ async function fetchCatalog(
       headers: apiKey ? { authorization: `Bearer ${apiKey}` } : undefined,
       signal: AbortSignal.timeout(10_000),
     }),
-    knownActiveProviders === undefined ? fetchActiveProviders(baseUrl) : knownActiveProviders,
+    knownActiveProviders === undefined
+      ? fetchActiveProviders(baseUrl)
+      : knownActiveProviders,
   ]);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const body = await res.json();
-  const data = filterCatalogByProviders(extractCatalogModels(body), activeProviders);
+  const data = filterCatalogByProviders(
+    extractCatalogModels(body),
+    activeProviders,
+  );
   if (data.length === 0) throw new Error("empty catalog");
   return { fetchedAt: new Date().toISOString(), baseUrl, data };
 }
+
+const streamCloudWithPrivacy: NonNullable<ProviderConfig["streamSimple"]> = (
+  model,
+  context,
+  options,
+) => {
+  const localOnly =
+    privacyHeaderForCwd(process.cwd(), process.env) === "local-only";
+  if (!localOnly) return streamCloudWithRecovery(model, context, options);
+  const baseFetch = options?.fetch ?? globalThis.fetch;
+  return streamCloudWithRecovery(model, context, {
+    ...(options ?? {}),
+    fetch: wrapFetchWithPrivacy(baseFetch, true),
+  });
+};
 
 function providerConfig(
   baseUrl: string,
@@ -460,7 +586,7 @@ function providerConfig(
     headers: { ...PASSTHROUGH_HEADERS },
     models,
     refreshModels: refresh,
-    streamSimple: streamCloudWithRecovery,
+    streamSimple: streamCloudWithPrivacy,
   };
 }
 
@@ -484,13 +610,22 @@ export default async function (pi: ExtensionAPI) {
     } catch {
       // cosmetic
     }
-    const rows: Array<{ provider: string; env: string; value: string; source: string }> = [];
+    const rows: Array<{
+      provider: string;
+      env: string;
+      value: string;
+      source: string;
+    }> = [];
     try {
-      const accounts = JSON.parse(readFileSync(join(officinaDir, "accounts.json"), "utf8"));
-      for (const account of Array.isArray(accounts?.accounts) ? accounts.accounts : []) {
+      const accounts = JSON.parse(
+        readFileSync(join(officinaDir, "accounts.json"), "utf8"),
+      );
+      for (const account of Array.isArray(accounts?.accounts)
+        ? accounts.accounts
+        : []) {
         const key = String(account?.credential_env ?? "").trim();
-        const fileValue = key ? env.get(key) ?? "" : "";
-        const shellValue = key ? process.env[key] ?? "" : "";
+        const fileValue = key ? (env.get(key) ?? "") : "";
+        const shellValue = key ? (process.env[key] ?? "") : "";
         const value = shellValue || fileValue;
         if (!value) continue;
         rows.push({
@@ -532,7 +667,8 @@ export default async function (pi: ExtensionAPI) {
           freeOnly: prefs?.free_only !== false,
           allowPaidOwners: allowPaidOwners(prefs),
         })) {
-          if (c.free) freeCounts.set(c.owner, (freeCounts.get(c.owner) ?? 0) + 1);
+          if (c.free)
+            freeCounts.set(c.owner, (freeCounts.get(c.owner) ?? 0) + 1);
           candidates.push({
             id: c.id,
             owner: c.owner,
@@ -544,7 +680,9 @@ export default async function (pi: ExtensionAPI) {
         }
       }
       const providers: ProviderRow[] = buildProviderRows({
-        catalog: allowCatalogFetch ? readProviderCatalog(baseUrl) : readProviderCache()?.rows ?? [],
+        catalog: allowCatalogFetch
+          ? readProviderCatalog(baseUrl)
+          : (readProviderCache()?.rows ?? []),
         accounts: accountsDoc.accounts,
         oauth: oauthRows,
         envNames: readEnvNames(officinaDir),
@@ -610,31 +748,46 @@ export default async function (pi: ExtensionAPI) {
       api: "openai-completions",
       headers: { ...PASSTHROUGH_HEADERS },
       models: exact,
+      streamSimple: streamCloudWithPrivacy,
     });
   };
 
   const cached = readCache(baseUrl);
   let raw = cached?.data ?? [];
-  let models = clampModelsToLimits(mapCatalogModels(raw), readGatewayMarks().limits);
+  let models = clampModelsToLimits(
+    mapCatalogModels(raw),
+    readGatewayMarks().limits,
+  );
   let lastFetch = cached ? Date.parse(cached.fetchedAt) || 0 : 0;
   let inFlight: Promise<PiModelEntry[]> | undefined;
   const refresh = () => {
     if (!inFlight) {
-      inFlight = fetchCatalog(baseUrl, apiKey).then((fresh) => {
-        const mapped = clampModelsToLimits(mapCatalogModels(fresh.data), readGatewayMarks().limits);
-        if (!mapped.length) return models;
-        raw = fresh.data;
-        models = mapped;
-        lastFetch = Date.now();
-        writeCache(baseUrl, raw);
-        registerExact(raw, models);
-        return models;
-      }).finally(() => { inFlight = undefined; });
+      inFlight = fetchCatalog(baseUrl, apiKey)
+        .then((fresh) => {
+          const mapped = clampModelsToLimits(
+            mapCatalogModels(fresh.data),
+            readGatewayMarks().limits,
+          );
+          if (!mapped.length) return models;
+          raw = fresh.data;
+          models = mapped;
+          lastFetch = Date.now();
+          writeCache(baseUrl, raw);
+          registerExact(raw, models);
+          return models;
+        })
+        .finally(() => {
+          inFlight = undefined;
+        });
     }
     return inFlight;
   };
   const refreshModels: ProviderConfig["refreshModels"] = async (context) => {
-    if (!context.allowNetwork || context.signal?.aborted || Date.now() - lastFetch < 5 * 60_000) {
+    if (
+      !context.allowNetwork ||
+      context.signal?.aborted ||
+      Date.now() - lastFetch < 5 * 60_000
+    ) {
       return models;
     }
     return refresh();
@@ -642,23 +795,38 @@ export default async function (pi: ExtensionAPI) {
   // Register even with an empty cache so discovery recovers after a failed
   // startup fetch. A last good catalog stays usable during a refresh.
   registerExact(raw, models);
-  pi.registerProvider(PROVIDER_ID, providerConfig(baseUrl, apiKey, models, refreshModels));
+  pi.registerProvider(
+    PROVIDER_ID,
+    providerConfig(baseUrl, apiKey, models, refreshModels),
+  );
   if (Date.now() - lastFetch >= 5 * 60_000) {
-    void refresh().then((fresh) => {
-      pi.registerProvider(PROVIDER_ID, providerConfig(baseUrl, apiKey, fresh, refreshModels));
-    }).catch(() => {});
+    void refresh()
+      .then((fresh) => {
+        pi.registerProvider(
+          PROVIDER_ID,
+          providerConfig(baseUrl, apiKey, fresh, refreshModels),
+        );
+      })
+      .catch(() => {});
   }
 
   pi.registerCommand("provider-keys", {
     description: "Show configured provider keys (masked)",
     handler: async (_args: string, ctx: { ui: any }) => {
       const rows = readKeyRows();
-      const inference = String(process.env.OFFICINA_CADUCEUS_API_KEY ?? "").trim();
+      const inference = String(
+        process.env.OFFICINA_CADUCEUS_API_KEY ?? "",
+      ).trim();
       const lines = [
         `Caduceus inference: ${inference ? `set (${mask(inference)})` : "missing"}`,
-        ...rows.map((r) => `${r.provider} · ${r.env} · ${r.value} · ${r.source}`),
+        ...rows.map(
+          (r) => `${r.provider} · ${r.env} · ${r.value} · ${r.source}`,
+        ),
       ];
-      await ctx.ui.notify?.(`keys (${rows.length}):\n${lines.join("\n")}`, "info");
+      await ctx.ui.notify?.(
+        `keys (${rows.length}):\n${lines.join("\n")}`,
+        "info",
+      );
     },
   });
 
@@ -682,7 +850,9 @@ export default async function (pi: ExtensionAPI) {
   pi.registerCommand("provider-add", {
     description: "Add a provider API key (env + accounts + sync)",
     handler: async (args: string, ctx: { ui: any }) => {
-      const provider = String(args ?? "").trim().toLowerCase();
+      const provider = String(args ?? "")
+        .trim()
+        .toLowerCase();
       if (!provider) {
         await ctx.ui.notify?.("usage: /provider-add <provider>", "warning");
         return;
@@ -720,5 +890,4 @@ export default async function (pi: ExtensionAPI) {
       );
     },
   });
-
 }

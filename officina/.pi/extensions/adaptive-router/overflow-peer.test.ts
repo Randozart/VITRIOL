@@ -34,7 +34,13 @@ const busyLoad: LoadSample = {
 };
 
 function state(over: Partial<RouterState> = {}): RouterState {
-  return { tier: "local", switches: 0, turnsOnTier: 1, cloudTokens: 0, ...over };
+  return {
+    tier: "local",
+    switches: 0,
+    turnsOnTier: 1,
+    cloudTokens: 0,
+    ...over,
+  };
 }
 
 function base(over: Partial<DecideInput> = {}): DecideInput {
@@ -51,7 +57,12 @@ function base(over: Partial<DecideInput> = {}): DecideInput {
   };
 }
 
-const me: SelfView = { ts: T0 + 500, tuiPid: 100, ctxTokens: 8_000, role: "main" };
+const me: SelfView = {
+  ts: T0 + 500,
+  tuiPid: 100,
+  ctxTokens: 8_000,
+  role: "main",
+};
 const seniorPeer: PeerView = {
   ts: T0,
   tuiPid: 200,
@@ -62,9 +73,17 @@ const seniorPeer: PeerView = {
 };
 
 describe("I1 parity: no peer context ⇒ pre-P3 decisions", () => {
-  const matrix: Array<{ name: string; input: DecideInput; tier: "local" | "cloud" }> = [
+  const matrix: Array<{
+    name: string;
+    input: DecideInput;
+    tier: "local" | "cloud";
+  }> = [
     { name: "idle local stays local", input: base(), tier: "local" },
-    { name: "busy local spills", input: base({ load: busyLoad }), tier: "cloud" },
+    {
+      name: "busy local spills",
+      input: base({ load: busyLoad }),
+      tier: "cloud",
+    },
     {
       name: "busy local with no cloud stays local",
       input: base({ load: busyLoad, cloudFits: false }),
@@ -82,7 +101,9 @@ describe("I1 parity: no peer context ⇒ pre-P3 decisions", () => {
     },
     {
       name: "switch cap reached keeps cloud",
-      input: base({ state: state({ tier: "cloud", switches: 2, turnsOnTier: 5 }) }),
+      input: base({
+        state: state({ tier: "cloud", switches: 2, turnsOnTier: 5 }),
+      }),
       tier: "cloud",
     },
   ];
@@ -91,9 +112,13 @@ describe("I1 parity: no peer context ⇒ pre-P3 decisions", () => {
     it(c.name, () => {
       const withPeersAbsent = decideTier(c.input, cfg);
       // Same input plus explicitly-empty peer context (the wired shape) must
-      // agree with the absent shape.
+      // agree with the absent shape. Busy cases use freeSlots=0 (all local
+      // slots saturated); free local capacity is the new local-first gate
+      // pinned in overflow.test.ts::test_adaptive_router_does_not_spill_when_local_slots_free.
+      const peerFreeSlots =
+        c.input.load.processing > 0 || c.input.localDown ? 0 : 4;
       const withEmptyPeers = decideTier(
-        { ...c.input, self: me, peers: [], freeSlots: 1 },
+        { ...c.input, self: me, peers: [], freeSlots: peerFreeSlots },
         cfg,
       );
       expect(withPeersAbsent.tier).toBe(c.tier);
@@ -117,7 +142,11 @@ describe("P3 demotion under full slots", () => {
   it("the senior session keeps the stone", () => {
     const seniorSelf: SelfView = { ...me, ts: T0, ctxTokens: 120_000 };
     const d = decideTier(
-      base({ self: seniorSelf, peers: [{ ...seniorPeer, ts: T0 + 500 }], freeSlots: 0 }),
+      base({
+        self: seniorSelf,
+        peers: [{ ...seniorPeer, ts: T0 + 500 }],
+        freeSlots: 0,
+      }),
       cfg,
     );
     expect(d.tier).toBe("local");
@@ -125,7 +154,10 @@ describe("P3 demotion under full slots", () => {
   });
 
   it("a freed slot ends the demotion", () => {
-    const d = decideTier(base({ self: me, peers: [seniorPeer], freeSlots: 1 }), cfg);
+    const d = decideTier(
+      base({ self: me, peers: [seniorPeer], freeSlots: 1 }),
+      cfg,
+    );
     expect(d.tier).toBe("local");
     // With capacity available the peer arm has nothing to arbitrate; the
     // normal idle path decides (no demotion, no cap charge).
@@ -150,7 +182,12 @@ describe("P3 demotion under full slots", () => {
 
   it("privacy beats peer pressure (I2)", () => {
     const d = decideTier(
-      base({ self: me, peers: [seniorPeer], freeSlots: 0, privacy: "sensitive" }),
+      base({
+        self: me,
+        peers: [seniorPeer],
+        freeSlots: 0,
+        privacy: "sensitive",
+      }),
       cfg,
     );
     expect(d.tier).toBe("local");

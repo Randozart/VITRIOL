@@ -1,0 +1,63 @@
+{
+  "server": { "host": "127.0.0.1", "port": 8285 },
+  "local_router_url": "http://127.0.0.1:8279",
+  "local_alias": "Lapis Occultus",
+  "cache_file": "~/.vitriol/officina/caduceus-overflow-models.json",
+  "state_file": "~/.vitriol/officina/caduceus-overflow-state.json",
+  "log_file": "~/.vitriol/officina/caduceus-overflow.log",
+  "catalog_refresh_ms": 21600000,
+  "discovery_timeout_ms": 10000,
+  "preview_timeout_ms": 2000,
+  "first_byte_timeout_ms": 45000,
+  "max_attempts": 6,
+  "max_cooldown_ms": 93600000,
+  "auth_cooldown_ms": 3600000,
+  "credit_cooldown_ms": 21600000,
+  "sticky_ttl_ms": 900000,
+  "auto_discover": true,
+  "provider_priority": ["openrouter", "groq", "gemini"],
+  "providers": {
+    "openrouter": {
+      "enabled": true,
+      "base_url": "https://openrouter.ai/api/v1",
+      "include_free_router": true,
+      "accounts": [
+        {
+          "id": "openrouter-default",
+          "credential_env": "OPENROUTER_API_KEY",
+          "quota_scope": "global"
+        }
+      ],
+      "free_models": []
+    },
+    "groq": {
+      "enabled": true,
+      "base_url": "https://api.groq.com/openai/v1",
+      "accounts": [
+        {
+          "id": "groq-default",
+          "credential_env": "GROQ_API_KEY",
+          "quota_scope": "org"
+        }
+      ],
+      "free_models": [
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b"
+      ]
+    },
+    "gemini": {
+      "enabled": true,
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "accounts": [
+        {
+          "id": "gemini-default",
+          "credential_env": "GEMINI_API_KEY",
+          "quota_scope": "project",
+          "project_id": "replace-with-google-project-id"
+        }
+      ],
+      "free_models": ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    }
+  }
+}

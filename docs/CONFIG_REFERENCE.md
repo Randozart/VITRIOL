@@ -341,6 +341,21 @@ Officina `probeAdmission` reports `busyCount` and treats the pool as contended
 only when every slot is busy. Full reference: `docs/vitriol-router.md`;
 plan `.opencode/plans/2026-12-24-1913-vitriol-slot-router-plan.md`.
 
+## Caduceus local-first free overflow (`cloud-free-*`)
+
+`officina/scripts/caduceus-overflow.mjs` is an additive loopback proxy
+(`127.0.0.1:8285`, user unit template
+`scripts/systemd/vitriol-caduceus-overflow.service`) fronting the local router
+`:8279` for model `local-first` and spilling to `cloud-free-openrouter/*`,
+`cloud-free-groq/*`, `cloud-free-gemini/*` / `cloud-free-auto` only when all
+four local slots are occupied/leased and the request has no local affinity.
+Config example: `officina/scripts/caduceus-overflow.example.json`; full
+documentation: `docs/CADUCEUS_OVERFLOW.md`. Key env additions:
+`OFFICINA_LOCAL_ONLY_PATHS` (session path prefixes/globs for
+`X-Caduceus-Privacy: local-only`), `OPENROUTER_API_KEY`, `GROQ_API_KEY`,
+`GEMINI_API_KEY`; quota-scoped cooldown state/cache is mode 600 and contains
+no keys or prompts. Cloudflare/NVIDIA/Mistral and `/v1/responses` are deferred.
+
 ## Responses API conversion for Codex (`VITRIOL_RESPONSES_NAMESPACE_BUDGET_BYTES`, default `32768`)
 
 `server_chat_convert_responses_to_chatcmpl` (`engine/tools/server/server-chat.cpp`)

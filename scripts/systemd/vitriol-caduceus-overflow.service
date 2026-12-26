@@ -1,0 +1,17 @@
+[Unit]
+Description=Caduceus local-first free overflow proxy (127.0.0.1:8285)
+After=network-online.target vitriol-router.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/home/randozart/.local/share/fnm/node-versions/v22.23.2/installation/bin/node /home/randozart/Desktop/Projects/VITRIOL/officina/scripts/caduceus-overflow.mjs --config /home/randozart/.vitriol/officina/caduceus-overflow.json
+EnvironmentFile=-%h/.vitriol/officina/env
+Environment=CADUCEUS_OVERFLOW_CONFIG=%h/.vitriol/officina/caduceus-overflow.json
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

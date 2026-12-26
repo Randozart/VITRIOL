@@ -3938,6 +3938,10 @@ struct server_context_impl {
         // process in chunks of params.n_batch
         int32_t n_batch  = llama_n_batch(ctx_tgt);
         int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
+        const bool      has_decoding_slot = std::any_of(
+            slots.begin(), slots.end(), [](const server_slot & s) { return s.state == SLOT_STATE_GENERATING; });
+        const uint32_t prefill_chunk = vitriol_runtime::prefill_quantum(
+            n_ubatch, has_decoding_slot, vitriol_runtime::process_knobs().prefill_chunk_when_decode);
 
         auto & alora_scale       = batch.alora_scale;
         auto & alora_disabled_id = batch.alora_disabled_id;
@@ -4488,7 +4492,7 @@ struct server_context_impl {
                     // and starve other slots (batch.size() >= n_batch skip)
                     // until the whole prompt was done.
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch &&
-                           batch.size() - n_tokens_prev < n_ubatch) {
+                           (uint32_t)(batch.size() - n_tokens_prev) < prefill_chunk) {
                         // get next token to process
                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                         if (cur_tok == LLAMA_TOKEN_NULL) {

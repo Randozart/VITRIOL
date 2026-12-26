@@ -82,6 +82,8 @@ inline void check_knobs(const ManifestInput & in, const Knobs & k, std::vector<C
                "invalid VITRIOL_KV_CACHE_MAX_GB=" + k.kv_cache_max_gb_invalid);
     push_check(out, "kv_disk_trim_x_env", k.kv_disk_trim_x_invalid.empty(),
                "invalid VITRIOL_KV_DISK_TRIM_X=" + k.kv_disk_trim_x_invalid);
+    push_check(out, "prefill_chunk_when_decode_env", k.prefill_chunk_when_decode_invalid.empty(),
+               "invalid VITRIOL_PREFILL_CHUNK_WHEN_DECODE=" + k.prefill_chunk_when_decode_invalid);
 }
 
 inline void check_sm_cap(const json & split, std::vector<Check> & out) {
@@ -180,6 +182,7 @@ inline json runtime_manifest(const ManifestInput & in, const Knobs & k) {
         { "responses_namespace_budget_bytes", k.responses_namespace_budget_bytes },
         { "kv_disk_trim_x",                   k.kv_disk_trim_x                   },
         { "pipeline_parallel_env",            k.pipeline_parallel                },
+        { "prefill_chunk_when_decode",        k.prefill_chunk_when_decode        },
     };
     if (k.kv_cache_max_gb.has_value()) {
         runtime["kv_cache_max_gb"] = *k.kv_cache_max_gb;

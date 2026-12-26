@@ -1,6 +1,7 @@
 // CPU-only tests for the additive GET /runtime manifest builder (schema 1).
 #include "vitriol-runtime-manifest.h"
 
+#include <cstdlib>
 #include <iostream>
 
 using vitriol_runtime::json;
@@ -64,6 +65,26 @@ int main() {
     CHECK(m["sm_cap"][0]["applied"] == true);
     CHECK(m["pipeline"]["enabled"] == false);
     CHECK(m["pipeline"]["reason"] == "single_device");
+    CHECK(m["runtime"]["prefill_chunk_when_decode"] == 0);
+
+    // Stage 3 helper: default off, cap only when another slot decodes.
+    CHECK(vitriol_runtime::prefill_quantum(256, false, 64) == 256);
+    CHECK(vitriol_runtime::prefill_quantum(256, true, 0) == 256);
+    CHECK(vitriol_runtime::prefill_quantum(256, true, 64) == 64);
+    CHECK(vitriol_runtime::prefill_quantum(64, true, 128) == 64);
+    CHECK(vitriol_runtime::prefill_quantum(256, true, 1) == 1);
+    CHECK(vitriol_runtime::prefill_quantum(0, true, 64) == 0);
+
+    // Env parsing contract (shared knob, default off, invalid reported).
+    unsetenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE");
+    CHECK(Knobs::from_env().prefill_chunk_when_decode == 0);
+    setenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE", "64", 1);
+    CHECK(Knobs::from_env().prefill_chunk_when_decode == 64);
+    CHECK(Knobs::from_env().prefill_chunk_when_decode_invalid.empty());
+    setenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE", "-5", 1);
+    CHECK(Knobs::from_env().prefill_chunk_when_decode == 0);
+    CHECK(Knobs::from_env().prefill_chunk_when_decode_invalid == "-5");
+    unsetenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE");
 
     in.n_ctx = 100000;  // < 2 * 184320
     k.ckpt_ring_max_mib = 0;
@@ -80,6 +101,14 @@ int main() {
         if (id == "sm_cap" && c["ok"] == false) saw_cap = true;
     }
     CHECK(saw_pool && saw_ring && saw_ns && saw_cap);
+    k.prefill_chunk_when_decode = 64;
+    k.prefill_chunk_when_decode_invalid = "bad";
+    const json bad_knob = vitriol_runtime::runtime_manifest(valid_input(), k);
+    bool saw_knob = false;
+    for (const auto & c : bad_knob["checks"]) {
+        if (c["id"] == "prefill_chunk_when_decode_env" && c["ok"] == false) saw_knob = true;
+    }
+    CHECK(saw_knob);
 
     if (failures) {
         std::cerr << failures << " failure(s)\n";

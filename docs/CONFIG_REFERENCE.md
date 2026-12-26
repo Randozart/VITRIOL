@@ -111,6 +111,21 @@ Inkling 2 decode (`n_tokens ≤ 32`) uses the banded attention op (1–32-row ke
 
 ---
 
+## Optional decode-priority prefill quantum: `VITRIOL_PREFILL_CHUNK_WHEN_DECODE` (default: `0` / off)
+
+When a prompt-prefill slot shares a card with a slot already generating
+(`SLOT_STATE_GENERATING`), the engine currently fills up to `n_ubatch` (256)
+prompt tokens per iteration, which stretches decode latency. Set
+`VITRIOL_PREFILL_CHUNK_WHEN_DECODE=64` (or another token count `1..65536`) to
+cap only the prefilling slot's chunk for that iteration via the pure helper
+`vitriol_runtime::prefill_quantum(n_ubatch, has_decoding_slot, knob)`. `0`/unset
+keeps the existing fair-share `n_ubatch` behavior; the cap is no-op when no
+slot is generating, and `n_batch`/`n_ubatch` model buffers and checkpoint
+offsets are unchanged. Invalid values are ignored and reported in `/runtime`
+as `runtime.prefill_chunk_when_decode` plus the
+`prefill_chunk_when_decode_env` check; default stays off until a scratch
+prefill/decode quantum gate chooses the latency trade-off.
+
 ## Optional cross-GPU split: `VITRIOL_PIPELINE_PARALLEL` (default: on; `=0` disables)
 
 **Live 2026-12-25 evening is per-card dual servers (2 × 184,320 slots each,

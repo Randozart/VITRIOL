@@ -17,6 +17,7 @@ CRITICAL = [
     "VITRIOL_KV_CACHE_MAX_GB",
     "VITRIOL_KV_DISK_TRIM_X",
     "VITRIOL_PIPELINE_PARALLEL",
+    "VITRIOL_PREFILL_CHUNK_WHEN_DECODE",
 ]
 RUNTIME_HEADER = ROOT / "engine" / "include" / "vitriol-runtime.h"
 

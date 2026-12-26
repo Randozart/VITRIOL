@@ -36,6 +36,10 @@ struct Knobs {
     std::string           kv_disk_trim_x_invalid;
     /// VITRIOL_PIPELINE_PARALLEL (default on; "0" disables split pipeline).
     bool                  pipeline_parallel = true;
+    /// VITRIOL_PREFILL_CHUNK_WHEN_DECODE (0/unset = off; >0 caps a prefilling
+    /// slot's tokens per iteration while another slot is generating).
+    uint32_t              prefill_chunk_when_decode = 0;
+    std::string           prefill_chunk_when_decode_invalid;
 
     static Knobs from_env() {
         Knobs k;
@@ -94,9 +98,36 @@ struct Knobs {
                 k.pipeline_parallel = std::atoi(e) != 0;
             }
         }
+        if (const char * e = std::getenv("VITRIOL_PREFILL_CHUNK_WHEN_DECODE")) {
+            if (e[0] != '\0') {
+                try {
+                    const long long parsed = std::stoll(e);
+                    if (parsed >= 0 && parsed <= 65536) {
+                        k.prefill_chunk_when_decode = (uint32_t) parsed;
+                    } else {
+                        k.prefill_chunk_when_decode_invalid = e;
+                    }
+                } catch (...) {
+                    k.prefill_chunk_when_decode_invalid = e;
+                }
+            }
+        }
         return k;
     }
 };
+
+/// Cap a prefilling slot's chunk for one iteration.
+/// 0 knob or no decoding slot = unchanged n_ubatch; otherwise min(n_ubatch, knob).
+inline uint32_t prefill_quantum(int32_t n_ubatch, bool has_decoding_slot, uint32_t knob) {
+    if (n_ubatch <= 0) {
+        return 0;
+    }
+    const uint32_t ub = (uint32_t) n_ubatch;
+    if (!has_decoding_slot || knob == 0) {
+        return ub;
+    }
+    return std::min(ub, knob);
+}
 
 /// Process-wide snapshot of the critical runtime knobs (read once).
 inline const Knobs & process_knobs() {

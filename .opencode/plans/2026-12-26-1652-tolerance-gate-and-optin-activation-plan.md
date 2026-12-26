@@ -2,7 +2,14 @@
 
 Date: 2026-12-26 16:52 CET. Mode: PLAN (Markdown only; no code/config/live
 state changed by this plan).
-Status: **PROPOSED — awaiting confirmation before implementation.**
+Status: **EXECUTED / REPORTED (2026-12-26 18:15 CET)** — tolerance gate
+implemented and calibrated; 32 passed on both cards and was activated on GPU0
+only; ngram-simple rejected fail-closed due missing draft-token logprobs;
+no engine defaults changed. Report:
+`.opencode/plans/2026-12-26-1815-tolerance-gate-report.md`.
+Calibration note: tolerance defaults became `max_margin=0.25`,
+`max_logprob_delta=0.60` (initial provisional values .10/.50 failed valid
+near-tie paths; rationale and data in report).
 Follow-up to:
 `.opencode/plans/2026-12-26-1518-further-optimization-plan.md` and report
 `.opencode/plans/2026-12-26-1645-further-optimization-report.md`.

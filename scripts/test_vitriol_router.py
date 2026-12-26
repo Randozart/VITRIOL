@@ -609,6 +609,66 @@ class PurePolicyTests(unittest.TestCase):
         d = vr.choose_route("s1", views, {}, {}, 0, 50000, 60, 10000)
         self.assertEqual((d.upstream, d.slot, d.reason), ("gpu1", 0, "queue"))
 
+    def test_decode_aware_placement_avoids_decoding_card(self):
+        views = self._views(
+            fast_slots=[
+                {
+                    "id": 0,
+                    "is_processing": True,
+                    "n_prompt_tokens": 50000,
+                    "next_token": [{"n_decoded": 42, "has_next_token": True}],
+                    "decode_tps": 14.0,
+                },
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 10},
+            ]
+        )
+        d_on = vr.choose_route(
+            "new", views, {}, {}, 0, 100, 60, 10000, prefer_decode_isolation=True
+        )
+        self.assertEqual((d_on.upstream, d_on.slot, d_on.reason), ("gpu0", 0, "spill"))
+        d_off = vr.choose_route(
+            "new", views, {}, {}, 0, 100, 60, 10000, prefer_decode_isolation=False
+        )
+        self.assertEqual((d_off.upstream, d_off.slot), ("gpu1", 1))
+        # A prefill slot (n_decoded == 0) does not trigger decode isolation.
+        views = self._views(
+            fast_slots=[
+                {
+                    "id": 0,
+                    "is_processing": True,
+                    "n_prompt_tokens": 50000,
+                    "next_token": [{"n_decoded": 0, "has_next_token": True}],
+                },
+                {"id": 1, "is_processing": False, "n_prompt_tokens": 10},
+            ]
+        )
+        d_prefill = vr.choose_route("new", views, {}, {}, 0, 100, 60, 10000)
+        self.assertEqual((d_prefill.upstream, d_prefill.slot), ("gpu1", 1))
+
+    def test_affinity_parity_fresh_2plus2_spread_unchanged(self):
+        views = self._views()
+        now = 1000.0
+        aff = {}
+        assigned = {}
+        placements = {}
+        got = []
+        for i, key in enumerate(("a", "b", "c", "d")):
+            d = vr.choose_route(
+                key, views, aff, assigned, now, 50000, 3600, 16384, placements=placements
+            )
+            self.assertIsNotNone(d)
+            got.append((d.upstream, d.slot))
+            aff[key] = (d.upstream, d.slot, now)
+            placements[key] = (d.upstream, d.slot, now)
+            assigned[(d.upstream, d.slot)] = now
+            for s in views[0].slots if d.upstream == "gpu1" else views[1].slots:
+                if int(s.get("id", 0)) == d.slot:
+                    s["is_processing"] = True
+        self.assertEqual(
+            sorted(got),
+            [("gpu0", 0), ("gpu0", 1), ("gpu1", 0), ("gpu1", 1)],
+        )
+
     def test_four_large_sessions_spread_2plus2(self):
         """Four fresh large sessions distribute one per card slot (2+2)."""
         views = self._views()
@@ -1125,6 +1185,94 @@ class HttpIntegrationTests(unittest.TestCase):
         server, base = make_router(engines, priorities, **kw)
         self.servers.append(server)
         return server, base
+
+    def _pin_sole_gpu0(self, server):
+        now = time.time()
+        st = server.router_state
+        st.affinity.clear()
+        st.placements.clear()
+        st.slot_owner.clear()
+        st.affinity["hdr:A"] = ("gpu0", 0, now)
+        st.placements["hdr:A"] = ("gpu0", 0, now)
+        st.slot_owner[("gpu0", 0)] = "hdr:A"
+
+    def test_promote_sole_capped_session_to_fast_via_kv_port(self):
+        self._kv_dirs()
+        server, base = self._router(
+            [self.fast, self.slow], kv_port=True, promote_sole_to_fast=True
+        )
+        self._pin_sole_gpu0(server)
+        self.slow.slots[0]["n_prompt_tokens"] = 5000
+        st, raw = http_post(
+            base + "/v1/chat/completions",
+            chat_req("promote"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        self.assertIn(b"ok from gpu1", raw)
+        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu1", 0))
+        self.assertEqual(server.router_state.affinity["hdr:A"][:2], ("gpu1", 0))
+        self.assertTrue(self.slow.saved, "expected source save on promotion")
+        self.assertTrue(self.fast.restored, "expected target restore on promotion")
+        self.assertEqual(server.router_state.promotions, 1)
+        self.assertTrue(server.router_state.decisions[-1].get("promoted"))
+        status = json.loads(http_get(base + "/router/status")[1])
+        self.assertEqual(status["counters"]["promotions"], 1)
+        metrics = http_get(base + "/metrics")[1].decode()
+        self.assertIn("vitriol_router_promotions_total 1", metrics)
+
+    def test_promote_skipped_when_fast_busy_or_kv_port_fails(self):
+        self._kv_dirs()
+        server, base = self._router(
+            [self.fast, self.slow], kv_port=True, promote_sole_to_fast=True
+        )
+        # Fast card busy: promotion is skipped and the session stays on GPU0.
+        self.fast.slots[0]["is_processing"] = True
+        server.router_state.probe_once()
+        self._pin_sole_gpu0(server)
+        st, raw = http_post(
+            base + "/v1/chat/completions",
+            chat_req("busy"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        self.assertIn(b"ok from gpu0", raw)
+        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu0", 0))
+        self.assertEqual(server.router_state.promotions, 0)
+        # KV port restore failure rolls the promotion back to GPU0.
+        self.fast.slots[0]["is_processing"] = False
+        self.fast.fail_restore = True
+        server.router_state.probe_once()
+        self.slow.saved.clear()
+        self._pin_sole_gpu0(server)
+        self.slow.slots[0]["n_prompt_tokens"] = 5000
+        st, raw = http_post(
+            base + "/v1/chat/completions",
+            chat_req("restore-fails"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        self.assertIn(b"ok from gpu0", raw)
+        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu0", 0))
+        self.assertEqual(server.router_state.affinity["hdr:A"][:2], ("gpu0", 0))
+        self.assertFalse(server.router_state.decisions[-1].get("promoted", False))
+        self.assertGreaterEqual(server.router_state.kv_ports["fallback"], 1)
+        self.assertNotIn(("gpu1", 0), server.router_state.leases)
+
+    def test_promote_skipped_when_kv_port_disabled(self):
+        server, base = self._router(
+            [self.fast, self.slow], kv_port=False, promote_sole_to_fast=True
+        )
+        self._pin_sole_gpu0(server)
+        st, raw = http_post(
+            base + "/v1/chat/completions",
+            chat_req("disabled"),
+            headers={"x-session-id": "A"},
+        )
+        self.assertEqual(st, 200)
+        self.assertIn(b"ok from gpu0", raw)
+        self.assertEqual(server.router_state.placements["hdr:A"][:2], ("gpu0", 0))
+        self.assertEqual(server.router_state.promotions, 0)
 
     def test_responses_alias_is_routed_and_pinned(self):
         # llama-server serves /responses and /chat/completions without /v1;

@@ -72,6 +72,9 @@ class RouterConfig:
     kv_port: bool = False
     kv_port_timeout_ms: int = 5000
     kv_port_max_bytes: int = 4294967296
+    prefer_decode_isolation: bool = True
+    promote_sole_to_fast: bool = True
+    promote_cooldown_s: int = 3600
     log_file: str = ""
     upstreams: list[UpstreamConfig] = dataclasses.field(default_factory=list)
 
@@ -107,6 +110,9 @@ def load_config(path: str, port_override: Optional[int] = None) -> RouterConfig:
         kv_port=bool(r.get("kv_port", False)),
         kv_port_timeout_ms=max(50, int(r.get("kv_port_timeout_ms", 5000))),
         kv_port_max_bytes=max(0, int(r.get("kv_port_max_bytes", 4294967296))),
+        prefer_decode_isolation=bool(r.get("prefer_decode_isolation", True)),
+        promote_sole_to_fast=bool(r.get("promote_sole_to_fast", True)),
+        promote_cooldown_s=max(0, int(r.get("promote_cooldown_s", 3600))),
         log_file=str(log_cfg.get("file", "")),
         upstreams=ups,
     )
@@ -357,6 +363,8 @@ class Decision:
     overflow: bool = False
     preferred: Optional[tuple[str, int]] = None
     kv_port: str = ""
+    promoted: bool = False
+    promotion_fallback: Optional[tuple[str, int]] = None
 
 
 def _slot_ids(view: UpstreamView) -> Optional[set[int]]:
@@ -391,6 +399,25 @@ def _has_other_free_upstream(views: list[UpstreamView], pinned: str) -> bool:
     )
 
 
+def _slot_is_decoding(slot: Mapping[str, Any]) -> bool:
+    """True when a processing slot is generating (not prefilling)."""
+    if not slot.get("is_processing"):
+        return False
+    next_token = slot.get("next_token")
+    if isinstance(next_token, list) and next_token:
+        first = next_token[0]
+        if isinstance(first, dict) and int(first.get("n_decoded") or 0) > 0:
+            return True
+    if int(slot.get("n_decoded") or 0) > 0:
+        return True
+    return float(slot.get("decode_tps") or 0.0) > 0.0
+
+
+def _has_decoding_slot(view: UpstreamView) -> bool:
+    """True when any slot on this upstream is currently decoding."""
+    return any(_slot_is_decoding(slot) for slot in view.slots)
+
+
 def choose_route(
     session: Optional[str],
     views: list[UpstreamView],
@@ -402,6 +429,7 @@ def choose_route(
     spill_max_tokens: int,
     active_ttl_s: Optional[float] = None,
     placements: Optional[Mapping[str, tuple[str, int, float]]] = None,
+    prefer_decode_isolation: bool = True,
 ) -> Optional[Decision]:
     """Pure routing decision (plan I3-I5). None = no upstream healthy."""
     if active_ttl_s is None:
@@ -478,7 +506,12 @@ def choose_route(
             continue
         eligible.append((view, free))
     eligible.sort(
-        key=lambda vf: (reserved.get(vf[0].name, 0), vf[0].priority, vf[0].name)
+        key=lambda vf: (
+            1 if (prefer_decode_isolation and _has_decoding_slot(vf[0])) else 0,
+            reserved.get(vf[0].name, 0),
+            vf[0].priority,
+            vf[0].name,
+        )
     )
     if eligible:
         view, free = eligible[0]
@@ -731,10 +764,14 @@ class RouterState:
         self._lease_seq = 0
         self.slot_owner: dict[tuple[str, int], str] = {}
         self.kv_ports: dict[str, int] = {"ok": 0, "skip": 0, "fallback": 0}
+        self.runtime_ids: dict[str, Optional[tuple[Any, ...]]] = {}
+        self._runtime_checked_at: dict[str, float] = {}
+        self.promoted_at: dict[str, float] = {}
         self.routed: dict[tuple[str, int], int] = collections.defaultdict(int)
         self.affinity_hits = 0
         self.spills = 0
         self.failovers = 0
+        self.promotions = 0
         self.decisions: collections.deque = collections.deque(maxlen=50)
         self.proxy_recent: collections.deque = collections.deque(maxlen=20)
         self._log_lock = threading.Lock()
@@ -840,13 +877,27 @@ class RouterState:
         now = time.time()
         for up in self.cfg.upstreams:
             slots = self._fetch_slots(up)
+            need_runtime = False
             with self.lock:
+                was_up = self.up[up.name]
                 if slots is not None:
                     self.up[up.name] = True
                     self.last_ok[up.name] = now
                     self.slots[up.name] = slots
+                    checked = self._runtime_checked_at.get(up.name, 0.0)
+                    if (
+                        not was_up
+                        or up.name not in self.runtime_ids
+                        or (self.runtime_ids.get(up.name) is None and now - checked > 5.0)
+                    ):
+                        need_runtime = True
+                        self._runtime_checked_at[up.name] = now
                 else:
                     self.up[up.name] = False
+            if need_runtime:
+                ident = self._runtime_identity(up)
+                with self.lock:
+                    self.runtime_ids[up.name] = ident
 
     def start_probe(self) -> None:
         def loop() -> None:
@@ -1115,6 +1166,101 @@ class RouterState:
                     flush=True,
                 )
 
+    def _promotion_target_locked(
+        self, key: str, chosen: Decision, now: float, views: list[UpstreamView]
+    ) -> Optional[Decision]:
+        """Return a sole-session promotion to an idle uncapped upstream."""
+        if not self.cfg.promote_sole_to_fast:
+            return None
+        if chosen.reason != "affinity" or not chosen.affinity:
+            return None
+        pref_up = self._upstream(chosen.upstream)
+        if pref_up is None or pref_up.priority <= 0:
+            return None
+        if self.promoted_at.get(key, -1e18) + self.cfg.promote_cooldown_s > now:
+            return None
+        if not self.cfg.kv_port:
+            return None
+        if any(s.get("is_processing") for view in views for s in view.slots):
+            return None
+        reserved = _reserved_counts(self.affinity, now, self.cfg.session_ttl_s)
+        src_dir = pref_up.slot_save_dir
+        src_id = self.runtime_ids.get(pref_up.name)
+        if not src_dir or not os.path.isdir(src_dir) or src_id is None:
+            return None
+        candidates: list[tuple[UpstreamView, list[dict]]] = []
+        for view in views:
+            if view.name == pref_up.name or not view.up or view.priority >= pref_up.priority:
+                continue
+            if reserved.get(view.name, 0) > 0:
+                continue
+            dst_up = self._upstream(view.name)
+            if dst_up is None or not dst_up.slot_save_dir or not os.path.isdir(dst_up.slot_save_dir):
+                continue
+            if self.runtime_ids.get(view.name) != src_id:
+                continue
+            if not view.slots or any(s.get("is_processing") for s in view.slots):
+                continue
+            free = [s for s in view.slots if not s.get("is_processing")]
+            if free:
+                candidates.append((view, free))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda vf: (vf[0].priority, vf[0].name))
+        view, free = candidates[0]
+        pick = min(
+            free,
+            key=lambda s: (
+                int(s.get("n_prompt_tokens") or 0),
+                float(self.slot_assigned.get((view.name, int(s.get("id", 0))), 0.0)),
+                int(s.get("id", 0)),
+            ),
+        )
+        slot = int(pick.get("id", 0))
+        return Decision(
+            view.name,
+            slot,
+            "free-fast",
+            False,
+            promoted=True,
+            promotion_fallback=(pref_up.name, chosen.slot),
+        )
+
+    def rollback_promotion(
+        self, key: str, decision: Decision, target_lease_token: Optional[str]
+    ) -> Optional[tuple[UpstreamConfig, int, Optional[str]]]:
+        """Return a failed promotion request to its original capped slot."""
+        fallback = decision.promotion_fallback
+        if fallback is None:
+            return None
+        fup = self._upstream(fallback[0])
+        if fup is None:
+            return None
+        now = time.time()
+        with self.lock:
+            slots = self.slots.get(fup.name, [])
+            slot_data = self._find_slot(slots, fallback[1])
+            if slot_data is None or slot_data.get("is_processing"):
+                return None
+            if (fup.name, fallback[1]) in self.leases:
+                return None
+            if target_lease_token:
+                key_tok = self._lease_tokens.pop(target_lease_token, None)
+                if key_tok is not None:
+                    old_lease = self.leases.get(key_tok)
+                    if old_lease is not None and old_lease.token == target_lease_token:
+                        self.leases.pop(key_tok, None)
+            old_target = (decision.upstream, decision.slot)
+            if self.slot_owner.get(old_target) == key:
+                self.slot_owner.pop(old_target, None)
+            self.affinity[key] = (fup.name, fallback[1], now)
+            self.placements[key] = (fup.name, fallback[1], now)
+            self.slot_owner[(fup.name, fallback[1])] = key
+            self.slot_assigned[(fup.name, fallback[1])] = now
+            lease = self._new_lease_locked(key, fup.name, fallback[1])
+            self._save_affinity()
+            return fup, fallback[1], lease
+
     # -- routing ---------------------------------------------------------
 
     def route_completion(
@@ -1151,6 +1297,7 @@ class RouterState:
                     self.cfg.spill_max_tokens,
                     float(self.cfg.session_ttl_s),
                     placements=self.placements,
+                    prefer_decode_isolation=self.cfg.prefer_decode_isolation,
                 )
                 if chosen is not None and explicit_global is None:
                     # was this an affinity hit or a failover?
@@ -1162,6 +1309,11 @@ class RouterState:
                         and not (now - ent[2] > self.affinity_ttl_s)
                     ):
                         self.failovers += 1
+                    promoted = self._promotion_target_locked(key, chosen, now, views)
+                    if promoted is not None:
+                        chosen = promoted
+                        self.promotions += 1
+                        self.promoted_at[key] = now
 
             # explicit id_slot from a client pins that slot only
             if chosen is None:
@@ -1248,6 +1400,8 @@ class RouterState:
             }
             if d.preferred is not None:
                 rec["preferred"] = [d.preferred[0], d.preferred[1]]
+            if d.promoted:
+                rec["promoted"] = True
             self.decisions.append(rec)
             if self.cfg.log_file:
                 try:
@@ -1307,6 +1461,7 @@ class RouterState:
                     "affinity_hits": self.affinity_hits,
                     "spills": self.spills,
                     "failovers": self.failovers,
+                    "promotions": self.promotions,
                     "kv_ports": dict(self.kv_ports),
                 },
                 "recent": list(self.decisions),
@@ -1334,6 +1489,8 @@ class RouterState:
             lines.append(f"vitriol_router_spills_total {self.spills}")
             lines.append("# TYPE vitriol_router_failovers_total counter")
             lines.append(f"vitriol_router_failovers_total {self.failovers}")
+            lines.append("# TYPE vitriol_router_promotions_total counter")
+            lines.append(f"vitriol_router_promotions_total {self.promotions}")
             lines.append("# TYPE vitriol_router_kv_ports_total counter")
             for bucket in ("ok", "skip", "fallback"):
                 lines.append(
@@ -1629,6 +1786,17 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
             elif source_lease_token is not None:
                 self.state.release_lease(source_lease_token)
                 source_lease_token = None
+            if decision.promoted and kv_status != "ok":
+                fallback = self.state.rollback_promotion(key, decision, lease_token)
+                if fallback is not None:
+                    up, slot, lease_token = fallback
+                    decision.upstream = up.name
+                    decision.slot = slot
+                    decision.reason = "affinity"
+                    decision.affinity = True
+                    decision.promoted = False
+                    decision.promotion_fallback = None
+                    kv_status = f"{kv_status};rolled_back"
             decision.kv_port = kv_status
             self.state.record_decision(decision, key, est, kv_status)
             obj["id_slot"] = slot

@@ -306,7 +306,12 @@ All-busy queues stay on the preferred card. Optional `kv_port = true` with
 per-upstream `slot_save_dir` opportunistically saves/copies/restores slot KV
 (plus `.ckptring`) across cards when `/runtime` schema-1 identities match and
 both slots are idle, falling back to fresh routing on any error/timeout;
-in-flight slots are leased during routing/migration. Aggregates `/health`,
+in-flight slots are leased during routing/migration. Decode-aware placement
+(`prefer_decode_isolation = true`) avoids a decoding card when another card
+has free capacity; `promote_sole_to_fast = true` promotes a lone capped-card
+session to an idle uncapped card via the KV port (no-op without kv_port and
+matching `/runtime` identities/dirs; failed migration rolls back to the old
+slot; `promote_cooldown_s` hysteresis). Aggregates `/health`,
 `/slots` (global ids 0..3 + `upstream`/`upstream_slot`), `/metrics`,
 `/metrics/per-upstream`, `/props`, `/v1/models`; diagnostics at
 `GET /router/status` and `~/.vitriol/router.log`.

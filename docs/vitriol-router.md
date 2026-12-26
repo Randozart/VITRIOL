@@ -57,7 +57,13 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
   (unexpired `session_ttl_s` affinity entries), ties broken by `priority`;
   within that upstream pick the free slot with the smallest `n_prompt_tokens`
   (cheapest eviction). With two slots per card this alternates GPU1, GPU0,
-  GPU1, GPU0 for four fresh small sessions. For a large prompt
+  GPU1, GPU0 for four fresh small sessions. Decode-aware placement
+  (`prefer_decode_isolation = true`, default): when another eligible card has
+  free capacity and no decoding slot, a card with a currently decoding slot
+  (`is_processing` plus `next_token[0].n_decoded > 0` or `decode_tps > 0`) is
+  ranked after it, so a new prefill is not co-located with active decode when
+  avoidable; prefill-only slots (`n_decoded == 0`) do not trigger the penalty,
+  and the 2+2 fresh spread is unchanged when neither card is decoding. For a large prompt
   (`est_tokens > spill_max_tokens`), GPU0 is skipped only while a faster
   upstream is completely idle (no processing slots) and can take the prompt
   alone; once the fast card already has an active session or has no free slot,
@@ -122,6 +128,18 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
   upstream/slot owns the queue. In-flight slots are leased (`leases` count in
   `/router/status`) so concurrent requests cannot choose or restore the same
   slot; affinity/placement writes are persisted atomically on every route.
+- Sole-session promotion (`promote_sole_to_fast = true`, default; no-op when
+  `kv_port` is off or identities/dirs do not match): when a session is
+  preferred on a capped upstream (`priority > 0`), no slot anywhere is
+  processing, the faster upstream has zero reserved sessions and all slots
+  idle, and both `/runtime` identities plus `slot_save_dir` directories match,
+  the router promotes the request to the idle uncapped card, ports KV through
+  the same save/copy/restore path, and updates preferred to the new card
+  (`decision.promoted = true`, `reason = "free-fast"`). A KV-port failure rolls
+  the route back to the original capped slot (`kv_port` ends in
+  `;rolled_back`) and the client still succeeds. Hysteresis:
+  `promote_cooldown_s` (default 3600 s) plus updating preferred to the fast
+  card prevents ping-pong; a failed promotion also respects the cooldown.
 - Optional opportunistic KV port (`kv_port = true` in `[router]`, per-upstream
   `slot_save_dir`): on return/overflow moves the router live-checks source and
   target slots idle, verifies matching `/runtime` schema-1 identity (`model`
@@ -133,8 +151,9 @@ GPU0 SM-capped engine (`:8280`, priority 1, 2 × 184,320-token slots).
   Any failure/timeout/busy slot/size budget/identity mismatch falls back to
   normal fresh routing without failing the client; no reference checkpoints or
   backups are touched. Counters: `vitriol_router_kv_ports_total{result}`,
-  status `counters.kv_ports`; decisions include `overflow`, `preferred`,
-  `kv_port`. Latest router tests: **49**.
+  `vitriol_router_promotions_total`, status `counters.kv_ports` and
+  `counters.promotions`; decisions include `overflow`, `preferred`, `kv_port`,
+  `promoted`. Latest router tests: **54**.
 
 ## Configuration (`~/.vitriol/router.toml`)
 
@@ -153,6 +172,9 @@ spill_max_tokens = 16384
 kv_port = true
 kv_port_timeout_ms = 5000
 kv_port_max_bytes = 4294967296
+prefer_decode_isolation = true
+promote_sole_to_fast = true
+promote_cooldown_s = 3600
 
 [[upstream]]
 name = "gpu1"

@@ -23,6 +23,13 @@ affinity_ttl_s = 86400
 kv_port = false
 kv_port_timeout_ms = 5000
 kv_port_max_bytes = 4294967296
+# Decode-aware placement: avoid a card that is currently decoding when the
+# other eligible card is free (preserves 2+2 spread when neither decodes).
+prefer_decode_isolation = true
+# Promote a lone idle capped-card session to the idle uncapped card via the
+# KV port (no-op unless kv_port + matching identities/dirs are configured).
+promote_sole_to_fast = true
+promote_cooldown_s = 3600
 
 [[upstream]]
 name = "gpu1"

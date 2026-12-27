@@ -551,6 +551,44 @@ static cudaStream_t ggml_cuda_buffer_stream(int device) {
     return green_stream != nullptr ? green_stream : cudaStreamPerThread;
 }
 
+// VITRIOL dream engine (gc-split, stage 2): cross-partition execution order.
+//
+// The prefill partition (green-context stream) and the primary partition
+// (default-context stream) belong to different CUDA contexts, and CUDA does
+// not allow cudaStreamWaitEvent across contexts. Every boundary where the
+// engine relies on in-order execution across the two partitions is therefore
+// a host-side drain of the sibling stream:
+//   - host transfers (input staging, logits / sampling readback) drain the
+//     prefill stream unless they already run on it;
+//   - graph compute drains the other workload class's stream before it
+//     enqueues (prefill after a decode graph, decode after a prefill graph),
+//     so a prefill ubatch never reads stale KV/recurrent state and a decode
+//     ubatch never reads state a prefill ubatch is still writing.
+// Within one partition the stream stays strictly FIFO; nothing is added per
+// node. With the partition off both helpers are no-ops.
+static void vitriol_gc_handoff_xfer(int device, cudaStream_t xfer_stream) {
+    const cudaStream_t pre = vitriol_gc_prefill_stream_enabled(device);
+    if (pre != nullptr && xfer_stream != pre) {
+        CUDA_CHECK(cudaStreamSynchronize(pre));
+    }
+}
+
+static void vitriol_gc_handoff_graph_compute(ggml_backend_cuda_context * cuda_ctx) {
+    const int device = cuda_ctx->device;
+    const cudaStream_t pre = vitriol_gc_prefill_stream_enabled(device);
+    if (pre == nullptr) {
+        return;
+    }
+    if (!vitriol_runtime::is_prefill_class()) {
+        CUDA_CHECK(cudaStreamSynchronize(pre));
+        return;
+    }
+    const cudaStream_t base = cuda_ctx->streams[device][cuda_ctx->curr_stream_no];
+    if (base != nullptr) {
+        CUDA_CHECK(cudaStreamSynchronize(base));
+    }
+}
+
 // this is faster on Windows
 // probably because the Windows CUDA libraries forget to make this check before invoking the drivers
 void ggml_cuda_set_device(int device) {
@@ -1247,6 +1285,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    vitriol_gc_handoff_xfer(ctx->device, ggml_cuda_buffer_stream(ctx->device));
     CUDA_CHECK(cudaMemsetAsync((char *) tensor->data + offset, value, size, ggml_cuda_buffer_stream(ctx->device)));
     CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
@@ -1255,6 +1294,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    vitriol_gc_handoff_xfer(ctx->device, ggml_cuda_buffer_stream(ctx->device));
     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, ggml_cuda_buffer_stream(ctx->device)));
     CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
@@ -1263,6 +1303,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    vitriol_gc_handoff_xfer(ctx->device, ggml_cuda_buffer_stream(ctx->device));
     CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, ggml_cuda_buffer_stream(ctx->device)));
     CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
@@ -1272,6 +1313,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    vitriol_gc_handoff_xfer(ctx->device, ggml_cuda_buffer_stream(ctx->device));
     CUDA_CHECK(cudaMemcpy2DAsync(
         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, ggml_cuda_buffer_stream(ctx->device)));
     CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
@@ -1282,6 +1324,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    vitriol_gc_handoff_xfer(ctx->device, ggml_cuda_buffer_stream(ctx->device));
     CUDA_CHECK(cudaMemcpy2DAsync(
         data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, ggml_cuda_buffer_stream(ctx->device)));
     CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
@@ -1297,6 +1340,7 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
         const int dst_physical = ggml_cuda_get_physical_device(dst_ctx->device);
         ggml_cuda_set_device(dst_ctx->device);
         const cudaStream_t cpy_stream = ggml_cuda_buffer_stream(dst_ctx->device);
+        vitriol_gc_handoff_xfer(dst_ctx->device, cpy_stream);
         if (src_physical == dst_physical) {
             CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(src), cudaMemcpyDeviceToDevice, cpy_stream));
         } else {
@@ -1318,6 +1362,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    vitriol_gc_handoff_xfer(ctx->device, ggml_cuda_buffer_stream(ctx->device));
     CUDA_CHECK(cudaMemsetAsync(ctx->dev_ptr, value, buffer->size, ggml_cuda_buffer_stream(ctx->device)));
     CUDA_CHECK(cudaStreamSynchronize(ggml_cuda_buffer_stream(ctx->device)));
 }
@@ -3164,6 +3209,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
+    vitriol_gc_handoff_xfer(cuda_ctx->device, cuda_ctx->stream());
     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
 }
 
@@ -3173,6 +3219,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
+    vitriol_gc_handoff_xfer(cuda_ctx->device, cuda_ctx->stream());
     CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
 }
 
@@ -3183,6 +3230,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
+    vitriol_gc_handoff_xfer(cuda_ctx->device, cuda_ctx->stream());
     CUDA_CHECK(cudaMemcpy2DAsync(
         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
 }
@@ -3194,6 +3242,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const 
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
+    vitriol_gc_handoff_xfer(cuda_ctx->device, cuda_ctx->stream());
     CUDA_CHECK(cudaMemcpy2DAsync(
         data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
 }
@@ -3226,6 +3275,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
 
     if (backend_src != backend_dst) {
         // copy on src stream
+        vitriol_gc_handoff_xfer(cuda_ctx_src->device, cuda_ctx_src->stream());
         // compare the backing physical devices: distinct virtual devices may share one physical GPU,
         // in which case a same-device copy (not a peer copy) is required
         const int src_physical = ggml_cuda_get_physical_device(cuda_ctx_src->device);
@@ -5251,6 +5301,8 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     ggml_cuda_set_device(cuda_ctx->device);
+
+    vitriol_gc_handoff_graph_compute(cuda_ctx);
 
     // VITRIOL LULL (Phase 0): env-gated per-device split timing + VRAM watermark.
     // Measures how long each device spends computing a sched split (busy) and how

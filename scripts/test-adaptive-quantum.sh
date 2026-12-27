@@ -14,6 +14,10 @@
 #      VITRIOL_ADAPTIVE_THERMAL_GUARD_C (optional, passed to the server),
 #      VITRIOL_ADAPTIVE_ACCEPT_BAR (strict [default, pre-registered] | dominant
 #        [amended: adaptive decode >= 1.20x fixed32 AND prefill >= fixed32]),
+#      VITRIOL_ADAPTIVE_GC_SM (optional; integer >0 -> arms suffixed "+gc" in the
+#        mode spec launch with VITRIOL_PREFILL_GC_SM=<value>; plan 2026-12-27 1130),
+#      VITRIOL_ADAPTIVE_GC_PREFILL_FLOOR (dominant bar prefill floor for +gc arms,
+#        default 0.75 of fixed:32; the GC partition slows prefill by construction),
 #      VITRIOL_ADAPTIVE_OUT (default /scratch/test-adaptive-quantum-result.jsonl).
 set -euo pipefail
 
@@ -28,6 +32,8 @@ PROMPT_REPS="${VITRIOL_ADAPTIVE_PROMPT_REPS:-160}"
 OUT_JSONL="${VITRIOL_ADAPTIVE_OUT:-/scratch/test-adaptive-quantum-result.jsonl}"
 THERMAL_GUARD="${VITRIOL_ADAPTIVE_THERMAL_GUARD_C:-}"
 ACCEPT_BAR="${VITRIOL_ADAPTIVE_ACCEPT_BAR:-strict}"
+GC_SM="${VITRIOL_ADAPTIVE_GC_SM:-}"
+GC_PREFILL_FLOOR="${VITRIOL_ADAPTIVE_GC_PREFILL_FLOOR:-0.75}"
 BIN="${VITRIOL_BIN:-$ROOT/engine/build/bin/vitriol-server}"
 
 if pgrep -x vitriol-server >/dev/null 2>&1 || pgrep -x llama-server >/dev/null 2>&1; then
@@ -43,6 +49,10 @@ fi
 [[ -f "$MODEL" ]] || { echo "missing model: $MODEL" >&2; exit 2; }
 if [[ -n "$SM_CAP" ]]; then export VITRIOL_GPU_SM_CAP="$SM_CAP"; else unset VITRIOL_GPU_SM_CAP; fi
 case "$ACCEPT_BAR" in strict|dominant) ;; *) echo "test-adaptive-quantum: bad bar $ACCEPT_BAR" >&2; exit 2 ;; esac
+if [[ -n "$GC_SM" ]]; then
+    [[ "$GC_SM" =~ ^[1-9][0-9]*$ ]] || { echo "test-adaptive-quantum: bad GC SM count $GC_SM" >&2; exit 2; }
+fi
+[[ "$GC_PREFILL_FLOOR" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "test-adaptive-quantum: bad GC prefill floor $GC_PREFILL_FLOOR" >&2; exit 2; }
 if [[ -n "$THERMAL_GUARD" ]]; then
     [[ "$THERMAL_GUARD" =~ ^[0-9]+$ ]] || { echo "test-adaptive-quantum: bad thermal guard $THERMAL_GUARD" >&2; exit 2; }
     export VITRIOL_ADAPTIVE_THERMAL_GUARD_C="$THERMAL_GUARD"
@@ -52,12 +62,19 @@ fi
 
 : > "$OUT_JSONL"
 for MODE in $SPEC; do
+    LABEL="$MODE"
+    GC_FLAG=0
+    if [[ "$MODE" == *"+gc" ]]; then
+        GC_FLAG=1
+        MODE="${MODE%+gc}"
+        [[ -n "$GC_SM" ]] || { echo "test-adaptive-quantum: +gc mode needs VITRIOL_ADAPTIVE_GC_SM" >&2; exit 2; }
+    fi
     KIND="${MODE%%:*}"
     VALUE="${MODE#*:}"
-    [[ "$KIND" == "fixed" || "$KIND" == "adaptive" ]] || { echo "bad mode $MODE" >&2; exit 2; }
-    [[ "$VALUE" =~ ^[0-9]+$ ]] || { echo "bad mode value $MODE" >&2; exit 2; }
+    [[ "$KIND" == "fixed" || "$KIND" == "adaptive" ]] || { echo "bad mode $LABEL" >&2; exit 2; }
+    [[ "$VALUE" =~ ^[0-9]+$ ]] || { echo "bad mode value $LABEL" >&2; exit 2; }
     SAVE="/scratch/vitriol-test-adaptive-${KIND}-${VALUE}-$$"
-    LOG="/scratch/builds/dream-engine-logs/test-adaptive-quantum-${KIND}-${VALUE}-$$.log"
+    LOG="/scratch/builds/dream-engine-logs/test-adaptive-quantum-${KIND}-${VALUE}-${GC_FLAG}-$$.log"
     mkdir -p "$SAVE" /scratch/builds/dream-engine-logs
     ARGS=()
     if [[ "$KIND" == "fixed" && "$VALUE" != "0" ]]; then
@@ -66,7 +83,10 @@ for MODE in $SPEC; do
     if [[ "$KIND" == "adaptive" ]]; then
         ARGS+=(VITRIOL_PREFILL_ITER_TARGET_MS="$VALUE")
     fi
-    env CUDA_VISIBLE_DEVICES="$DEVICE" VITRIOL_KV_VRAM_CELLS=196608 \
+    if [[ "$GC_FLAG" == "1" ]]; then
+        ARGS+=(VITRIOL_PREFILL_GC_SM="$GC_SM")
+    fi
+    env -u VITRIOL_PREFILL_GC_SM CUDA_VISIBLE_DEVICES="$DEVICE" VITRIOL_KV_VRAM_CELLS=196608 \
         "${ARGS[@]}" \
         LD_LIBRARY_PATH="$(dirname "$BIN")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         "$BIN" -m "$MODEL" -ngl 99 -c 368640 --host 127.0.0.1 --port "$PORT" \
@@ -86,13 +106,13 @@ for MODE in $SPEC; do
         sleep 2
     done
     if [[ "$h" != *'"ok"'* ]]; then
-        echo "server not healthy for $MODE (log: $LOG)" >&2
+        echo "server not healthy for $LABEL (log: $LOG)" >&2
         tail -30 "$LOG" >&2
         exit 1
     fi
-    python3 - "$ROOT" "$PORT" "$KIND" "$VALUE" "$REPEAT" "$PROMPT_REPS" "$OUT_JSONL" <<'PY'
+    python3 - "$ROOT" "$PORT" "$KIND" "$VALUE" "$REPEAT" "$PROMPT_REPS" "$OUT_JSONL" "$LABEL" <<'PY'
 import hashlib, json, os, sys, threading, time, urllib.request
-root,port_s,kind,value_s,repeat_s,reps_s,out_path = sys.argv[1:8]
+root,port_s,kind,value_s,repeat_s,reps_s,out_path,label = sys.argv[1:9]
 port=int(port_s); value=int(value_s); repeat=int(repeat_s); reps=int(reps_s)
 sys.path.insert(0, os.path.join(root,"scripts"))
 import parity_metrics as pm
@@ -114,8 +134,8 @@ try:
 except ValueError as exc:
     raise SystemExit(f"FAIL: missing deterministic trace {kind}:{value}: {exc}")
 if not det_ok:
-    raise SystemExit(f"FAIL: deterministic repeat mismatch {kind}:{value}")
-print(f"{kind}:{value} deterministic_same_path_repeat=OK",flush=True)
+    raise SystemExit(f"FAIL: deterministic repeat mismatch {label}")
+print(f"{label} deterministic_same_path_repeat=OK",flush=True)
 for rep in range(repeat):
     res={}
     def run_decode(): res["d"]=ask(0,"short decode probe. "*4,120)
@@ -129,27 +149,28 @@ for rep in range(repeat):
         dt=pm.extract_trace(d); pt=pm.extract_trace(p)
     except ValueError as exc:
         raise SystemExit(f"FAIL: missing trace {kind}:{value} rep {rep}: {exc}")
-    row={"mode":f"{kind}:{value}","kind":kind,"value":value,"repeat":rep,"det_ok":det_ok,
+    row={"mode":label,"kind":kind,"value":value,"repeat":rep,"det_ok":det_ok,
          "decode_tps":round(float((d.get("timings") or {}).get("predicted_per_second") or 0.0),2),
          "prefill_tps":round(float((p.get("timings") or {}).get("prompt_per_second") or 0.0),2),
          "decode_content":d.get("content",""),"prefill_content":p.get("content",""),
          "decode_trace":dt,"prefill_trace":pt}
     with open(out_path,"a") as f: f.write(json.dumps(row)+"\n")
-    print(f"{kind}:{value} rep {rep} decode_tps={row['decode_tps']} prefill_tps={row['prefill_tps']}",flush=True)
+    print(f"{label} rep {rep} decode_tps={row['decode_tps']} prefill_tps={row['prefill_tps']}",flush=True)
 PY
     kill "$PID" 2>/dev/null || true
     wait "$PID" 2>/dev/null || true
     rm -rf "$SAVE"
     trap - EXIT
     if grep -aqE "failed to reserve graph|failed to allocate CUDA|Compute error|GGML_ASSERT|Aborted" "$LOG"; then
-        echo "engine error for $MODE (log: $LOG)" >&2
+        echo "engine error for $LABEL (log: $LOG)" >&2
         exit 1
     fi
 done
 
-python3 - "$ROOT" "$OUT_JSONL" "$ACCEPT_BAR" <<'PY'
+python3 - "$ROOT" "$OUT_JSONL" "$ACCEPT_BAR" "$GC_PREFILL_FLOOR" <<'PY'
 import json, os, sys
-root,path,bar_mode=sys.argv[1:4]
+root,path,bar_mode,gc_floor_s=sys.argv[1:5]
+gc_floor=float(gc_floor_s)
 sys.path.insert(0,os.path.join(root,"scripts"))
 import parity_metrics as pm
 rows=[json.loads(l) for l in open(path) if l.strip()]
@@ -179,7 +200,8 @@ for mode,rs in sorted(by.items()):
     d=mean(rs,"decode_tps"); p=mean(rs,"prefill_tps")
     print("summary",mode,"decode_tps_mean",d,"prefill_tps_mean",p)
     if bar_mode=="dominant":
-        bar=(d >= 1.20*b32d and p >= b32p)
+        floor=gc_floor if mode.endswith("+gc") else 1.0
+        bar=(d >= 1.20*b32d and p >= floor*b32p)
     else:
         bar=(d >= 0.95*b32d and p >= 1.10*b32p) or (d > b0d and p > b0p and d >= b32d and p >= b32p)
     print("adaptive_accept",mode,bar,"bar="+bar_mode)

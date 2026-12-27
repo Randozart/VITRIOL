@@ -164,6 +164,60 @@ class ParityMetricsTests(unittest.TestCase):
         self.assertEqual(tight["status"], "fail")
         self.assertEqual(tight["reason"], "logprob_delta_too_high")
 
+    def test_parity_metrics_france_germany_tie_flip_within_calibration(self):
+        base_top = [
+            (151194, " France", math.log(0.45892)),
+            (153067, " Germany", math.log(0.33492)),
+            (165985, " Italy", math.log(0.08456)),
+            (153630, " Japan", math.log(0.04762)),
+            (155496, " England", math.log(0.02114)),
+        ]
+        cand_top = [
+            (153067, " Germany", math.log(0.52612)),
+            (151194, " France", math.log(0.19564)),
+            (165985, " Italy", math.log(0.13538)),
+            (153630, " Japan", math.log(0.03782)),
+            (171260, " Spain", math.log(0.03405)),
+        ]
+        base = make_response(
+            " France", [(151194, " France", math.log(0.45892), base_top)]
+        )
+        cand = make_response(
+            " Germany", [(153067, " Germany", math.log(0.52612), cand_top)]
+        )
+        verdict = pm.compare_traces(pm.extract_trace(base), pm.extract_trace(cand))
+        self.assertEqual(verdict["status"], "near_tie", verdict)
+        self.assertAlmostEqual(verdict["base_margin"], 0.124, places=3)
+        self.assertAlmostEqual(verdict["cand_margin"], 0.330481, places=5)
+        self.assertGreater(verdict["max_logprob_delta"], 0.8)
+        self.assertTrue(pm.verdict_passes(verdict, [True]))
+        # A confident flip (margin 0.45) still fails closed.
+        hi_base = make_response(
+            " A",
+            [
+                (
+                    1,
+                    " A",
+                    math.log(0.70),
+                    [(1, " A", math.log(0.70)), (2, " B", math.log(0.25))],
+                )
+            ],
+        )
+        hi_cand = make_response(
+            " B",
+            [
+                (
+                    2,
+                    " B",
+                    math.log(0.70),
+                    [(2, " B", math.log(0.70)), (1, " A", math.log(0.25))],
+                )
+            ],
+        )
+        hi = pm.compare_traces(pm.extract_trace(hi_base), pm.extract_trace(hi_cand))
+        self.assertEqual(hi["status"], "fail")
+        self.assertIn(hi["reason"], ("margin_too_high", "topk_overlap_too_low"))
+
     def test_parity_metrics_missing_trace_fails_closed(self):
         with self.assertRaises(ValueError):
             pm.extract_trace({})

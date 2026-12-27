@@ -100,6 +100,15 @@ int main() {
     CHECK(vitriol_runtime::adaptive_prefill_chunk(64, true, 120, 200000, 32, 128) == 19);
     CHECK(vitriol_runtime::adaptive_prefill_chunk(0, true, 120, 100000, 32, 0) == 0);
 
+    // Thermal-guard fallback floor: with the fixed quantum knob set, the
+    // fallback is min(ub, pq); with pq == 0 it is 32 (never the full ubatch).
+    CHECK(vitriol_runtime::thermal_guard_fallback(0, 256) == 32);
+    CHECK(vitriol_runtime::thermal_guard_fallback(0, 16) == 16);
+    CHECK(vitriol_runtime::thermal_guard_fallback(0, 0) == 0);
+    CHECK(vitriol_runtime::thermal_guard_fallback(64, 256) == 64);
+    CHECK(vitriol_runtime::thermal_guard_fallback(64, 64) == 64);
+    CHECK(vitriol_runtime::thermal_guard_fallback(128, 64) == 64);
+
     // Thermal guard helper: default off / cold / unknown temp keep adaptive;
     // at or above the guard fall back to the fixed-knob quantum.
     CHECK(vitriol_runtime::apply_thermal_guard(120, 32, 70, 0) == 120);

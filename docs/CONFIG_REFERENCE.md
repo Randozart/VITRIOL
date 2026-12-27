@@ -155,7 +155,10 @@ When non-zero, the server uses actual completed iteration time (`decode` +
 `vitriol_runtime::adaptive_prefill_chunk(...)`: shrink proportionally when the
 last iteration exceeded the target, grow by 25% when at least 10% under target,
 seed at 32 tokens, clamp to `[1, prefill_chunk_when_decode or n_ubatch]`, and
-return full `n_ubatch` with reset state when no slot is generating. The launcher
+return full `n_ubatch` with reset state when neither slot is generating nor
+two or more slots are mid-prompt. The adaptive path is armed whenever any
+slot is generating OR two or more slots are mid-prompt; with only one
+prefill slot active and no decode running, it stays off. The launcher
 exports `VITRIOL_PREFILL_ITER_TARGET_MS` and appends `pqa=<value>` only when
 non-zero; invalid values are rejected and `/runtime` reports
 `runtime.prefill_iter_target_ms` plus the `prefill_iter_target_ms_env` check.
@@ -168,8 +171,9 @@ Adaptive thermal guard: `[server] adaptive_thermal_guard_c = 0` (integer
 armed together with a non-zero `prefill_iter_target_ms`, the server samples the
 launched card's temperature (10 s cache; `CUDA_VISIBLE_DEVICES` selects the
 device, `nvidia-smi` query, unknown temperature = guard inactive) and falls
-back to the fixed-knob quantum (`prefill_chunk_when_decode`, or full `n_ubatch`
-when that is 0) while temperature ≥ guard; it logs
+back to a documented floor quantum (`min(n_ubatch, prefill_chunk_when_decode)`
+when that fixed knob is set; `min(n_ubatch, 32)` when it is 0 — never the full
+`n_ubatch`) while temperature ≥ guard; it logs
 `adaptive thermal guard engaged|released (temp_c=… guard_c=…)` and resets the
 controller seed to the fixed chunk while engaged. Pure helper
 `vitriol_runtime::apply_thermal_guard(...)`; launcher exports

@@ -213,9 +213,25 @@ inline uint32_t adaptive_prefill_chunk(int32_t  n_ubatch,
     return cur;
 }
 
+/// Fixed per-slot chunk quantum used when the thermal guard is engaged.
+/// With a fixed quantum knob set: min(n_ubatch, knob) — the fixed-knob
+/// operating point. When the fixed knob is 0, fall back to a documented floor
+/// of 32 tokens (the pre-adaptive GPU0 steady-state quantum, matching the
+/// adaptive seed) instead of the full n_ubatch, which is the ungated maximum.
+inline uint32_t thermal_guard_fallback(uint32_t pq, int32_t n_ubatch) {
+    if (n_ubatch <= 0) {
+        return 0;
+    }
+    const uint32_t ub = (uint32_t) n_ubatch;
+    if (pq > 0) {
+        return std::min(ub, pq);
+    }
+    return std::min(ub, 32u);
+}
+
 /// Thermal guard: when the guard is armed and the sampled temperature is at
-/// or above it, fall back to the fixed-knob chunk quantum (the known-safe
-/// static operating point) instead of the adaptive chunk. Unknown
+/// or above it, fall back to the fixed per-slot chunk quantum (the
+/// known-safe static operating point) instead of the adaptive chunk. Unknown
 /// temperature (<0) never trips the guard.
 inline uint32_t apply_thermal_guard(uint32_t chunk, uint32_t fallback, int32_t temp_c, int32_t guard_c) {
     if (guard_c > 0 && temp_c >= guard_c) {

@@ -4054,34 +4054,35 @@ struct server_context_impl {
         const auto & rt_knobs = vitriol_runtime::process_knobs();
         uint32_t     prefill_chunk =
             vitriol_runtime::prefill_quantum(n_ubatch, has_decoding_slot, rt_knobs.prefill_chunk_when_decode);
-        if (rt_knobs.prefill_iter_target_ms > 0) {
-            if (has_decoding_slot) {
-                const uint32_t ub = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
-                const uint32_t max_chunk =
-                    rt_knobs.prefill_chunk_when_decode > 0 ? std::min(ub, rt_knobs.prefill_chunk_when_decode) : ub;
-                const uint32_t adaptive_chunk =
-                    vitriol_runtime::adaptive_prefill_chunk(n_ubatch, true, rt_knobs.prefill_iter_target_ms,
-                                                            adaptive_last_iter_us, adaptive_last_chunk, max_chunk);
-                const uint32_t fixed_chunk =
-                    vitriol_runtime::prefill_quantum(n_ubatch, true, rt_knobs.prefill_chunk_when_decode);
-                const int  temp_c = rt_knobs.adaptive_thermal_guard_c > 0 ? vitriol_sample_gpu_temp_c() : -1;
-                const bool guard_on =
-                    rt_knobs.adaptive_thermal_guard_c > 0 && temp_c >= rt_knobs.adaptive_thermal_guard_c;
-                prefill_chunk       = vitriol_runtime::apply_thermal_guard(adaptive_chunk, fixed_chunk, temp_c,
-                                                                           rt_knobs.adaptive_thermal_guard_c);
-                adaptive_last_chunk = guard_on ? fixed_chunk : adaptive_chunk;
-                if (guard_on != adaptive_guard_on) {
-                    adaptive_guard_on = guard_on;
-                    SRV_INF("adaptive thermal guard %s (temp_c=%d guard_c=%d chunk=%u)\n",
-                            guard_on ? "engaged" : "released", temp_c, rt_knobs.adaptive_thermal_guard_c,
-                            prefill_chunk);
-                }
-            } else {
-                prefill_chunk         = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
-                adaptive_last_iter_us = 0;
-                adaptive_last_chunk   = 0;
-                adaptive_guard_on     = false;
+        const int  n_prefilling_slots = std::count_if(slots.begin(), slots.end(), [](const server_slot & s) {
+            return s.state == SLOT_STATE_STARTED || s.state == SLOT_STATE_PROCESSING_PROMPT;
+        });
+        if (rt_knobs.prefill_iter_target_ms > 0 && (has_decoding_slot || n_prefilling_slots >= 2)) {
+            const uint32_t ub = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
+            const uint32_t max_chunk =
+                rt_knobs.prefill_chunk_when_decode > 0 ? std::min(ub, rt_knobs.prefill_chunk_when_decode) : ub;
+            const uint32_t adaptive_chunk =
+                vitriol_runtime::adaptive_prefill_chunk(n_ubatch, true, rt_knobs.prefill_iter_target_ms,
+                                                        adaptive_last_iter_us, adaptive_last_chunk, max_chunk);
+            const uint32_t fixed_chunk =
+                vitriol_runtime::thermal_guard_fallback(rt_knobs.prefill_chunk_when_decode, n_ubatch);
+            const int  temp_c = rt_knobs.adaptive_thermal_guard_c > 0 ? vitriol_sample_gpu_temp_c() : -1;
+            const bool guard_on =
+                rt_knobs.adaptive_thermal_guard_c > 0 && temp_c >= rt_knobs.adaptive_thermal_guard_c;
+            prefill_chunk       = vitriol_runtime::apply_thermal_guard(adaptive_chunk, fixed_chunk, temp_c,
+                                                          rt_knobs.adaptive_thermal_guard_c);
+            adaptive_last_chunk = guard_on ? fixed_chunk : adaptive_chunk;
+            if (guard_on != adaptive_guard_on) {
+                adaptive_guard_on = guard_on;
+                SRV_INF("adaptive thermal guard %s (temp_c=%d guard_c=%d chunk=%u)\n",
+                        guard_on ? "engaged" : "released", temp_c, rt_knobs.adaptive_thermal_guard_c,
+                        prefill_chunk);
             }
+        } else {
+            prefill_chunk         = n_ubatch > 0 ? (uint32_t) n_ubatch : 0;
+            adaptive_last_iter_us = 0;
+            adaptive_last_chunk   = 0;
+            adaptive_guard_on     = false;
         }
 
         auto & alora_scale       = batch.alora_scale;

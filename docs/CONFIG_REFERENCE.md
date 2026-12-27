@@ -178,6 +178,19 @@ non-zero; invalid values are rejected; `/runtime` reports
 `runtime.adaptive_thermal_guard_c` plus the `adaptive_thermal_guard_c_env`
 check. Default off — does not change any live behavior.
 
+Green-context prefill partition: `[server] prefill_gc_sm = 0` (integer
+`0..1024` or comma-separated per-device integers; env `VITRIOL_PREFILL_GC_SM`;
+`0`/unset = off). When non-zero, the engine creates a CUDA green context with
+that many SMs for the prefill partition (multi-token ubatches) and runs
+decode-class work on the primary context; cross-partition boundaries are
+ordered by a host-side drain of the sibling stream (CUDA forbids
+`cudaStreamWaitEvent` across contexts). SM cap on a card disables the split on
+that card (I3). The launcher rejects non-integers, leading zeros and values
+above 1024 (stderr + exit 2), exports `VITRIOL_PREFILL_GC_SM` and appends
+`pgsc=<value>` to the launch fingerprint only when non-zero. Default off —
+does not change any live behavior (plan
+`.opencode/plans/2026-12-27-1130-gc-split-prefill-decode-plan.md`).
+
 ## Scratch profiling trace: `VITRIOL_PERF_TRACE` (default: off / `0`)
 
 `VITRIOL_PERF_TRACE=1` emits opt-in aggregate timing lines for scratch

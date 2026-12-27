@@ -230,4 +230,45 @@ inline const Knobs & process_knobs() {
     return k;
 }
 
+/// VITRIOL dream engine (2026-12-27, gc-split plan): per-thread workload class
+/// for green-context SM partitioning (VITRIOL_PREFILL_GC_SM). The CUDA
+/// backend switches the active stream/context when the class is Prefill so a
+/// prefill ubatch runs in the prefill green-context SM partition; Decode
+/// (the default) keeps the legacy behaviour (full context, or the SM-cap
+/// green context when VITRIOL_GPU_SM_CAP < 1.0).
+enum class WorkloadClass : int {
+    Decode  = 0,
+    Prefill = 1,
+};
+
+/// Per-thread current workload class (default Decode). Set by
+/// llama_context::graph_compute() around the scheduler compute call.
+inline WorkloadClass & workload_class() {
+    static thread_local WorkloadClass c = WorkloadClass::Decode;
+    return c;
+}
+
+inline void set_workload_class(WorkloadClass c) {
+    workload_class() = c;
+}
+
+inline bool is_prefill_class() {
+    return workload_class() == WorkloadClass::Prefill;
+}
+
+/// RAII guard: set the thread workload class for the scoped region, restore
+/// on destruction.
+class workload_class_guard {
+  public:
+    explicit workload_class_guard(WorkloadClass c) : saved_(workload_class()) { workload_class() = c; }
+
+    ~workload_class_guard() { workload_class() = saved_; }
+
+    workload_class_guard(const workload_class_guard &)             = delete;
+    workload_class_guard & operator=(const workload_class_guard &) = delete;
+
+  private:
+    WorkloadClass saved_;
+};
+
 }  // namespace vitriol_runtime

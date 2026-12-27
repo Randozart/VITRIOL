@@ -1,7 +1,5 @@
 #include "llama-context.h"
 
-#include "vitriol-runtime.h"
-#include "vitriol-pipeline.h"
 #include "ggml.h"
 #include "llama-arch.h"
 #include "llama-batch.h"
@@ -19,6 +17,8 @@
 #include "llama-sampler.h"
 #include "llama.h"
 #include "vitriol-kv-probe.h"
+#include "vitriol-pipeline.h"
+#include "vitriol-runtime.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -465,7 +465,7 @@ llama_context::llama_context(const llama_model & model, llama_context_params par
                 break;
             }
         }
-        const auto decision = vitriol_runtime::decide_pipeline(vitriol_runtime::PipelineInputs{
+        const auto decision              = vitriol_runtime::decide_pipeline(vitriol_runtime::PipelineInputs{
             /* env_enabled          */ vitriol_runtime::process_knobs().pipeline_parallel,
             /* n_devices            */ (int) model.n_devices(),
             /* n_gpu_layers         */ (int) model.n_gpu_layers(),
@@ -477,8 +477,8 @@ llama_context::llama_context(const llama_model & model, llama_context_params par
         });
         cparams.pipeline_parallel        = decision.enabled;
         cparams.pipeline_parallel_reason = vitriol_runtime::pipeline_reason_name(decision.reason);
-        LLAMA_LOG_INFO("%s: pipeline parallelism %s (%s)\n", __func__,
-                       decision.enabled ? "enabled" : "disabled", cparams.pipeline_parallel_reason);
+        LLAMA_LOG_INFO("%s: pipeline parallelism %s (%s)\n", __func__, decision.enabled ? "enabled" : "disabled",
+                       cparams.pipeline_parallel_reason);
 
         sched_reserve();
 
@@ -662,7 +662,7 @@ void llama_context::sched_reserve() {
             if (cparams.pipeline_parallel) {
                 LLAMA_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n",
                                __func__);
-                cparams.pipeline_parallel = false;
+                cparams.pipeline_parallel        = false;
                 cparams.pipeline_parallel_reason = "reserve_fallback";
                 sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(),
                                                    max_nodes, false, cparams.op_offload));
@@ -1365,11 +1365,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch &     ubatch
     auto * gf  = res->get_gf();
 
     // VITRIOL scratch profiling (default off): phase timings only when asked.
-    const bool     perf_trace = vitriol_runtime::process_knobs().perf_trace;
-    const int64_t  perf_t0    = perf_trace ? ggml_time_us() : 0;
-    bool           graph_reused = false;
-    int64_t        perf_build_done = 0;
-    int64_t        perf_input_done = 0;
+    const bool    perf_trace      = vitriol_runtime::process_knobs().perf_trace;
+    const int64_t perf_t0         = perf_trace ? ggml_time_us() : 0;
+    bool          graph_reused    = false;
+    int64_t       perf_build_done = 0;
+    int64_t       perf_input_done = 0;
 
     // the new graph parameters
     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
@@ -1469,10 +1469,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch &     ubatch
         std::fprintf(stderr,
                      "[vitriol-perf] phase=ubatch n_tokens=%u n_seqs_unq=%u reused=%d build_us=%lld "
                      "input_us=%lld compute_us=%lld total_us=%lld\n",
-                     ubatch.n_tokens, ubatch.n_seqs_unq, graph_reused ? 1 : 0,
-                     (long long) (perf_build_done - perf_t0),
-                     (long long) (perf_input_done - perf_build_done),
-                     (long long) (perf_end - perf_input_done),
+                     ubatch.n_tokens, ubatch.n_seqs_unq, graph_reused ? 1 : 0, (long long) (perf_build_done - perf_t0),
+                     (long long) (perf_input_done - perf_build_done), (long long) (perf_end - perf_input_done),
                      (long long) (perf_end - perf_t0));
     }
 
@@ -2664,6 +2662,16 @@ ggml_status llama_context::graph_compute(ggml_cgraph * gf, bool batched) {
     for (const auto & set_n_threads_fn : set_n_threads_fns) {
         set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
     }
+
+    // VITRIOL dream engine (gc-split, 2026-12-27): tag the thread with the
+    // workload class for this ubatch so the CUDA backend (VITRIOL_PREFILL_GC_SM)
+    // runs multi-token prefill/chunk ubatches on the prefill green-context SM
+    // partition; single-token decode ubatches keep the legacy full-context
+    // path. Restored before return so later (class-agnostic) synchronizes see
+    // the default context; the CUDA layer drains the partition stream itself.
+    const vitriol_runtime::WorkloadClass next_class =
+        batched ? vitriol_runtime::WorkloadClass::Prefill : vitriol_runtime::WorkloadClass::Decode;
+    vitriol_runtime::workload_class_guard class_guard(next_class);
 
     auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
     if (status != GGML_STATUS_SUCCESS) {

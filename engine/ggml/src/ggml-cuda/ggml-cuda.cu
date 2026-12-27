@@ -1,5 +1,6 @@
 #include "ggml-cuda.h"
 #include "sm-cap.h"
+#include "vitriol-runtime.h"
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
 
@@ -369,6 +370,152 @@ static CUcontext ggml_cuda_get_green_context(int physical_device) {
     return converted;
 }
 
+// VITRIOL dream engine (2026-12-27, gc-split plan): prefill green-context SM
+// partition (VITRIOL_PREFILL_GC_SM). On an UNCAPPED card, prefill ubatches
+// (batched, multi-token) run in a green context holding `target` SMs so their
+// compute chunks stop stealing every SM from decode; single-token decode
+// ubatches stay on the primary context (all SMs). This is the per-workload
+// split of the same green-context primitive as the display-safe SM cap above
+// (the Stage 2 probe proved graph capture/launch on the GC stream and the
+// 5.2x memory-kernel latency win; /scratch/test-green-context-real-graph-result.json).
+// Creation failure or cap<1.0 on the device -> partition disabled -> legacy
+// behaviour (I1 default-off invariant).
+static int       ggml_cuda_prefill_gc_sm[GGML_CUDA_MAX_DEVICES] = {};       // requested SM count
+static int       ggml_cuda_prefill_gc_target[GGML_CUDA_MAX_DEVICES] = {};   // applied SM count
+static CUcontext ggml_cuda_prefill_green_contexts[GGML_CUDA_MAX_DEVICES] = {};
+static cudaStream_t ggml_cuda_prefill_green_streams[GGML_CUDA_MAX_DEVICES] = {};
+static CUcontext ggml_cuda_primary_ctxs[GGML_CUDA_MAX_DEVICES] = {};
+static bool       ggml_cuda_prefill_gc_initialized[GGML_CUDA_MAX_DEVICES] = {};
+static std::mutex ggml_cuda_prefill_gc_mutex;
+
+// Per-physical-device requested prefill partition (VITRIOL_PREFILL_GC_SM).
+static int ggml_cuda_prefill_gc_sm_for(int physical_device) {
+    static int sms[GGML_CUDA_MAX_DEVICES];
+    static int n_bad = 0;
+    static bool parsed = false;
+
+    if (!parsed) {
+        parsed = true;
+        vitriol_prefill_gc_sm_parse(getenv("VITRIOL_PREFILL_GC_SM"), sms, GGML_CUDA_MAX_DEVICES, &n_bad);
+        if (n_bad > 0) {
+            GGML_LOG_WARN("%s: VITRIOL_PREFILL_GC_SM has %d invalid entry(ies), ignored\n", __func__, n_bad);
+        }
+    }
+    if (physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
+        return 0;
+    }
+    return sms[physical_device];
+}
+
+// Lazily create the prefill green context (and its explicit stream). Returns
+// nullptr when the partition is off, unavailable, or creation fails — the
+// caller then simply runs on the legacy path (full context / SM cap).
+static CUcontext ggml_cuda_get_prefill_green_context(int physical_device) {
+    const int target = ggml_cuda_prefill_gc_sm_for(physical_device);
+    if (target <= 0 || physical_device < 0 || physical_device >= GGML_CUDA_MAX_DEVICES) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_prefill_gc_mutex);
+    if (ggml_cuda_prefill_gc_initialized[physical_device]) {
+        return ggml_cuda_prefill_green_contexts[physical_device];
+    }
+    ggml_cuda_prefill_gc_initialized[physical_device] = true;
+    ggml_cuda_prefill_gc_sm[physical_device]         = target;
+
+    // The legacy SM cap already owns a green context on this device; the
+    // split is undefined on a capped card, so stay off (invariant I3).
+    if (ggml_cuda_get_green_context(physical_device) != nullptr) {
+        GGML_LOG_WARN("%s: VITRIOL_PREFILL_GC_SM ignored on device %d (SM cap active)\n", __func__, physical_device);
+        return nullptr;
+    }
+
+    CUdevice device;
+    if (cuDeviceGet(&device, physical_device) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuDeviceGet failed\n", __func__);
+        return nullptr;
+    }
+    // Retain the primary context once: decode-class work explicitly switches
+    // back to it after prefill-class work (cuCtxSetCurrent has no "home" mode).
+    if (ggml_cuda_primary_ctxs[physical_device] == nullptr) {
+        if (cuDevicePrimaryCtxRetain(&ggml_cuda_primary_ctxs[physical_device], device) != CUDA_SUCCESS) {
+            GGML_LOG_WARN("%s: cuDevicePrimaryCtxRetain failed\n", __func__);
+            return nullptr;
+        }
+    }
+
+    CUdevResource res = {};
+    if (cuDeviceGetDevResource(device, &res, CU_DEV_RESOURCE_TYPE_SM) != CUDA_SUCCESS || res.type != CU_DEV_RESOURCE_TYPE_SM) {
+        GGML_LOG_WARN("%s: cuDeviceGetDevResource failed/unsupported\n", __func__);
+        return nullptr;
+    }
+    const int sm_total = (int)res.sm.smCount;
+    const int min_size = (int)res.sm.minSmPartitionSize;
+    // Both the prefill partition and the remainder (decode/display) must fit
+    // the device's minimum partition granularity.
+    if (target < min_size || target > sm_total - min_size) {
+        GGML_LOG_WARN("%s: VITRIOL_PREFILL_GC_SM=%d outside valid range [%d, %d] on device %d; prefill partition off\n",
+                      __func__, target, min_size, sm_total - min_size, physical_device);
+        return nullptr;
+    }
+
+    CUdevResource out_res = {};
+    unsigned int  nb_groups = 1;
+    CUresult      rc = cuDevSmResourceSplitByCount(&out_res, &nb_groups, &res, nullptr,
+                                                    CU_DEV_SM_RESOURCE_SPLIT_IGNORE_SM_COSCHEDULING,
+                                                    (unsigned int)target);
+    if (rc != CUDA_SUCCESS || nb_groups != 1) {
+        GGML_LOG_WARN("%s: cuDevSmResourceSplitByCount failed (rc=%d, nb_groups=%u, target=%d)\n", __func__, (int)rc, nb_groups, target);
+        return nullptr;
+    }
+    CUdevResourceDesc desc = nullptr;
+    if (cuDevResourceGenerateDesc(&desc, &out_res, 1) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuDevResourceGenerateDesc failed\n", __func__);
+        return nullptr;
+    }
+    CUgreenCtx green_ctx = nullptr;
+    if (cuGreenCtxCreate(&green_ctx, desc, device, CU_GREEN_CTX_DEFAULT_STREAM) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuGreenCtxCreate failed\n", __func__);
+        return nullptr;
+    }
+    CUcontext converted = nullptr;
+    if (cuCtxFromGreenCtx(&converted, green_ctx) != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuCtxFromGreenCtx failed\n", __func__);
+        return nullptr;
+    }
+    // explicit stream for host-side buffer ops and graph capture; a green
+    // context provisions no default stream (CU_STREAM_NON_BLOCKING required).
+    cudaStream_t green_stream = nullptr;
+    CUresult rc_stream = cuGreenCtxStreamCreate(&green_stream, green_ctx, CU_STREAM_NON_BLOCKING, 0);
+    if (rc_stream != CUDA_SUCCESS) {
+        GGML_LOG_WARN("%s: cuGreenCtxStreamCreate failed (rc=%d)\n", __func__, (int)rc_stream);
+        return nullptr;
+    }
+
+    GGML_LOG_INFO("%s: prefill green context (%d SMs of %d; decode remainder on primary) on physical device %d\n",
+                  __func__, (int)out_res.sm.smCount, sm_total, physical_device);
+    ggml_cuda_prefill_gc_target[physical_device]            = (int)out_res.sm.smCount;
+    ggml_cuda_prefill_green_contexts[physical_device]       = converted;
+    ggml_cuda_prefill_green_streams[physical_device]        = green_stream;
+    return converted;
+}
+
+// Accessors for common.cuh (stream()/cublas_handle selection); declared
+// extern there, defined here.
+// Active prefill green stream for this virtual device: non-null ONLY when the
+// prefill partition is enabled on the backing physical device AND the calling
+// thread's workload class is Prefill (vitriol-runtime.h).
+cudaStream_t vitriol_gc_active_prefill_stream(int virtual_device) {
+    if (!vitriol_runtime::is_prefill_class()) {
+        return nullptr;
+    }
+    return ggml_cuda_prefill_green_streams[ggml_cuda_get_physical_device(virtual_device)];
+}
+// Enabled partition stream for this virtual device, regardless of the calling
+// thread's class — used to drain the partition's stream on backend synchronize
+cudaStream_t vitriol_gc_prefill_stream_enabled(int virtual_device) {
+    return ggml_cuda_prefill_green_streams[ggml_cuda_get_physical_device(virtual_device)];
+}
+
 // Report the requested/applied SM cap status for one virtual device.
 static bool ggml_cuda_sm_cap_info(int device, float * requested, int * applied, int * target, int * total) {
     const ggml_cuda_device_info & info = ggml_cuda_info();
@@ -389,10 +536,16 @@ static bool ggml_cuda_sm_cap_info(int device, float * requested, int * applied, 
     return true;
 }
 
-// stream for host-side buffer ops on this (virtual) device: the green
-// context's explicit stream when an SM cap is active on the backing physical
-// device, otherwise the implicit per-thread default stream
+// stream for host-side buffer ops on this (virtual) device: the prefill
+// green partition stream when the thread's workload class is Prefill and the
+// partition is enabled; the SM cap green context's explicit stream when a cap
+// is active on the backing physical device; otherwise the implicit per-thread
+// default stream
 static cudaStream_t ggml_cuda_buffer_stream(int device) {
+    cudaStream_t pre = vitriol_gc_active_prefill_stream(device);
+    if (pre != nullptr) {
+        return pre;
+    }
     const int physical_device = ggml_cuda_get_physical_device(device);
     const cudaStream_t green_stream = ggml_cuda_green_streams[physical_device];
     return green_stream != nullptr ? green_stream : cudaStreamPerThread;
@@ -410,13 +563,27 @@ void ggml_cuda_set_device(int device) {
     if (physical_device != current_device) {
         CUDA_CHECK(cudaSetDevice(physical_device));
     }
-    // VITRIOL dream engine: if the SM cap knob is set (display-safe background
-    // tier), switch to the green context for this physical device. If creation
-    // fails the caller runs full-device (no GC_HARD_FAIL on hardware that
-    // lacks green-context support).
-    CUcontext green_ctx = ggml_cuda_get_green_context(physical_device);
-    if (green_ctx != nullptr) {
-        CUresult rc = cuCtxSetCurrent(green_ctx);
+    // VITRIOL dream engine: context selection (display-safe background tier +
+    // gc-split):
+    //   Prefill class + prefill partition enabled -> prefill green context.
+    //   otherwise the legacy SM cap green context (VITRIOL_GPU_SM_CAP < 1.0).
+    //   otherwise, when the prefill partition is enabled, explicitly restore
+    //   the primary context (the thread may still be in the prefill green
+    //   context from the previous prefill-class ubatch).
+    //   otherwise no switch (legacy uncapped behaviour). Creation failures on
+    //   any path fall back to the full device.
+    const bool prefill_enabled = ggml_cuda_prefill_green_contexts[physical_device] != nullptr;
+    CUcontext target = nullptr;
+    if (vitriol_runtime::is_prefill_class() && prefill_enabled) {
+        target = ggml_cuda_prefill_green_contexts[physical_device];
+    } else {
+        target = ggml_cuda_get_green_context(physical_device);
+        if (target == nullptr && prefill_enabled) {
+            target = ggml_cuda_primary_ctxs[physical_device];
+        }
+    }
+    if (target != nullptr) {
+        CUresult rc = cuCtxSetCurrent(target);
         if (rc != CUDA_SUCCESS) {
             GGML_LOG_WARN("%s: cuCtxSetCurrent(green) failed (rc=%d)\n", __func__, (int)rc);
         }
@@ -1012,6 +1179,13 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
             if (cublas_workspaces[i][j] != nullptr) {
                 CUDA_CHECK(cudaFree(cublas_workspaces[i][j]));
             }
+        }
+        // VITRIOL dream engine (gc-split): prefill green-context cuBLAS resources
+        if (cublas_handles_pre[i] != nullptr) {
+            CUBLAS_CHECK(cublasDestroy(cublas_handles_pre[i]));
+        }
+        if (cublas_workspaces_pre[i] != nullptr) {
+            CUDA_CHECK(cudaFree(cublas_workspaces_pre[i]));
         }
     }
 }
@@ -3087,6 +3261,12 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+    // VITRIOL dream engine (gc-split): also drain the prefill green partition
+    // stream (class-independent) — a prefill-class ubatch may still be in
+    // flight on it. No-op when the partition is off.
+    if (cudaStream_t pre = vitriol_gc_prefill_stream_enabled(cuda_ctx->device)) {
+        CUDA_CHECK(cudaStreamSynchronize(pre));
+    }
 
     GGML_UNUSED(backend);
 }
@@ -3135,14 +3315,24 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
     return use_cuda_graph;
 }
 
-static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph) {
-    return cgraph->nodes[0];
+static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph, int device) {
+    const uintptr_t node = (uintptr_t) cgraph->nodes[0];
+    // VITRIOL dream engine (gc-split, 2026-12-27): under VITRIOL_PREFILL_GC_SM
+    // prefill-class ubatches capture into the prefill green context, whose
+    // graph instances cannot be launched from the primary context (and vice
+    // versa). Tag the cache key so the two contexts never share an instance
+    // for the same first-node pointer. Bit 0 is free: tensor pointers are
+    // at least 8-byte aligned.
+    if (vitriol_gc_active_prefill_stream(device) != nullptr) {
+        return (const void *) (node | (uintptr_t) 1);
+    }
+    return (const void *) node;
 }
 
 static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
     bool res = false;
 
-    const void * graph_key = ggml_cuda_graph_get_key(cgraph);
+    const void * graph_key = ggml_cuda_graph_get_key(cgraph, cuda_ctx->device);
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
 
     if (cgraph->uid != 0 &&
@@ -5214,7 +5404,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_inner(ggml_backend_t bac
     const void * graph_key = nullptr;
 
 #ifdef USE_CUDA_GRAPH
-    graph_key = ggml_cuda_graph_get_key(cgraph);
+    graph_key = ggml_cuda_graph_get_key(cgraph, cuda_ctx->device);
 
     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
 
@@ -5264,17 +5454,42 @@ static enum ggml_status ggml_backend_cuda_graph_compute_inner(ggml_backend_t bac
     return GGML_STATUS_SUCCESS;
 }
 
-static void ggml_backend_cuda_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
-    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+// VITRIOL dream engine (gc-split, 2026-12-27): CUDA events are context
+// objects. Scheduler copy events are created at init in the current context
+// (primary / SM-cap green), but a prefill-class ubatch records them on the
+// prefill green stream — where the event must belong to the green context.
+// Each CUDA event therefore carries a lazily-created { base, prefill } pair.
+struct ggml_cuda_event_pair {
+    cudaEvent_t base = nullptr;
+    cudaEvent_t pre  = nullptr;
+};
 
-    CUDA_CHECK(cudaEventRecord((cudaEvent_t)event->context, cuda_ctx->stream()));
+// The event of the pair usable on the thread's current stream: the prefill
+// green event when the thread is in the Prefill class AND the partition is
+// enabled (created lazily in the green context, which ggml_cuda_set_device
+// has made current), otherwise the base event.
+static cudaEvent_t ggml_cuda_event_active(ggml_cuda_event_pair * pair, ggml_backend_cuda_context * cuda_ctx) {
+    if (vitriol_gc_active_prefill_stream(cuda_ctx->device) == nullptr) {
+        return pair->base;
+    }
+    if (pair->pre == nullptr) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&pair->pre, cudaEventDisableTiming));
+    }
+    return pair->pre;
+}
+
+static void ggml_backend_cuda_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+
+    CUDA_CHECK(cudaEventRecord(ggml_cuda_event_active((ggml_cuda_event_pair *) event->context, cuda_ctx), cuda_ctx->stream()));
 }
 
 static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {
-    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     if (ggml_backend_is_cuda(backend)) {
-        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), (cudaEvent_t)event->context, 0));
+        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(),
+                                        ggml_cuda_event_active((ggml_cuda_event_pair *) event->context, cuda_ctx), 0));
     } else {
 #if 0
         // untested
@@ -5315,7 +5530,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     }
 
 #ifdef USE_CUDA_GRAPH
-    const void * graph_key = ggml_cuda_graph_get_key(cgraph);
+    const void * graph_key = ggml_cuda_graph_get_key(cgraph, cuda_ctx->device);
     static const bool vitriol_no_graphs = getenv("VITRIOL_NO_GRAPHS") != nullptr;
     const bool use_cuda_graph = !vitriol_no_graphs && ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
 #else
@@ -5839,6 +6054,10 @@ static ggml_backend_t ggml_backend_cuda_device_init_backend(ggml_backend_dev_t d
     // Create the green context eagerly so the SM cap is active before model
     // load / first compute and the startup split log reports the real state.
     (void) ggml_cuda_get_green_context(ggml_cuda_get_physical_device(ctx->device));
+    // VITRIOL dream engine (gc-split): same for the prefill partition — the
+    // split must exist before the first compute (the first prefill graph
+    // capture binds to its stream).
+    (void) ggml_cuda_get_prefill_green_context(ggml_cuda_get_physical_device(ctx->device));
     return ggml_backend_cuda_init(ctx->device);
 }
 
@@ -6400,9 +6619,12 @@ static ggml_backend_event_t ggml_backend_cuda_device_event_new(ggml_backend_dev_
     cudaEvent_t event;
     CUDA_CHECK(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
 
+    ggml_cuda_event_pair * pair = new ggml_cuda_event_pair();
+    pair->base                  = event;
+
     return new ggml_backend_event {
         /* .device  = */ dev,
-        /* .context = */ event,
+        /* .context = */ pair,
     };
 #endif
 }
@@ -6410,13 +6632,31 @@ static ggml_backend_event_t ggml_backend_cuda_device_event_new(ggml_backend_dev_
 static void ggml_backend_cuda_device_event_free(ggml_backend_dev_t dev, ggml_backend_event_t event) {
     GGML_UNUSED(dev);
 
-    CUDA_CHECK(cudaEventDestroy((cudaEvent_t)event->context));
+    ggml_cuda_event_pair * pair = (ggml_cuda_event_pair *) event->context;
+    if (pair->base != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(pair->base));
+    }
+    if (pair->pre != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(pair->pre));
+    }
+    delete pair;
     delete event;
 }
 
 static void ggml_backend_cuda_device_event_synchronize(ggml_backend_dev_t dev, ggml_backend_event_t event) {
     GGML_UNUSED(dev);
-    CUDA_CHECK(cudaEventSynchronize((cudaEvent_t)event->context));
+
+    // Class-independent: wait on both events of the pair (an unrecorded event
+    // returns immediately). The green event is recorded by prefill-class
+    // ubatches; the device-level sync runs on server threads after the class
+    // has been restored, so both halves are drained here.
+    ggml_cuda_event_pair * pair = (ggml_cuda_event_pair *) event->context;
+    if (pair->base != nullptr) {
+        CUDA_CHECK(cudaEventSynchronize(pair->base));
+    }
+    if (pair->pre != nullptr) {
+        CUDA_CHECK(cudaEventSynchronize(pair->pre));
+    }
 }
 
 static const ggml_backend_device_i ggml_backend_cuda_device_interface = {

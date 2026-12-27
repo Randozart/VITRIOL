@@ -50,11 +50,51 @@ static void test_parse(testing & t) {
     });
 }
 
+// VITRIOL dream engine (gc-split, 2026-12-27): VITRIOL_PREFILL_GC_SM parsing.
+static void test_prefill_gc_sm_parse(testing & t) {
+    t.test("off_by_default", [&](testing & t) {
+        int sm[4] = { -1, -1, -1, -1 };
+        int bad   = 99;
+        t.assert_true("unset 0", vitriol_prefill_gc_sm_parse(nullptr, sm, 4, &bad) == 0 && bad == 0);
+        t.assert_true("all off", sm[0] == 0 && sm[1] == 0 && sm[2] == 0 && sm[3] == 0);
+        t.assert_true("empty 0", vitriol_prefill_gc_sm_parse("", sm, 4, &bad) == 0);
+    });
+    t.test("single_value_all_devices", [&](testing & t) {
+        int sm[4] = {};
+        int bad   = 99;
+        t.assert_true("valid", vitriol_prefill_gc_sm_parse("22", sm, 4, &bad) == 0 && bad == 0);
+        t.assert_true("all 22", sm[0] == 22 && sm[1] == 22 && sm[2] == 22 && sm[3] == 22);
+    });
+    t.test("per_device_list", [&](testing & t) {
+        int sm[4] = {};
+        int bad   = 99;
+        t.assert_true("valid list", vitriol_prefill_gc_sm_parse("22,0", sm, 4, &bad) == 0 && bad == 0);
+        t.assert_true("dev0 22", sm[0] == 22);
+        t.assert_true("dev1 0", sm[1] == 0);
+        t.assert_true("dev2 default off", sm[2] == 0);
+        t.assert_true("dev3 default off", sm[3] == 0);
+    });
+    t.test("strict_rejects_non_integer", [&](testing & t) {
+        int sm[3] = {};
+        int bad   = 99;
+        t.assert_true("fraction", vitriol_prefill_gc_sm_parse("6.5", sm, 3, &bad) == 0 && bad == 1 && sm[0] == 0);
+        t.assert_true("leading zero", vitriol_prefill_gc_sm_parse("022", sm, 3, &bad) == 0 && bad == 1 && sm[0] == 0);
+        t.assert_true("negative", vitriol_prefill_gc_sm_parse("-4", sm, 3, &bad) == 0 && bad == 1 && sm[0] == 0);
+        t.assert_true("trailing junk", vitriol_prefill_gc_sm_parse("22x", sm, 3, &bad) == 0 && bad == 1 && sm[0] == 0);
+    });
+    t.test("zero_is_valid_explicit_off", [&](testing & t) {
+        int sm[3] = {};
+        int bad   = 99;
+        t.assert_true("0 ok", vitriol_prefill_gc_sm_parse("0", sm, 3, &bad) == 0 && bad == 0 && sm[0] == 0);
+    });
+}
+
 int main(int argc, char ** argv) {
     testing t;
     if (argc > 1) {
         t.set_filter(argv[1]);
     }
     t.test("parse", test_parse);
+    t.test("prefill_gc_sm_parse", test_prefill_gc_sm_parse);
     return t.summary();
 }

@@ -1255,6 +1255,13 @@ struct ggml_cuda_device_info {
 const ggml_cuda_device_info & ggml_cuda_info();
 
 void ggml_cuda_set_device(int device);
+// VITRIOL dream engine (gc-split, 2026-12-27): prefill green-context stream
+// accessors (defined in ggml-cuda.cu). The active accessor is non-null only
+// when the thread's workload class is Prefill AND the prefill partition is
+// enabled on the backing physical device; the enabled accessor reports the
+// partition's stream regardless of class (backend synchronize drain).
+cudaStream_t vitriol_gc_active_prefill_stream(int virtual_device);
+cudaStream_t vitriol_gc_prefill_stream_enabled(int virtual_device);
 int ggml_cuda_get_device();
 
 struct ggml_cuda_pool {
@@ -1534,6 +1541,11 @@ struct ggml_backend_cuda_context {
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {nullptr};
     void * cublas_workspaces[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {nullptr};
     size_t cublas_workspace_sizes[GGML_CUDA_MAX_DEVICES] = {0};
+    // VITRIOL dream engine (gc-split): cuBLAS handle bound to the prefill
+    // green context (handle objects are context-bound; the primary-context
+    // handle cannot launch on the green stream).
+    cublasHandle_t cublas_handles_pre[GGML_CUDA_MAX_DEVICES] = {nullptr};
+    void * cublas_workspaces_pre[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
     int curr_stream_no = 0;
 
@@ -1607,11 +1619,41 @@ struct ggml_backend_cuda_context {
         return streams[device][stream];
     }
 
-    cudaStream_t stream() { return stream(device, curr_stream_no); }
+    cudaStream_t stream() {
+        // VITRIOL dream engine (gc-split): prefill-class ubatches run on the
+        // prefill green-context stream (SM partition); every other class keeps
+        // the cached main stream of the legacy context.
+        if (cudaStream_t pre = vitriol_gc_active_prefill_stream(device)) {
+            return pre;
+        }
+        return stream(device, curr_stream_no);
+    }
 
     ggml_cuda_stream_context & stream_context() { return concurrent_stream_context; }
 
     cublasHandle_t cublas_handle() {
+        // VITRIOL dream engine (gc-split): in the Prefill class the active
+        // stream is the prefill green partition stream; the primary-context
+        // cuBLAS handle cannot launch on it, so the green context gets its
+        // own handle + workspace (created lazily under the green context,
+        // which ggml_cuda_set_device has made current).
+        if (vitriol_gc_active_prefill_stream(device) != nullptr) {
+            if (cublas_handles_pre[device] == nullptr) {
+                ggml_cuda_set_device(device);
+                CUBLAS_CHECK(cublasCreate(&cublas_handles_pre[device]));
+                CUBLAS_CHECK(cublasSetMathMode(cublas_handles_pre[device], CUBLAS_TF32_TENSOR_OP_MATH));
+                CUBLAS_CHECK(cublasSetStream(cublas_handles_pre[device], stream()));
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && (CUBLAS_VER_MAJOR > 11 || (CUBLAS_VER_MAJOR == 11 && CUBLAS_VER_MINOR >= 2))
+                if (cublas_workspace_sizes[device] == 0) {
+                    const int cc = ggml_cuda_info().devices[device].cc;
+                    cublas_workspace_sizes[device] = (cc >= GGML_CUDA_CC_HOPPER) ? 32 * 1024 * 1024 : 4 * 1024 * 1024;
+                }
+                CUDA_CHECK(cudaMalloc(&cublas_workspaces_pre[device], cublas_workspace_sizes[device]));
+                CUBLAS_CHECK(cublasSetWorkspace(cublas_handles_pre[device], cublas_workspaces_pre[device], cublas_workspace_sizes[device]));
+#endif
+            }
+            return cublas_handles_pre[device];
+        }
         if (cublas_handles[device][curr_stream_no] == nullptr) {
             ggml_cuda_set_device(device);
             CUBLAS_CHECK(cublasCreate(&cublas_handles[device][curr_stream_no]));

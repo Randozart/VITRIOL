@@ -137,6 +137,10 @@ if (CUDAToolkit_FOUND)
                              ${GGML_SOURCES_CUDA}
                             )
 
+    # VITRIOL (2026-12-27, gc-split): vitriol-runtime.h (green-context workload
+    # class thread-local for VITRIOL_PREFILL_GC_SM) lives in engine/include.
+    target_include_directories(ggml-cuda PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
     if (GGML_CUDA_GRAPHS)
         add_compile_definitions(GGML_CUDA_USE_GRAPHS)
     endif()

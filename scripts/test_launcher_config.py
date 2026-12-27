@@ -200,6 +200,7 @@ class LauncherPrefillGcSmConfigTests(_LauncherConfigBase):
         proc = dry_run(self.tmp)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("pgsc=22", proc.stdout)
+        self.assertEqual(proc.stdout.count("pgsc=22"), 1)
 
     def test_launcher_prefill_gc_sm_list_accepted(self):
         write_config(self.tmp, "32", {"gc_sm": "22,20"})
